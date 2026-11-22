@@ -77,22 +77,22 @@ def register(client) -> None:
             except Exception:
                 pass
 
-        # Launch a rolling burst of concurrent casts until jackpot found.
-        # Total attempt budget (safety), but concurrency keeps it extremely fast.
-        CONCURRENCY = 20  # افزایش موازی‌سازی برای سرعت بیشتر
-        while not stop.is_set():
-            batch = [asyncio.create_task(cast_one()) for _ in range(CONCURRENCY)]
-            try:
-                await asyncio.wait(batch, timeout=8)
-            except Exception:
-                pass
-            # Cancel any still-running batch tasks so we don't pile up
-            for t in batch:
-                if not t.done():
-                    t.cancel()
-            if stop.is_set():
-                break
-            # tiny breather between bursts to avoid hammering
-            await asyncio.sleep(0.02)
+        # Fire off the first burst of concurrent casts immediately
+        CONCURRENCY = 10  # کاهش به ۱۰ برای جلوگیری از FloodWait
+        tasks = [asyncio.create_task(cast_one()) for _ in range(CONCURRENCY)]
 
-        # No final message needed — just stop when jackpot is found
+        # Keep spawning new tasks as old ones finish, until jackpot is found
+        while not stop.is_set():
+            # Wait for at least one task to finish
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            # Remove completed tasks and add new ones
+            tasks = list(pending)
+            for _ in range(CONCURRENCY - len(tasks)):
+                tasks.append(asyncio.create_task(cast_one()))
+            # Small pause to avoid CPU spin
+            await asyncio.sleep(0.01)
+
+        # Cancel any remaining tasks when jackpot is found
+        for t in tasks:
+            if not t.done():
+                t.cancel()
