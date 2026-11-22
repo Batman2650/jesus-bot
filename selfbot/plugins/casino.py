@@ -61,12 +61,14 @@ def register(client) -> None:
                     winner_msg["msg"] = msg
                     stop.set()
                     return
-                # Not a jackpot: delete quietly in background
-                asyncio.create_task(_safe_delete(msg))
+                # Not a jackpot: delete IMMEDIATELY (await, not background)
+                try:
+                    await msg.delete()
+                except Exception:
+                    pass
             except Exception as e:
                 msg_txt = str(e).lower()
                 if "flood" in msg_txt or "wait" in msg_txt:
-                    # Respect Telegram flood limits briefly then continue
                     await asyncio.sleep(1.5)
                 else:
                     await asyncio.sleep(0.02)
@@ -77,22 +79,27 @@ def register(client) -> None:
             except Exception:
                 pass
 
-        # Fire off the first burst of concurrent casts immediately
-        CONCURRENCY = 10  # کاهش به ۱۰ برای جلوگیری از FloodWait
-        tasks = [asyncio.create_task(cast_one()) for _ in range(CONCURRENCY)]
+        CONCURRENCY = 5  # تعداد کمتر برای پایداری و عدم FloodWait
+        active_tasks = set()
 
-        # Keep spawning new tasks as old ones finish, until jackpot is found
+        # حلقه اصلی: تا زمانی که جک‌پات پیدا نشده، تسک جدید بساز
         while not stop.is_set():
-            # Wait for at least one task to finish
-            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            # Remove completed tasks and add new ones
-            tasks = list(pending)
-            for _ in range(CONCURRENCY - len(tasks)):
-                tasks.append(asyncio.create_task(cast_one()))
-            # Small pause to avoid CPU spin
-            await asyncio.sleep(0.01)
+            # اگر تعداد تسک‌های فعال کمتر از CONCURRENCY است، تسک جدید اضافه کن
+            while len(active_tasks) < CONCURRENCY and not stop.is_set():
+                t = asyncio.create_task(cast_one())
+                active_tasks.add(t)
+            # منتظر بمان تا حداقل یک تسک تمام شود
+            if not active_tasks:
+                break
+            done, active_tasks = await asyncio.wait(active_tasks, return_when=asyncio.FIRST_COMPLETED)
+            # تسک‌های تمام‌شده را پاک کن
+            for t in done:
+                if t.exception():
+                    print(f"[CASINO] task error: {t.exception()}")
 
-        # Cancel any remaining tasks when jackpot is found
-        for t in tasks:
-            if not t.done():
-                t.cancel()
+        # وقتی جک‌پات پیدا شد، همه تسک‌های باقی‌مانده را لغو کن
+        for t in active_tasks:
+            t.cancel()
+
+        # اطمینان از اینکه پیام برنده باقی می‌ماند و بقیه پاک شده‌اند (اختیاری)
+        # (حذف بقیه در cast_one انجام شده)
