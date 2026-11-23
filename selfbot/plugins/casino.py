@@ -42,36 +42,46 @@ def register(client) -> None:
         except Exception:
             pass
 
-        winner = None
-        messages = []
+        while True:
+            # ارسال ۱۰ تاس به صورت همزمان
+            tasks = []
+            for _ in range(10):
+                tasks.append(client.send_message(chat_id, file=InputMediaDice("🎰"), reply_to=reply_to))
+            sent = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # ارسال ۲۰ تاس به صورت همزمان
-        tasks = []
-        for _ in range(20):
-            tasks.append(client.send_message(chat_id, file=InputMediaDice("🎰"), reply_to=reply_to))
-        sent = await asyncio.gather(*tasks, return_exceptions=True)
+            # صبر برای انیمیشن
+            await asyncio.sleep(2.5)
 
-        # صبر برای انیمیشن
-        await asyncio.sleep(2.5)
+            winner = None
+            losers = []
+            for msg in sent:
+                if isinstance(msg, Exception):
+                    continue
+                try:
+                    updated = await client.get_messages(chat_id, ids=msg.id)
+                    if updated and getattr(updated, "dice", None):
+                        val = updated.dice.value
+                        if val in JACKPOT_VALUES:
+                            winner = updated
+                        else:
+                            losers.append(updated)
+                except Exception:
+                    pass
 
-        # فچ همه پیام‌ها و بررسی مقدار
-        for msg in sent:
-            if isinstance(msg, Exception):
-                continue
-            try:
-                updated = await client.get_messages(chat_id, ids=msg.id)
-                if updated and getattr(updated, "dice", None):
-                    val = updated.dice.value
-                    if val in JACKPOT_VALUES:
-                        winner = updated
-                    else:
-                        messages.append(updated)
-            except Exception:
-                pass
-
-        # حذف همه تاس‌های بازنده
-        for m in messages:
-            try:
-                await m.delete()
-            except Exception:
-                pass
+            # اگر جک‌پات پیدا شد، برنده را نگه دار و از حلقه خارج شو
+            if winner:
+                for m in losers:
+                    try:
+                        await m.delete()
+                    except Exception:
+                        pass
+                break
+            else:
+                # اگر جک‌پات نبود، همه را حذف کن و دوباره تلاش کن
+                for m in losers:
+                    try:
+                        await m.delete()
+                    except Exception:
+                        pass
+                # کمی صبر قبل از دور بعد
+                await asyncio.sleep(0.5)
