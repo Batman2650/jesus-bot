@@ -25,6 +25,7 @@ def register(client) -> None:
         winner_msg = None
         attempts = 0
         lock = asyncio.Lock()
+        sent_messages = []  # برای جمع‌آوری همه پیام‌ها
 
         async def spin_once():
             nonlocal winner_msg, attempts
@@ -36,6 +37,7 @@ def register(client) -> None:
                 )
                 async with lock:
                     attempts += 1
+                    sent_messages.append(msg)
                 val = None
                 if msg and getattr(msg, "media", None) and hasattr(msg.media, "value"):
                     val = msg.media.value
@@ -43,11 +45,6 @@ def register(client) -> None:
                     winner_msg = msg
                     stop.set()
                     return
-                # حذف فوری پیام بازنده
-                try:
-                    await msg.delete()
-                except Exception:
-                    pass
             except Exception as e:
                 msg_txt = str(e).lower()
                 if "flood" in msg_txt or "wait" in msg_txt:
@@ -58,12 +55,15 @@ def register(client) -> None:
         async def worker():
             while not stop.is_set():
                 await spin_once()
-                # یک وقفه کوچک برای نفس کشیدن
                 await asyncio.sleep(0.01)
 
-        # اجرای ۵ کارگر هم‌زمان
         workers = [asyncio.create_task(worker()) for _ in range(5)]
         await asyncio.gather(*workers, return_exceptions=True)
 
-        # پیام برنده در چت باقی می‌ماند — بقیه قبلاً حذف شده‌اند
-        # (اختیاری) می‌توان در صورت نیاز پیام تأیید ارسال کرد.
+        # پس از توقف، همه پیام‌های ارسال‌شده به‌جز برنده را حذف کن
+        for msg in sent_messages:
+            if msg.id != winner_msg.id if winner_msg else False:
+                try:
+                    await msg.delete()
+                except Exception:
+                    pass
