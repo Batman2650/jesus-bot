@@ -64,14 +64,20 @@ def register(client) -> None:
                 async with lock:
                     attempts += 1
                     sent_messages.append(msg)
+                # صبر کن تا انیمیشن تاس تمام شود و مقدار نهایی تنظیم شود
+                await asyncio.sleep(2.0)
+                # دوباره پیام را دریافت کن تا مقدار به‌روزشده را بگیری
+                try:
+                    updated_msg = await client.get_messages(chat_id, ids=msg.id)
+                except Exception:
+                    updated_msg = msg
                 val = None
-                # در Telethon، مقدار تاس در msg.dice.value است
-                if msg and getattr(msg, "dice", None) and hasattr(msg.dice, "value"):
-                    val = msg.dice.value
-                elif msg and getattr(msg, "media", None) and hasattr(msg.media, "value"):
-                    val = msg.media.value
+                if updated_msg and getattr(updated_msg, "dice", None) and hasattr(updated_msg.dice, "value"):
+                    val = updated_msg.dice.value
+                elif updated_msg and getattr(updated_msg, "media", None) and hasattr(updated_msg.media, "value"):
+                    val = updated_msg.media.value
                 if isinstance(val, int) and val in JACKPOT_VALUES:
-                    winner_msg = msg
+                    winner_msg = updated_msg
                     stop.set()
                     return
             except Exception as e:
