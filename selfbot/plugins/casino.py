@@ -65,7 +65,10 @@ def register(client) -> None:
                     attempts += 1
                     sent_messages.append(msg)
                 val = None
-                if msg and getattr(msg, "media", None) and hasattr(msg.media, "value"):
+                # در Telethon، مقدار تاس در msg.dice.value است
+                if msg and getattr(msg, "dice", None) and hasattr(msg.dice, "value"):
+                    val = msg.dice.value
+                elif msg and getattr(msg, "media", None) and hasattr(msg.media, "value"):
                     val = msg.media.value
                 if isinstance(val, int) and val in JACKPOT_VALUES:
                     winner_msg = msg
