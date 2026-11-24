@@ -86,26 +86,50 @@ async def _try_rescue(client, chat_id, msg):
         ok_any = False
         cb_data = getattr(target, "data", None)
         from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
-        # 3 rapid-fire clicks with ZERO re-fetch (fastest possible — race competitors)
-        for attempt in range(3):
+        # 5 rapid-fire clicks with minimal delay
+        for attempt in range(5):
             try:
                 if cb_data:
                     await client(GetBotCallbackAnswerRequest(peer=chat_id, msg_id=msg.id, data=cb_data))
                 else:
                     await target.click()
                 ok_any = True
-                print(f"[SAVE CAT] rapid click {attempt+1}/3 OK in {chat_id}")
+                print(f"[SAVE CAT] rapid click {attempt+1}/5 OK in {chat_id}")
             except Exception as exc:
                 print(f"[SAVE CAT] rapid click {attempt+1} failed: {type(exc).__name__}: {exc}")
-            # Very tight gap (Telegram rate-limits at ~30/sec, 0.04s is safe)
-            if attempt < 2:
-                await asyncio.sleep(0.04)
+            # Tight gap
+            if attempt < 4:
+                await asyncio.sleep(0.02)
 
         if ok_any:
             _CLICKED.add(key)
             if SAVE_CAT_STATUS.get("announce"):
                 try:
-                    await client.send_message("me", f"🐈 **پیشی نجات پیدا کرد!**\n\n📍 چت: <code>{chat_id}</code>")
+                    # دریافت اطلاعات چت برای اسم و لینک
+                    chat_title = "گروه ناشناس"
+                    msg_link = ""
+                    try:
+                        ent = await client.get_entity(chat_id)
+                        chat_title = getattr(ent, "title", None) or getattr(ent, "username", None) or str(chat_id)
+                        uname = getattr(ent, "username", None)
+                        if uname:
+                            msg_link = f"https://t.me/{uname}/{msg.id}"
+                        else:
+                            cid = str(chat_id)
+                            if cid.startswith("-100"):
+                                cid = cid[4:]
+                            elif cid.startswith("-"):
+                                cid = cid[1:]
+                            msg_link = f"https://t.me/c/{cid}/{msg.id}"
+                    except Exception:
+                        pass
+                    body = (
+                        f"🐈 <b>یه پیشی نجات پیدا کرد!</b> ✨\n\n"
+                        f"📍 <b>گروه:</b> {chat_title}\n"
+                        f"🔗 <a href=\"{msg_link}\">مشاهده پیام</a>\n\n"
+                        f"🛡 Jesus Self"
+                    )
+                    await client.send_message("me", body, parse_mode="html", link_preview=False)
                 except Exception as exc:
                     print(f"[SAVE CAT] announce error: {exc}")
     finally:
