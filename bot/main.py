@@ -239,7 +239,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<blockquote>با استفاده از دستور زیر می‌توانید کازینو تلگرام را مجبور کنید تا به بیشترین امتیاز (جکپات) برسد. کافیست دستور را در هر چتی ارسال کنید.</blockquote>\n\n"
             "<b>دستورات:</b>\n"
             "<code>.کازینو</code> — اسپین معمولی تا امتیاز بالا\n"
-            "<code>.جک پات</code> — اسپین با سرعت فوق‌العاده بالا تا رسیدن به هر سه نماد هم‌سان (جک‌پات) 🎉\n\n"
+
             "👇 برای کپی، روی دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
