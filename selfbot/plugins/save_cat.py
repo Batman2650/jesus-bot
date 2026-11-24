@@ -86,16 +86,37 @@ async def _try_rescue(client, chat_id, msg):
         ok_any = False
         cb_data = getattr(target, "data", None)
         from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
-        # فقط ۱ کلیک (جلوگیری از flood wait)
-        try:
-            if cb_data:
-                await client(GetBotCallbackAnswerRequest(peer=chat_id, msg_id=msg.id, data=cb_data))
-            else:
-                await target.click()
-            ok_any = True
-            print(f"[SAVE CAT] click OK in {chat_id}")
-        except Exception as exc:
-            print(f"[SAVE CAT] click failed: {type(exc).__name__}: {exc}")
+        # کلیک تا زمانی که دکمه نجات از بین برود (با محدودیت ۵ بار)
+        for attempt in range(5):
+            try:
+                if cb_data:
+                    await client(GetBotCallbackAnswerRequest(peer=chat_id, msg_id=msg.id, data=cb_data))
+                else:
+                    await target.click()
+                ok_any = True
+                print(f"[SAVE CAT] click {attempt+1}/5 OK in {chat_id}")
+                # فچ مجدد برای بررسی وجود دکمه
+                await asyncio.sleep(0.5)
+                updated = await client.get_messages(chat_id, ids=msg.id)
+                if not updated or not getattr(updated, "reply_markup", None):
+                    break  # دکمه نجات از بین رفت
+                # بررسی وجود دکمه نجات
+                still_rescue = False
+                for row in updated.reply_markup.rows:
+                    for btn in row.buttons:
+                        btn_text = getattr(btn, "text", "") or ""
+                        if "نجات" in btn_text or "rescue" in btn_text.lower():
+                            still_rescue = True
+                            target = btn  # به‌روزرسانی دکمه
+                            cb_data = getattr(btn, "data", None)
+                            break
+                    if still_rescue:
+                        break
+                if not still_rescue:
+                    break  # دیگر نیازی به کلیک نیست
+            except Exception as exc:
+                print(f"[SAVE CAT] click {attempt+1} failed: {type(exc).__name__}: {exc}")
+                await asyncio.sleep(1.0)
 
         if ok_any:
             _CLICKED.add(key)
@@ -111,11 +132,8 @@ async def _try_rescue(client, chat_id, msg):
                         if uname:
                             msg_link = f"https://t.me/{uname}/{msg.id}"
                         else:
-                            cid = str(chat_id)
-                            if cid.startswith("-100"):
-                                cid = cid[4:]
-                            elif cid.startswith("-"):
-                                cid = cid[1:]
+                            # برای گروه‌های خصوصی، لینک با t.me/c/... 
+                            cid = str(chat_id).replace("-100", "").replace("-", "")
                             msg_link = f"https://t.me/c/{cid}/{msg.id}"
                     except Exception:
                         pass
