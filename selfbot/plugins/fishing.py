@@ -69,25 +69,28 @@ def register(client) -> None:
                 return
             # دیباگ: چاپ متن برای بررسی
             print(f"[FISH] received msg: {text[:100]}...")
-            # فقط پیام‌های نتیجه ماهیگیری (شامل کلمه سطح)
-            clean_text = text.replace("\u200c", "").replace("\u200f", "").replace("\u200e", "")
-            if "سطح" not in clean_text:
+            clean_text = text.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
+            from selfbot.plugins.fish_actions import detect_rarity, try_click_now
+            rarity = detect_rarity(clean_text)
+            if not rarity:
                 return
-            print("[FISH] detected 'سطح' in message, processing...")
-            markup = getattr(event.message, "reply_markup", None)
+            print(f"[FISH] detected catch rarity={rarity}, processing...")
+            catch_msg = event.message
+            markup = getattr(catch_msg, "reply_markup", None)
             if not markup:
-                # اگر reply_markup در دسترس نبود، پیام را دوباره فچ کن
+                # Fetch the message again and use the fetched object for clicking.
                 try:
-                    msg = await client.get_messages(event.chat_id, ids=event.message.id)
-                    markup = getattr(msg, "reply_markup", None) if msg else None
-                except Exception:
-                    pass
+                    fetched_msg = await client.get_messages(event.chat_id, ids=catch_msg.id)
+                    if fetched_msg:
+                        catch_msg = fetched_msg
+                        markup = getattr(catch_msg, "reply_markup", None)
+                except Exception as exc:
+                    print(f"[FISH] message refresh failed: {type(exc).__name__}: {exc}")
             if not markup:
-                print("[FISH] no markup found, abort")
+                print(f"[FISH] no markup found on catch message id={catch_msg.id}, abort")
                 return
-            from selfbot.plugins.fish_actions import try_click_now
             uid = await _own()
-            await try_click_now(client, event.chat_id, event.message, owner_id=uid)
+            await try_click_now(client, event.chat_id, catch_msg, owner_id=uid)
         except Exception as exc:
             print(f"[FISH] on_meowie_catch error: {exc}")
 

@@ -14,23 +14,35 @@ RARITY_MARKERS = (
 )
 
 MODE_KEYWORDS = {
-    "sell": ("فروش ماهی", "فروش", "بفروش"),
-    "cat": ("بده پیشی بخوره", "پیشی بخوره", "پیشی", "گربه", "بخور"),
-    "fridge": ("بندازش تو یخچال", "یخچال", "ذخیره", "بنداز"),
+    "sell": ("فروش ماهی", "بفروش ماهی", "فروش", "بفروش", "فروختن", "sell"),
+    "cat": ("بده پیشی بخوره", "دادن به پیشی", "پیشی بخوره", "به پیشی", "پیشی", "گربه", "cat"),
+    "fridge": ("بندازش تو یخچال", "بنداز تو یخچال", "انداختن تو یخچال", "داخل یخچال", "در یخچال", "یخچال", "ذخیره", "انبار", "fridge"),
 }
 
 
 import re
 
-def detect_rarity(text):
+
+def _normalize_text(text):
+    """Normalize Persian/Arabic text before matching button labels."""
     if not text:
+        return ""
+    value = str(text).lower()
+    value = value.replace("ي", "ی").replace("ك", "ک")
+    value = value.replace("ۀ", "ه").replace("ة", "ه")
+    for char in ("\u200c", "\u200d", "\u200e", "\u200f", "\ufeff", "ـ"):
+        value = value.replace(char, " ")
+    value = re.sub(r"[\u064b-\u065f\u0670]", "", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def detect_rarity(text):
+    clean_text = _normalize_text(text)
+    if not clean_text:
         return None
-    # پاکسازی کاراکترهای یونیکد اضافی
-    clean_text = text.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
     for rarity, markers in RARITY_MARKERS:
         for marker in markers:
-            # جستجوی انعطاف‌پذیر با regex
-            if re.search(marker, clean_text):
+            if _normalize_text(marker) in clean_text:
                 return rarity
     return None
 
@@ -46,27 +58,46 @@ def _all_buttons(markup):
 
 
 def _pick_button(markup, mode):
-    """Find the button matching the user's mode. Return None if not found."""
+    """Choose the strongest visible-text match for the requested fish action."""
     if not markup:
         return None
     kws = MODE_KEYWORDS.get(mode, MODE_KEYWORDS["sell"])
-    # Try exact keyword match by visible text
+    best_button = None
+    best_score = 0
     for row in markup.rows:
-        for b in row.buttons:
-            lbl = getattr(b, "text", "") or ""
-            for kw in kws:
-                if kw in lbl:
-                    return b
-    return None
+        for button in row.buttons:
+            label = _normalize_text(getattr(button, "text", ""))
+            if not label:
+                continue
+            for keyword in kws:
+                normalized_keyword = _normalize_text(keyword)
+                if normalized_keyword and normalized_keyword in label:
+                    score = len(normalized_keyword)
+                    if score > best_score:
+                        best_button = button
+                        best_score = score
+    return best_button
 
 
 async def _click_button(client, peer, msg_id, button):
-    """Click using button.click() — handles peer and flood wait internally."""
+    """Invoke a Telegram inline callback using its original callback data."""
+    callback_data = getattr(button, "data", None)
+    if callback_data is None:
+        print(f"[FISH] selected button has no callback data: {getattr(button, 'text', '?')}")
+        return False
     try:
-        await button.click()
+        from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
+        input_peer = await client.get_input_entity(peer)
+        answer = await client(GetBotCallbackAnswerRequest(
+            peer=input_peer,
+            msg_id=msg_id,
+            data=callback_data,
+        ))
+        if getattr(answer, "message", None):
+            print(f"[FISH] callback response: {answer.message}")
         return True
-    except Exception as e:
-        print(f"[FISH] button.click() failed: {type(e).__name__}: {e}")
+    except Exception as exc:
+        print(f"[FISH] callback click failed: {type(exc).__name__}: {exc}")
         return False
 
 
@@ -95,6 +126,9 @@ async def try_click_now(client, chat_id, msg, owner_id=None):
     except Exception:
         pass
     mode = (modes or {}).get(rarity, "sell")
+    if mode not in MODE_KEYWORDS:
+        print(f"[FISH] invalid configured mode {mode!r}; falling back to sell")
+        mode = "sell"
     print(f"[FISH] catch detected rarity={rarity} mode={mode} buttons={_all_buttons(markup)}")
     # Try exact match from MODE_KEYWORDS
     btn = _pick_button(markup, mode)
