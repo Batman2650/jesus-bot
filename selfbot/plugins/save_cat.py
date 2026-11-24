@@ -86,20 +86,16 @@ async def _try_rescue(client, chat_id, msg):
         ok_any = False
         cb_data = getattr(target, "data", None)
         from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
-        # 5 rapid-fire clicks with minimal delay
-        for attempt in range(5):
-            try:
-                if cb_data:
-                    await client(GetBotCallbackAnswerRequest(peer=chat_id, msg_id=msg.id, data=cb_data))
-                else:
-                    await target.click()
-                ok_any = True
-                print(f"[SAVE CAT] rapid click {attempt+1}/5 OK in {chat_id}")
-            except Exception as exc:
-                print(f"[SAVE CAT] rapid click {attempt+1} failed: {type(exc).__name__}: {exc}")
-            # Tight gap
-            if attempt < 4:
-                await asyncio.sleep(0.02)
+        # فقط ۱ کلیک (جلوگیری از flood wait)
+        try:
+            if cb_data:
+                await client(GetBotCallbackAnswerRequest(peer=chat_id, msg_id=msg.id, data=cb_data))
+            else:
+                await target.click()
+            ok_any = True
+            print(f"[SAVE CAT] click OK in {chat_id}")
+        except Exception as exc:
+            print(f"[SAVE CAT] click failed: {type(exc).__name__}: {exc}")
 
         if ok_any:
             _CLICKED.add(key)

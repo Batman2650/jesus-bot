@@ -70,14 +70,24 @@ def register(client) -> None:
             # Quick checks — fire only when Meowie posts a CATCH (not escape)
             if "فرار" in text:
                 return
-            # بررسی وجود دکمه‌های عملیات در پیام
+            # فقط روی پیام‌های نتیجه ماهیگیری کلیک کن (نه روی پنل)
+            if "گرفتی" not in text and "سطح" not in text:
+                return
             markup = getattr(event.message, "reply_markup", None)
             if not markup:
                 return
-            # اگر هیچ دکمه‌ای در پیام نیست، کاری نکن
-            if not markup.rows or not any(row.buttons for row in markup.rows):
+            # بررسی دکمه‌های دقیق ماهیگیری
+            has_exact_fish_button = False
+            for row in markup.rows:
+                for btn in row.buttons:
+                    btn_text = getattr(btn, "text", "") or ""
+                    if ("فروش ماهی" in btn_text) or ("بده پیشی بخوره" in btn_text) or ("بندازش تو یخچال" in btn_text):
+                        has_exact_fish_button = True
+                        break
+                if has_exact_fish_button:
+                    break
+            if not has_exact_fish_button:
                 return
-            # ارسال به try_click_now که خودش دکمه درست را انتخاب می‌کند
             from selfbot.plugins.fish_actions import try_click_now
             uid = await _own()
             await try_click_now(client, event.chat_id, event.message, owner_id=uid)
