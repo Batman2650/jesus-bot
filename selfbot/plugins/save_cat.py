@@ -41,24 +41,29 @@ async def _try_rescue(client, chat_id, msg):
         return
     _INFLIGHT.add(key)
     try:
-        # Locate the rescue button once (from the event message itself — no fetch latency)
+        # Locate the rescue button — if keywords don't match, pick the first usable button
         markup = getattr(msg, "reply_markup", None)
         target = None
         if markup:
             buttons = [b for row in markup.rows for b in row.buttons]
             labels = [getattr(b, "text", "") or "" for b in buttons]
             print(f"[SAVE CAT] buttons available: {labels}")
+            # 1) Try keyword match
             for b in buttons:
                 t = getattr(b, "text", "") or ""
                 if any(k in t for k in _RESCUE_KEYWORDS):
                     target = b
                     break
-            if target is None:
+            # 2) Fallback: if no keyword match, pick the first non-close button
+            if target is None and buttons:
                 for b in buttons:
                     t = (getattr(b, "text", "") or "").strip()
                     if t and "بستن" not in t and "close" not in t.lower() and "انصراف" not in t:
                         target = b
                         break
+                # اگر هنوز پیدا نشد، اولین دکمه را بردار
+                if target is None:
+                    target = buttons[0]
         if target is None:
             print("[SAVE CAT] no usable button on event; trying one fetch")
             try:

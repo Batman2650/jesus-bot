@@ -41,31 +41,22 @@ def _all_buttons(markup):
 
 
 def _pick_button(markup, mode):
-    """Find the button matching the user's mode. Fallback: first usable (non-close, non-empty) button."""
+    """Find the button matching the user's mode. If no match, pick the first button."""
     if not markup:
         return None
     kws = MODE_KEYWORDS.get(mode, MODE_KEYWORDS["sell"])
-    # 1) Exact keyword match by visible text
+    # 1) Try keyword match by visible text
     for row in markup.rows:
         for b in row.buttons:
             lbl = getattr(b, "text", "") or ""
             for kw in kws:
                 if kw in lbl:
                     return b
-    # 2) Fallback: first button that has a real label (not zero-width only)
-    def _real(lbl: str) -> bool:
-        return bool(lbl) and lbl.strip("\u200b\u200c\u200d\ufeff \t\n").strip() != ""
-    for row in markup.rows:
-        for b in row.buttons:
-            lbl = getattr(b, "text", "") or ""
-            if _real(lbl) and "بستن" not in lbl and "close" not in lbl.lower() and "انصراف" not in lbl:
-                return b
-    # 3) Last resort: first button by INDEX (mode order: sell=0, cat=1, fridge=2)
-    idx = {"sell": 0, "cat": 1, "fridge": 2}.get(mode, 0)
+    # 2) If no keyword match, return the first button (any button)
     flat = [b for row in markup.rows for b in row.buttons]
-    if 0 <= idx < len(flat):
-        return flat[idx]
-    return flat[0] if flat else None
+    if flat:
+        return flat[0]
+    return None
 
 
 async def _click_button(client, peer, msg_id, button):
