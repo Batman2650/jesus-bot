@@ -128,24 +128,11 @@ async def _try_rescue(client, chat_id, msg):
                     try:
                         ent = await client.get_entity(chat_id)
                         chat_title = getattr(ent, "title", None) or getattr(ent, "username", None) or str(chat_id)
-                        uname = getattr(ent, "username", None)
-                        if uname:
-                            msg_link = f"https://t.me/{uname}/{msg.id}"
-                        else:
-                            # برای گروه‌های خصوصی، لینک با t.me/c/... 
-                            # chat_id ممکن است به صورت -100xxxx باشد که باید 100- حذف شود
-                            cid = str(chat_id)
-                            if cid.startswith("-100"):
-                                cid = cid[4:]
-                            elif cid.startswith("-"):
-                                cid = cid[1:]
-                            msg_link = f"https://t.me/c/{cid}/{msg.id}"
                     except Exception as e:
-                        print(f"[SAVE CAT] link error: {e}")
+                        print(f"[SAVE CAT] entity error: {e}")
                     body = (
                         f"🐈 <b>یه پیشی نجات پیدا کرد!</b> ✨\n\n"
-                        f"📍 <b>گروه:</b> {chat_title}\n"
-                        f"🔗 <a href=\"{msg_link}\">مشاهده پیام</a>\n\n"
+                        f"📍 <b>گروه:</b> {chat_title}\n\n"
                         f"🛡 Jesus Self"
                     )
                     await client.send_message("me", body, parse_mode="html", link_preview=False)
