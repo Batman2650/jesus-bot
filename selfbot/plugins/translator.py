@@ -108,30 +108,26 @@ async def _libretranslate(text: str, target_lang: str) -> str:
 
 
 async def _translate(text: str, target_lang: str) -> str:
-    # Race both endpoints in parallel, first non-empty wins (fast)
-    tasks = [
-        asyncio.create_task(_gtranslate(text, target_lang)),
-        asyncio.create_task(_mymemory(text, target_lang)),
-    ]
-    for coro in asyncio.as_completed(tasks):
-        try:
-            r = await coro
-        except Exception:
-            r = ""
-        if r:
-            for t in tasks:
-                if not t.done():
-                    t.cancel()
-            return r
-    # Final fallback: synchronous urllib via thread (bypasses any aiohttp issues)
+    # اول MyMemory را امتحان کن (روی Render معمولاً کار می‌کند)
+    r = await _mymemory(text, target_lang)
+    if r:
+        return r
+    # سپس Google Translate
+    r = await _gtranslate(text, target_lang)
+    if r:
+        return r
+    # سپس LibreTranslate
+    r = await _libretranslate(text, target_lang)
+    if r:
+        return r
+    # در نهایت urllib
     try:
         r = await asyncio.to_thread(_urllib_gtranslate_sync, text, target_lang)
         if r:
             return r
     except Exception:
         pass
-    r = await _libretranslate(text, target_lang)
-    return r
+    return ""
 
 
 def register(client) -> None:

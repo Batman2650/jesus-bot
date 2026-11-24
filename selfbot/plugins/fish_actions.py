@@ -20,22 +20,17 @@ MODE_KEYWORDS = {
 }
 
 
+import re
+
 def detect_rarity(text):
     if not text:
         return None
-    # فقط خطی که شامل «سطح:» است را بررسی کن
-    for line in text.splitlines():
-        if "سطح:" in line or "سطح :" in line:
-            # پاکسازی کاراکترهای اضافی
-            line_clean = line.replace("‌", " ").replace("‎", "").replace("‏", "")
-            for rarity, markers in RARITY_MARKERS:
-                for marker in markers:
-                    if marker in line_clean:
-                        return rarity
-    # اگر پیدا نشد، کل متن را بررسی کن (fallback)
+    # پاکسازی کاراکترهای یونیکد اضافی
+    clean_text = text.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
     for rarity, markers in RARITY_MARKERS:
         for marker in markers:
-            if marker in text:
+            # جستجوی انعطاف‌پذیر با regex
+            if re.search(marker, clean_text):
                 return rarity
     return None
 

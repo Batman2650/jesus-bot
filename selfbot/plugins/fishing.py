@@ -67,9 +67,13 @@ def register(client) -> None:
             text = event.raw_text or ""
             if not text:
                 return
+            # دیباگ: چاپ متن برای بررسی
+            print(f"[FISH] received msg: {text[:100]}...")
             # فقط پیام‌های نتیجه ماهیگیری (شامل کلمه سطح)
-            if "سطح" not in text:
+            clean_text = text.replace("\u200c", "").replace("\u200f", "").replace("\u200e", "")
+            if "سطح" not in clean_text:
                 return
+            print("[FISH] detected 'سطح' in message, processing...")
             markup = getattr(event.message, "reply_markup", None)
             if not markup:
                 # اگر reply_markup در دسترس نبود، پیام را دوباره فچ کن
@@ -79,6 +83,7 @@ def register(client) -> None:
                 except Exception:
                     pass
             if not markup:
+                print("[FISH] no markup found, abort")
                 return
             from selfbot.plugins.fish_actions import try_click_now
             uid = await _own()
