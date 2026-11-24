@@ -175,7 +175,7 @@ def register(client) -> None:
             await set_save_cat_active(me.id, 0)
             await event.edit("❌ **نجات پیشی خاموش شد.**")
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:اعلان|اعلام) نجات\s*(روشن|خاموش)$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:اعلان|اعلام) نجات پیشی\s*(روشن|خاموش)$"))
     async def toggle_announce(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         from bot.database import set_save_cat_announce
@@ -236,20 +236,21 @@ def register(client) -> None:
         if not (SAVE_CAT_STATUS.get("active") or SAVE_CAT_STATUS.get("scanning")):
             return
         try:
+            # فقط روی پیام‌هایی که واقعاً مربوط به نجات پیشی هستند کلیک کن
+            body = (event.message.raw_text or "") or ""
+            # شرط: پیام باید شامل کلمه «نجات» یا «گربه» یا «پیشی» باشد و دکمه داشته باشد
+            if ("نجات" not in body) and ("گربه" not in body) and ("پیشی" not in body):
+                return
             markup = getattr(event.message, "reply_markup", None)
-            if markup:
-                # چک کن آیا هر دکمه‌ای وجود دارد که شبیه rescue باشد
-                for row in markup.rows:
-                    for btn in row.buttons:
-                        btn_text = getattr(btn, "text", "") or ""
-                        if "نجات" in btn_text or "rescue" in btn_text.lower():
-                            print(f"[SAVE CAT] rescue detected in {event.chat_id} msg_id={event.message.id}")
-                            await _try_rescue(client, event.chat_id, event.message)
-                            return
-                # اگر دکمه‌ای با کلمه نجات نبود، اما پیام شامل گربه بود و دکمه‌ای داشت، باز هم rescue کن
-                body = (event.message.raw_text or "") or ""
-                if ("گربه" in body or "پیشی" in body) and markup.rows:
-                    print(f"[SAVE CAT] rescue (fallback) detected in {event.chat_id} msg_id={event.message.id}")
-                    await _try_rescue(client, event.chat_id, event.message)
+            if not markup:
+                return
+            # بررسی وجود دکمه نجات
+            for row in markup.rows:
+                for btn in row.buttons:
+                    btn_text = getattr(btn, "text", "") or ""
+                    if "نجات" in btn_text or "rescue" in btn_text.lower():
+                        print(f"[SAVE CAT] rescue detected in {event.chat_id} msg_id={event.message.id}")
+                        await _try_rescue(client, event.chat_id, event.message)
+                        return
         except Exception as exc:
             print(f"[SAVE CAT] handler error: {exc}")

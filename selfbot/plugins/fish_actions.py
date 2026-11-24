@@ -52,10 +52,7 @@ def _pick_button(markup, mode):
             for kw in kws:
                 if kw in lbl:
                     return b
-    # 2) If no keyword match, return the first button (any button)
-    flat = [b for row in markup.rows for b in row.buttons]
-    if flat:
-        return flat[0]
+    # 2) If no keyword match, DO NOT click blindly — return None to avoid wrong clicks
     return None
 
 
