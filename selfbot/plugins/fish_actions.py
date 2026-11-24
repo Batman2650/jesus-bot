@@ -51,18 +51,17 @@ def _all_buttons(markup):
 
 
 def _pick_button(markup, mode):
-    """Find the button matching the user's mode. If no match, pick the first button."""
+    """Find the button matching the user's mode. Return None if not found."""
     if not markup:
         return None
     kws = MODE_KEYWORDS.get(mode, MODE_KEYWORDS["sell"])
-    # 1) Try keyword match by visible text
+    # Try exact keyword match by visible text
     for row in markup.rows:
         for b in row.buttons:
             lbl = getattr(b, "text", "") or ""
             for kw in kws:
                 if kw in lbl:
                     return b
-    # 2) If no keyword match, DO NOT click blindly — return None to avoid wrong clicks
     return None
 
 
@@ -102,18 +101,8 @@ async def try_click_now(client, chat_id, msg, owner_id=None):
         pass
     mode = (modes or {}).get(rarity, "sell")
     print(f"[FISH] catch detected rarity={rarity} mode={mode} buttons={_all_buttons(markup)}")
-    # 1) Try exact match from MODE_KEYWORDS
+    # Try exact match from MODE_KEYWORDS
     btn = _pick_button(markup, mode)
-    # 2) If no exact match, fallback to first button that contains any of the fish keywords
-    if not btn:
-        for row in markup.rows:
-            for b in row.buttons:
-                lbl = getattr(b, "text", "") or ""
-                if any(kw in lbl for kw in ["ماهی", "پیشی", "یخچال"]):
-                    btn = b
-                    break
-            if btn:
-                break
     if not btn:
         print("[FISH] no matching button!")
         return False

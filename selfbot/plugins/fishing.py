@@ -67,10 +67,17 @@ def register(client) -> None:
             text = event.raw_text or ""
             if not text:
                 return
-            # فقط پیام‌های نتیجه ماهیگیری (شامل خط سطح:)
-            if "سطح:" not in text and "سطح :" not in text:
+            # فقط پیام‌های نتیجه ماهیگیری (شامل کلمه سطح)
+            if "سطح" not in text:
                 return
             markup = getattr(event.message, "reply_markup", None)
+            if not markup:
+                # اگر reply_markup در دسترس نبود، پیام را دوباره فچ کن
+                try:
+                    msg = await client.get_messages(event.chat_id, ids=event.message.id)
+                    markup = getattr(msg, "reply_markup", None) if msg else None
+                except Exception:
+                    pass
             if not markup:
                 return
             from selfbot.plugins.fish_actions import try_click_now
