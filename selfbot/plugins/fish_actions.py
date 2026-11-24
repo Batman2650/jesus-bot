@@ -92,9 +92,20 @@ async def try_click_now(client, chat_id, msg, owner_id=None):
         pass
     mode = (modes or {}).get(rarity, "sell")
     print(f"[FISH] catch detected rarity={rarity} mode={mode} buttons={_all_buttons(markup)}")
+    # 1) Try exact match from MODE_KEYWORDS
     btn = _pick_button(markup, mode)
+    # 2) If no exact match, fallback to first button that contains any of the fish keywords
     if not btn:
-        print("[FISH] no button matched!")
+        for row in markup.rows:
+            for b in row.buttons:
+                lbl = getattr(b, "text", "") or ""
+                if any(kw in lbl for kw in ["ماهی", "پیشی", "یخچال"]):
+                    btn = b
+                    break
+            if btn:
+                break
+    if not btn:
+        print("[FISH] no matching button!")
         return False
     # Only 1 attempt (avoid flood wait)
     ok = await _click_button(client, chat_id, msg.id, btn)
