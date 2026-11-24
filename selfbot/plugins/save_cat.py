@@ -133,10 +133,15 @@ async def _try_rescue(client, chat_id, msg):
                             msg_link = f"https://t.me/{uname}/{msg.id}"
                         else:
                             # برای گروه‌های خصوصی، لینک با t.me/c/... 
-                            cid = str(chat_id).replace("-100", "").replace("-", "")
+                            # chat_id ممکن است به صورت -100xxxx باشد که باید 100- حذف شود
+                            cid = str(chat_id)
+                            if cid.startswith("-100"):
+                                cid = cid[4:]
+                            elif cid.startswith("-"):
+                                cid = cid[1:]
                             msg_link = f"https://t.me/c/{cid}/{msg.id}"
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print(f"[SAVE CAT] link error: {e}")
                     body = (
                         f"🐈 <b>یه پیشی نجات پیدا کرد!</b> ✨\n\n"
                         f"📍 <b>گروه:</b> {chat_title}\n"
