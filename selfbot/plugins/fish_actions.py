@@ -57,23 +57,13 @@ def _pick_button(markup, mode):
 
 
 async def _click_button(client, peer, msg_id, button):
-    """Click robustly. Try button.click() first (handles peer resolution), then raw callback."""
-    # اول button.click() را امتحان کن — خودش peer را حل می‌کند
+    """Click using button.click() — handles peer and flood wait internally."""
     try:
         await button.click()
         return True
     except Exception as e:
         print(f"[FISH] button.click() failed: {type(e).__name__}: {e}")
-    # اگر شکست خورد، raw callback را امتحان کن
-    data = getattr(button, "data", None)
-    if data:
-        try:
-            from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
-            await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg_id, data=data))
-            return True
-        except Exception as e:
-            print(f"[FISH] callback request failed: {type(e).__name__}: {e}")
-    return False
+        return False
 
 
 async def handle_catch(client, chat_id, sent_msg_id, modes, timeout=40):
