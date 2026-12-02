@@ -24,6 +24,13 @@ ATTACK_STATES = {}
 # Pending limit prompt flag (per uid)
 _PENDING_LIMIT = {}
 
+# Scan watchdog timestamps (uid -> monotonic time)
+_SCAN_STARTED = {}
+
+# Watchdog limits
+_ATTACK_STUCK_SECONDS = 180
+_SCAN_TIMEOUT_SECONDS = 90
+
 S_IDLE = "idle"
 S_GLOBAL = "waiting_global"
 S_SEARCH = "waiting_search"
@@ -55,8 +62,10 @@ def _get_state(uid):
 
 
 def _set_state(uid, state, layout=None):
+    import time as _t
     st = ATTACK_STATES.setdefault(uid, {"state": S_IDLE, "layout": None, "count": 0})
     st["state"] = state
+    st["_state_at"] = _t.monotonic()
     if layout is not None:
         st["layout"] = layout
 
@@ -137,15 +146,23 @@ async def _send_saved(client, text, uid=None):
 
 
 async def _start_attack(client, uid):
-    from bot.database import get_khamenei_layout
+    from bot.database import get_khamenei_layout, reset_khamenei_attack_count, set_khamenei_attack_active
     layout = await get_khamenei_layout(uid)
     if not layout:
         _set_state(uid, S_IDLE)
+        try:
+            await set_khamenei_attack_active(uid, False)
+        except Exception:
+            pass
         try:
             await _send_saved(client, "⚠️ برای شروع اتک سراسری ابتدا از پنل یک چیدمان انتخاب کنید.", uid=uid)
         except Exception:
             pass
         return
+    try:
+        await reset_khamenei_attack_count(uid)
+    except Exception:
+        pass
     _set_state(uid, S_GLOBAL, layout)
     ATTACK_STATES[uid]["count"] = 0
     try:
@@ -154,6 +171,14 @@ async def _start_attack(client, uid):
     except Exception as e:
         log.exception(f"[{uid}] Failed to send attack command: {e}")
         _set_state(uid, S_IDLE)
+        try:
+            await set_khamenei_attack_active(uid, False)
+        except Exception:
+            pass
+        try:
+            await _send_saved(client, f"⚠️ ارسال فرمان شروع به ربات ناموفق بود: {e}", uid=uid)
+        except Exception:
+            pass
 
 
 def _stop_attack(uid):
@@ -196,12 +221,46 @@ async def _sync_loop(client):
             ss = await get_khamenei_scan_state(uid)
             if ss == "requested":
                 await set_khamenei_scan_state(uid, "scanning")
+                import time as _t
+                _SCAN_STARTED[uid] = _t.monotonic()
                 try:
                     await client.send_message(TARGET_BOT, "چیدمان")
                     log.info(f"[{uid}] Sent 'چیدمان' to bot for scan")
                 except Exception as exc:
                     log.warning(f"[{uid}] scan send failed: {exc}")
                     await set_khamenei_scan_state(uid, "failed")
+                    _SCAN_STARTED.pop(uid, None)
+            elif ss == "scanning":
+                import time as _t
+                started = _SCAN_STARTED.get(uid)
+                now = _t.monotonic()
+                if started is None:
+                    _SCAN_STARTED[uid] = now
+                elif now - started > _SCAN_TIMEOUT_SECONDS:
+                    _SCAN_STARTED.pop(uid, None)
+                    await set_khamenei_scan_state(uid, "failed")
+                    try:
+                        await _send_saved(client, "⚠️ اسکن چیدمان تایم‌اوت شد. دوباره از پنل امتحان کنید.", uid=uid)
+                    except Exception:
+                        pass
+
+            # Stuck-attack watchdog
+            cur2 = _get_state(uid)
+            if cur2 != S_IDLE:
+                import time as _t2
+                st = ATTACK_STATES.get(uid, {})
+                state_at = st.get("_state_at", 0)
+                if state_at and (_t2.monotonic() - state_at) > _ATTACK_STUCK_SECONDS:
+                    log.warning(f"[{uid}] attack stuck in {cur2} > {_ATTACK_STUCK_SECONDS}s; stopping")
+                    _stop_attack(uid)
+                    try:
+                        await set_khamenei_attack_active(uid, False)
+                    except Exception:
+                        pass
+                    try:
+                        await _send_saved(client, f"⚠️ اتک سراسری به‌دلیل عدم پاسخ ربات متوقف شد (مرحله: {cur2}).", uid=uid)
+                    except Exception:
+                        pass
         except Exception as exc:
             log.warning(f"sync loop error: {exc}")
 
@@ -303,17 +362,24 @@ def register(client) -> None:
             return
         layout = ATTACK_STATES[uid].get("layout")
 
+        # Dedupe: don't re-process identical (msg_id, text) events
+        _mid = getattr(msg, "id", None)
+        if _mid is not None:
+            _sig = (_mid, hash(text))
+            if ATTACK_STATES.get(uid, {}).get("_last_sig") == _sig:
+                return
+            ATTACK_STATES[uid]["_last_sig"] = _sig
+
         await asyncio.sleep(1)
 
-        # Ally skip: check target message for group name
-        if state in (S_START, S_SEARCH):
-            g = _extract_group_name(text)
-            if g and await _is_ally_group(uid, g):
-                log.info(f"[{uid}] Ally group detected '{g}' -> skip")
-                clicked = await _click_by_text(msg, _ALLY_NEXT_KEYWORDS)
-                if clicked:
-                    _set_state(uid, S_START)
-                    return
+        # Ally skip: check target message for group name in ANY relevant state
+        g = _extract_group_name(text)
+        if g and await _is_ally_group(uid, g):
+            log.info(f"[{uid}] Ally group detected '{g}' -> skip")
+            clicked = await _click_by_text(msg, _ALLY_NEXT_KEYWORDS)
+            if clicked:
+                _set_state(uid, S_SEARCH)
+                return
 
         if state == S_GLOBAL:
             if await _click_by_text(msg, ["نبرد سراسری"]):
@@ -361,10 +427,14 @@ def register(client) -> None:
                 log.info(f"[{uid}] Clicked Final Confirmation")
                 ATTACK_STATES[uid]["count"] = ATTACK_STATES[uid].get("count", 0) + 1
                 cnt = ATTACK_STATES[uid]["count"]
-                # check limit
+                # check limit (persisted to DB for restart-safety)
                 try:
-                    from bot.database import get_khamenei_limit, set_khamenei_attack_active
+                    from bot.database import get_khamenei_limit, set_khamenei_attack_active, set_khamenei_attack_count
                     limit = await get_khamenei_limit(uid)
+                    try:
+                        await set_khamenei_attack_count(uid, cnt)
+                    except Exception:
+                        pass
                 except Exception:
                     limit = 0
                 if limit and cnt >= limit:

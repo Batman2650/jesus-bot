@@ -64,7 +64,9 @@ async def _announce_rescue_success(client, chat_id):
             f"📍 <b>گروه:</b> {html.escape(str(title))}\n\n"
             "🛡 Jesus Self"
         )
-        await client.send_message("me", body, parse_mode="html", link_preview=False)
+        from bot.notify import notify
+        me = await client.get_me()
+        await notify(client, body, user_id=me.id, parse_mode="html")
         print(f"[SAVE CAT] confirmed rescue announced for chat={chat_id}")
         return True
     except Exception as exc:

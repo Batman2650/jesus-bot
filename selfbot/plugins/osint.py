@@ -8,6 +8,7 @@ import logging
 from telethon import events
 
 from selfbot.config import config
+from bot.notify import notify
 
 log = logging.getLogger("selfbot.osint")
 TARGET_BOT = "@funstatloper_bot"
@@ -69,8 +70,8 @@ def register(client) -> None:
             await event.delete()
         except Exception:
             pass
-        await client.send_message(
-            "me",
+        await notify(
+        client,
             "🛡 **بخش استاک و امنیت**\n\n"
             "لطفاً **آیدی عددی** یا **یوزرنیم** مورد نظر را ارسال کنید:\n"
             f"(برای انصراف `{p}انصراف` را بزنید)",
@@ -121,10 +122,10 @@ def register(client) -> None:
             await event.edit(body, parse_mode="html")
         except Exception:
             try:
-                await client.send_message("me", body, parse_mode="html")
+                await notify(client, body, user_id=me.id, parse_mode="html")
             except Exception:
                 pass
         try:
-            await client.send_message("me", body, parse_mode="html")
+            await notify(client, body, user_id=me.id, parse_mode="html")
         except Exception:
             pass

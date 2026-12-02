@@ -43,6 +43,8 @@ def register(client) -> None:
             if data:
                 out.write_bytes(data)
                 log.info("Saved timed media -> %s", out)
-                await client.send_message("me", f"📸 Saved timed media: `{out.name}`")
+                from bot.notify import notify
+                me = await client.get_me()
+                await notify(client, f"📸 Saved timed media: `{out.name}`", user_id=me.id)
         except Exception as exc:  # noqa: BLE001
             log.warning("Could not save timed media: %s", exc)

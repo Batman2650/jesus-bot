@@ -374,20 +374,26 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         return
 
     if data_str == "khamenei_attack_start":
-        from bot.database import get_khamenei_attack_active, get_khamenei_limit, get_khamenei_layout
+        from bot.database import (
+            get_khamenei_attack_active, get_khamenei_limit, get_khamenei_layout,
+            get_khamenei_attack_count,
+        )
         try:
             _a = await get_khamenei_attack_active(callback.from_user.id)
             _l = await get_khamenei_limit(callback.from_user.id)
             _lay = await get_khamenei_layout(callback.from_user.id) or "تنظیم نشده"
+            _c = await get_khamenei_attack_count(callback.from_user.id)
         except Exception:
-            _a, _l, _lay = False, 0, "تنظیم نشده"
+            _a, _l, _lay, _c = False, 0, "تنظیم نشده", 0
         _ast = "🟢 روشن" if _a else "🔴 خاموش"
         _lst = str(_l) if _l else "تنظیم نشده"
+        _progress = f"{_c}/{_l}" if _l else str(_c)
         info_text = (
             "⚔️ <b>اتک سراسری خامنه ای</b>\n\n"
             f"📋 <b>چیدمان برگزیده:</b> <code>{_lay}</code>\n"
             f"🎯 <b>وضعیت حمله:</b> {_ast}\n"
-            f"🚦 <b>لیمیت:</b> <code>{_lst}</code>\n\n"
+            f"🚦 <b>لیمیت:</b> <code>{_lst}</code>\n"
+            f"📊 <b>تعداد حملات انجام‌شده:</b> <code>{_progress}</code>\n\n"
             "<blockquote>دکمه «حمله» فرایند اتک سراسری را شروع/متوقف می‌کند. دکمه «لیمیت» سقف تعداد حملات قبل از توقف را تعیین می‌کند.</blockquote>"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -395,12 +401,22 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text=f"🚦 لیمیت: {_lst}", callback_data="khamenei_limit_set")],
             [InlineKeyboardButton(text="📋 چیدمان ها", callback_data="khamenei_layouts")],
             [InlineKeyboardButton(text="🤝 پایگاه های متحد و دوست", callback_data="khamenei_allies")],
+            [InlineKeyboardButton(text="📊 ریست شمارنده", callback_data="khamenei_count_reset")],
             [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="khamenei_attack_start")],
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_khamenei_info")]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "khamenei_count_reset":
+        from bot.database import reset_khamenei_attack_count
+        try:
+            await reset_khamenei_attack_count(callback.from_user.id)
+            await callback.answer("📊 شمارنده صفر شد.")
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
