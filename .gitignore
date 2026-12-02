@@ -41,3 +41,6 @@ _tgju_*.py
 _bonbast_test.py
 _inspect*.py
 _inspect_out.txt
+"*.log"  
+"test_image.png"  
+"view_code.html"  
