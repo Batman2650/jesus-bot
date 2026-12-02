@@ -91,6 +91,7 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS always_typing INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_seen INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS muted_users BIGINT[] DEFAULT \'{}\'')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_layout TEXT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
@@ -467,6 +468,17 @@ async def clear_curses(user_id):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('DELETE FROM curses WHERE user_id = $1', user_id)
+
+async def set_khamenei_layout(user_id, layout):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('UPDATE users SET khamenei_layout = $1 WHERE user_id = $2', layout, user_id)
+
+async def get_khamenei_layout(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT khamenei_layout FROM users WHERE user_id = $1', user_id)
+        return row['khamenei_layout'] if row and row['khamenei_layout'] else None
 
 
 async def deactivate_user(user_id):

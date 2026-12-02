@@ -337,6 +337,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🐱 میویی", callback_data="cat_meowie_info")],
+            [InlineKeyboardButton(text="⚔️ خامنه ای", callback_data="cat_khamenei_info")],
             [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
         ])
         try:
@@ -344,6 +345,37 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "cat_khamenei_info":
+        from bot.database import get_khamenei_layout
+        current_layout = await get_khamenei_layout(callback.from_user.id) or "تنظیم نشده"
+        info_text = (
+            "⚔️ <b>بخش خامنه ای</b>\n\n"
+            f"📋 <b>چیدمان فعلی شما:</b> <code>{current_layout}</code>\n\n"
+            "هدف این بخش حمله خودکار به ربات @seyed_ali_khamenei_bot است.\n\n"
+            "<blockquote>با فعال کردن این قابلیت، سلف‌بات به صورت خودکار وارد نبرد سراسری می‌شود و مراحل حمله را طی می‌کند.</blockquote>\n\n"
+            "<b>دستورات:</b>\n"
+            "<code>.حمله سراسری</code> (برای شروع)\n"
+            "<code>.حمله خاموش</code> (برای توقف)\n\n"
+            "👇 برای کپی، روی هر دستور کلیک کنید."
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✏️ تنظیم نام چیدمان", callback_data="set_khamenei_layout")],
+            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="cat_khamenei_info")],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_games")]
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "set_khamenei_layout":
+        USER_STATES[callback.from_user.id] = "WAITING_KHAMENEI_LAYOUT"
+        await callback.message.answer("لطفاً نام دقیق چیدمان خود را ارسال کنید (مثلاً: چیدمان من):", reply_markup=CANCEL_KEYBOARD)
+        await callback.answer()
         return
 
     if data_str == "cat_meowie_info":
@@ -1342,6 +1374,17 @@ async def cb_cancel(message: Message):
     if message.from_user.id in USER_STATES:
         del USER_STATES[message.from_user.id]
     await message.answer("❌ عملیات لغو شد.", reply_markup=MAIN_KEYBOARD)
+
+@dp.message(F.text, ~F.text.startswith("/"))
+async def process_khamenei_layout(message: Message):
+    if USER_STATES.get(message.from_user.id) == "WAITING_KHAMENEI_LAYOUT":
+        layout_name = message.text.strip()
+        if not layout_name:
+            return
+        from bot.database import set_khamenei_layout
+        await set_khamenei_layout(message.from_user.id, layout_name)
+        del USER_STATES[message.from_user.id]
+        await message.answer(f"✅ چیدمان **{layout_name}** با موفقیت ثبت شد.\n\nحالا می‌توانید از دستور `.حمله سراسری` استفاده کنید.", reply_markup=MAIN_KEYBOARD, parse_mode="Markdown")
 
 @dp.message(F.text.regexp(r"^\+?[0-9]{10,15}$"))
 async def process_phone(message: Message):
