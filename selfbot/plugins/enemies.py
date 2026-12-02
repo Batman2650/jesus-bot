@@ -5,6 +5,7 @@
 - On every message from an enemy (in private or group), replies with a random curse from the pool.
 Per-user: each user has their own enemy list and curse list.
 """
+import asyncio
 import random
 import logging
 from telethon import events
@@ -164,6 +165,8 @@ def register(client) -> None:
         except Exception as e:
             await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
 
+    _last_curse = {"t": 0.0}
+
     @client.on(events.NewMessage(incoming=True))
     async def on_enemy_msg(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
@@ -184,6 +187,13 @@ def register(client) -> None:
             log.warning(f"enemy check failed: {e}")
             return
         try:
+            import time as _t
+            now = _t.time()
+            if now - _last_curse["t"] < 15:
+                return
+            _last_curse["t"] = now
+            import random as _r
+            await asyncio.sleep(_r.uniform(3, 12))
             await event.reply(curse)
         except Exception as e:
             log.warning(f"enemy reply failed: {e}")

@@ -34,6 +34,8 @@ def register(client) -> None:
             "noplaylist": True,
             "quiet": True,
             "default_search": "ytsearch1",
+            "max_filesize": 15 * 1024 * 1024,
+            "nocheckcertificate": True,
             "postprocessors": [
                 {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}
             ],
