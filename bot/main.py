@@ -633,7 +633,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
             return
-        await callback.answer("📩 سلف به‌زودی پیام «لطفا کاپ توقف حملات را وارد کنید» را در Saved Messages ارسال می‌کند.", show_alert=True)
+        await callback.answer("🚦 پیام «لطفا کاپ توقف حملات را وارد کنید» در همین چت ارسال می‌شود...", show_alert=True)
         return
 
     if data_str == "set_khamenei_layout":

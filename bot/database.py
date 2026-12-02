@@ -98,6 +98,7 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_scan_state TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_layouts_list TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_attack_count INTEGER DEFAULT 0')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_cup_max INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_chat_id BIGINT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS khamenei_allies (
@@ -504,6 +505,23 @@ async def deactivate_user(user_id):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('UPDATE users SET is_active = 0 WHERE user_id = $1', user_id)
+
+
+async def set_khamenei_cup_max(user_id, cup):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_cup_max INTEGER DEFAULT 0')
+        await conn.execute('''
+            INSERT INTO users (user_id, khamenei_cup_max) VALUES ($1, $2)
+            ON CONFLICT (user_id) DO UPDATE SET khamenei_cup_max = EXCLUDED.khamenei_cup_max
+        ''', user_id, int(cup))
+
+async def get_khamenei_cup_max(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_cup_max INTEGER DEFAULT 0')
+        row = await conn.fetchrow('SELECT khamenei_cup_max FROM users WHERE user_id = $1', user_id)
+        return int(row['khamenei_cup_max']) if row and row['khamenei_cup_max'] else 0
 
 
 async def set_khamenei_attack_count(user_id, count):
