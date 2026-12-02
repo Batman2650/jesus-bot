@@ -98,6 +98,62 @@ BACK_KEYBOARD = ReplyKeyboardMarkup(
     resize_keyboard=True
 )
 
+PHONE_KEYBOARD = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text="📱 ارسال شماره من", request_contact=True)],
+        [KeyboardButton(text="❌ انصراف")],
+    ],
+    resize_keyboard=True,
+    one_time_keyboard=True,
+)
+
+
+def _is_waiting_phone(message: Message) -> bool:
+    try:
+        return USER_STATES.get(message.from_user.id) == "WAITING_PHONE"
+    except Exception:
+        return False
+
+
+def _is_waiting_password(message: Message) -> bool:
+    try:
+        return USER_STATES.get(message.from_user.id) == "WAITING_PASSWORD"
+    except Exception:
+        return False
+
+
+def _is_waiting_khamenei(message: Message) -> bool:
+    try:
+        return USER_STATES.get(message.from_user.id) in (
+            "WAITING_KHAMENEI_LAYOUT",
+            "WAITING_KHAMENEI_ALLY_NAME",
+            "WAITING_KHAMENEI_LIMIT",
+        )
+    except Exception:
+        return False
+
+
+def _normalize_phone(raw):
+    import re as _r
+    s = _r.sub(r"[^\d+]", "", str(raw or ""))
+    if not s:
+        return None
+    if s.startswith("00"):
+        s = "+" + s[2:]
+    elif s.startswith("+"):
+        pass
+    elif s.startswith("0") and len(s) >= 10:
+        s = "+98" + s[1:]
+    elif len(s) == 10 and s.startswith("9"):
+        s = "+98" + s
+    elif len(s) == 12 and s.startswith("98"):
+        s = "+" + s
+    else:
+        s = "+" + s
+    if len(s) < 8 or len(s) > 16:
+        return None
+    return s
+
 @dp.inline_query()
 async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
@@ -1626,20 +1682,38 @@ async def cb_features(message: Message):
 async def cb_login(message: Message):
     USER_STATES[message.from_user.id] = "WAITING_PHONE"
     text = (
-        "🌟 **ورود به بخش ساخت سلف** 🌟\n\n"
-        "📱 لطفاً **شماره موبایل** خود را به همراه کد کشور ارسال کنید.\n"
-        "🔹 **مثال:** `+989123456789`\n\n"
-        "⚠️ برای لغو عملیات، دکمه **«❌ انصراف»** را در پایین صفحه بزنید."
+        "🌟 **ساخت سلف‌بات اختصاصی** 🌟\n\n"
+        "📱 برای ساخت سشن، شماره تلگرام خودت رو ارسال کن.\n"
+        "⚡ این شماره فقط برای یک‌بار ورود استفاده می‌شود و پس از ساخت سشن رمزنگاری می‌شود.\n\n"
+        "**📋 روش‌های ارسال شماره:**\n\n"
+        "1️⃣ دکمه «📱 ارسال شماره من» پایین صفحه را بزن — سریع‌ترین راه\n"
+        "2️⃣ یا شماره را دستی با فرمت بین‌المللی تایپ کن: `+989123456789`\n\n"
+        "**⚠️ نکات مهم:**\n"
+        "• شماره باید کامل و با کد کشور باشد (`+98` برای ایران)\n"
+        "• اگر شماره‌ات با `0` شروع می‌شود، بجای آن `+98` بگذار\n"
+        "   مثال: `09123456789` ← `+989123456789`\n\n"
+        "**🔒 حریم خصوصی:**\n"
+        "• شماره شما فقط برای یک‌بار ورود استفاده می‌شود\n"
+        "• پس از ساخت سشن به‌صورت رمزنگاری‌شده ذخیره می‌گردد\n\n"
+        "❌ برای انصراف دکمه «❌ انصراف» را بزنید."
     )
-    await message.answer(text, reply_markup=CANCEL_KEYBOARD, parse_mode="Markdown")
+    await message.answer(text, reply_markup=PHONE_KEYBOARD, parse_mode="Markdown")
 
 @dp.message(F.text == "❌ انصراف")
 async def cb_cancel(message: Message):
-    if message.from_user.id in USER_STATES:
-        del USER_STATES[message.from_user.id]
+    uid = message.from_user.id
+    USER_STATES.pop(uid, None)
+    data = CLIENTS.pop(uid, None)
+    TEMP_CODES.pop(uid, None)
+    TEMP_CODES.pop(f"msg_{uid}", None)
+    if data and data.get("client"):
+        try:
+            await data["client"].disconnect()
+        except Exception:
+            pass
     await message.answer("❌ عملیات لغو شد.", reply_markup=MAIN_KEYBOARD)
 
-@dp.message(F.text, ~F.text.startswith("/"))
+@dp.message(F.text, ~F.text.startswith("/"), _is_waiting_khamenei)
 async def process_khamenei_layout(message: Message):
     _st = USER_STATES.get(message.from_user.id)
     if _st == "WAITING_KHAMENEI_ALLY_NAME":
@@ -1673,27 +1747,65 @@ async def process_khamenei_layout(message: Message):
         del USER_STATES[message.from_user.id]
         await message.answer(f"✅ چیدمان **{layout_name}** با موفقیت ثبت شد.\n\nحالا می‌توانید از دستور `.حمله سراسری` استفاده کنید.", reply_markup=MAIN_KEYBOARD, parse_mode="Markdown")
 
-@dp.message(F.text.regexp(r"^\+?[0-9]{10,15}$"))
+async def _do_send_code(message: Message, phone: str):
+    await message.answer("⏳ در حال ارسال کد...")
+    client, code_hash, error = await send_code(phone)
+    if error:
+        await message.answer(f"❌ خطا در ارسال کد:\n`{error}`", reply_markup=MAIN_KEYBOARD)
+        USER_STATES.pop(message.from_user.id, None)
+        return
+    CLIENTS[message.from_user.id] = {
+        "client": client,
+        "phone": phone,
+        "hash": code_hash,
+    }
+    USER_STATES[message.from_user.id] = "WAITING_CODE"
+    TEMP_CODES[message.from_user.id] = ""
+    await show_otp_keypad(message.chat.id, message.from_user.id)
+    # Switch keyboard so contact share button disappears
+    try:
+        await message.answer(
+            "📨 کد در تلگرام شما ارسال شد. لطفاً کد ۵ رقمی را وارد کنید.",
+            reply_markup=CANCEL_KEYBOARD,
+        )
+    except Exception:
+        pass
+
+
+@dp.message(F.text, _is_waiting_phone)
 async def process_phone(message: Message):
-    if USER_STATES.get(message.from_user.id) == "WAITING_PHONE":
-        phone = message.text.strip()
-        await message.answer("⏳ در حال ارسال کد...")
-        
-        client, code_hash, error = await send_code(phone)
-        if error:
-            await message.answer(f"❌ خطا در ارسال کد:\n`{error}`", reply_markup=MAIN_KEYBOARD)
-            del USER_STATES[message.from_user.id]
-            return
-        
-        CLIENTS[message.from_user.id] = {
-            "client": client,
-            "phone": phone,
-            "hash": code_hash
-        }
-        USER_STATES[message.from_user.id] = "WAITING_CODE"
-        
-        TEMP_CODES[message.from_user.id] = ""
-        await show_otp_keypad(message.chat.id, message.from_user.id)
+    phone = _normalize_phone(message.text or "")
+    if not phone:
+        await message.answer(
+            "❌ شماره نامعتبر است.\n\n"
+            "📱 از دکمه «📱 ارسال شماره من» استفاده کن، "
+            "یا با فرمت `+989123456789` بفرست.",
+            reply_markup=PHONE_KEYBOARD,
+            parse_mode="Markdown",
+        )
+        return
+    await _do_send_code(message, phone)
+
+
+@dp.message(F.contact, _is_waiting_phone)
+async def process_contact_phone(message: Message):
+    contact = message.contact
+    if not contact:
+        return
+    if getattr(contact, "user_id", None) != message.from_user.id:
+        await message.answer(
+            "⚠️ لطفاً شماره خودتان را به اشتراک بگذارید.",
+            reply_markup=PHONE_KEYBOARD,
+        )
+        return
+    phone = _normalize_phone(contact.phone_number)
+    if not phone:
+        await message.answer(
+            "❌ شماره معتبر نیست. لطفاً دوباره تلاش کنید.",
+            reply_markup=PHONE_KEYBOARD,
+        )
+        return
+    await _do_send_code(message, phone)
 
 async def show_otp_keypad(chat_id, user_id):
     code = TEMP_CODES.get(user_id, "")
@@ -1711,13 +1823,18 @@ async def show_otp_keypad(chat_id, user_id):
     text = (
         "✅ کد تایید به تلگرام شما ارسال شد.\n\n"
         f"🔒 کد وارد شده: `{display}`\n\n"
-        "از دکمه‌های زیر برای وارد کردن کد ۵ رقمی استفاده کنید:"
+        "⌨️ یا کد را با پیام معمولی بفرست (مثلاً `12345`).\n"
+        "🔢 یا از دکمه‌های زیر استفاده کن:"
     )
-    try:
-        await bot.edit_message_text(text=text, chat_id=chat_id, message_id=TEMP_CODES.get(f"msg_{user_id}"), reply_markup=keyboard, parse_mode="Markdown")
-    except Exception:
-        msg = await bot.send_message(chat_id=chat_id, text=text, reply_markup=keyboard, parse_mode="Markdown")
-        TEMP_CODES[f"msg_{user_id}"] = msg.message_id
+    existing = TEMP_CODES.get(f"msg_{user_id}")
+    if existing:
+        try:
+            await bot.edit_message_text(text=text, chat_id=chat_id, message_id=existing, reply_markup=keyboard, parse_mode="Markdown")
+            return
+        except Exception:
+            pass
+    msg = await bot.send_message(chat_id=chat_id, text=text, reply_markup=keyboard, parse_mode="Markdown")
+    TEMP_CODES[f"msg_{user_id}"] = msg.message_id
 
 @dp.callback_query(F.data.startswith("otp_"))
 async def process_otp_click(callback: CallbackQuery):
@@ -1737,8 +1854,13 @@ async def process_otp_click(callback: CallbackQuery):
             await callback.answer("⚠️ لطفاً کد ۵ رقمی را کامل کنید.", show_alert=True)
             return
         await callback.answer("⏳ در حال بررسی...")
-        await bot.delete_message(callback.message.chat.id, callback.message.message_id)
-        await process_code_input(callback.message, code)
+        try:
+            if callback.message:
+                await bot.delete_message(callback.message.chat.id, callback.message.message_id)
+        except Exception:
+            pass
+        TEMP_CODES.pop(f"msg_{user_id}", None)
+        await process_code_input(callback.message, code, user_id_override=user_id)
         return
     else:
         if len(code) < 5:
@@ -1748,11 +1870,14 @@ async def process_otp_click(callback: CallbackQuery):
     await callback.answer()
     await show_otp_keypad(callback.message.chat.id, user_id)
 
-async def process_code_input(message: Message, code: str):
-    user_id = message.chat.id
+async def process_code_input(message: Message, code: str, user_id_override=None):
+    user_id = user_id_override or (message.from_user.id if getattr(message, "from_user", None) else message.chat.id)
     data = CLIENTS.get(user_id)
     if not data:
-        await message.answer("❌ خطا: سشن یافت نشد. دوباره از اول شروع کنید.", reply_markup=MAIN_KEYBOARD)
+        try:
+            await message.answer("❌ خطا: سشن یافت نشد. دوباره از اول شروع کنید.", reply_markup=MAIN_KEYBOARD)
+        except Exception:
+            await bot.send_message(user_id, "❌ خطا: سشن یافت نشد. دوباره از اول شروع کنید.", reply_markup=MAIN_KEYBOARD)
         return
     
     success, error = await verify_code(data["client"], data["phone"], code, data["hash"])
@@ -1786,17 +1911,52 @@ async def process_code_input(message: Message, code: str):
                 print(f"Could not notify admin: {e}")
     elif error == "2FA_NEEDED":
         USER_STATES[user_id] = "WAITING_PASSWORD"
-        await message.answer(
-            "🔑 **رمز دو مرحله‌ای داری؟ همینجا واردش کن!** 🛡️\n\n"
-            "اکانت شما دارای رمز دو مرحله‌ای (2FA) است.\n"
-            "لطفاً رمز خود را در همین چت ارسال کنید."
-        )
+        try:
+            await message.answer(
+                "🔑 **رمز دو مرحله‌ای (2FA) لازم است**\n\n"
+                "اکانت شما با رمز دو مرحله‌ای محافظت می‌شود.\n"
+                "لطفاً **رمز (Password)** خود را همین‌جا بفرست.\n\n"
+                "⚠️ این رمز فقط برای همین ورود استفاده می‌شود و ذخیره نمی‌گردد.\n"
+                "برای انصراف: ❌ انصراف",
+                reply_markup=CANCEL_KEYBOARD,
+            )
+        except Exception:
+            pass
     else:
-        await message.answer(f"❌ کد اشتباه است یا خطا رخ داد:\n`{error}`", reply_markup=MAIN_KEYBOARD)
-        del USER_STATES[user_id]
-        del CLIENTS[user_id]
+        err_text = f"❌ کد تایید ناموفق:\n\n{error}\n\nاز «✨ ساخت سلف» دوباره شروع کن."
+        try:
+            await message.answer(err_text, reply_markup=MAIN_KEYBOARD)
+        except Exception:
+            try:
+                await bot.send_message(user_id, err_text, reply_markup=MAIN_KEYBOARD)
+            except Exception:
+                pass
+        data = CLIENTS.pop(user_id, None)
+        if data and data.get("client"):
+            try:
+                await data["client"].disconnect()
+            except Exception:
+                pass
+        USER_STATES.pop(user_id, None)
+        TEMP_CODES.pop(user_id, None)
+        TEMP_CODES.pop(f"msg_{user_id}", None)
 
-@dp.message(F.text.regexp(r".+"))
+@dp.message(F.text.regexp(r"^[0-9]{5}$"))
+async def process_otp_text(message: Message):
+    user_id = message.from_user.id
+    if USER_STATES.get(user_id) != "WAITING_CODE":
+        return
+    code = (message.text or "").strip()
+    if len(code) != 5:
+        return
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    await process_code_input(message, code, user_id_override=user_id)
+
+
+@dp.message(F.text, _is_waiting_password)
 async def process_password(message: Message):
     if USER_STATES.get(message.from_user.id) == "WAITING_PASSWORD":
         password = message.text.strip()
