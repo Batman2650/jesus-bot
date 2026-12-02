@@ -485,3 +485,117 @@ async def deactivate_user(user_id):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('UPDATE users SET is_active = 0 WHERE user_id = $1', user_id)
+
+
+async def set_khamenei_attack_active(user_id, active):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_attack_active INTEGER DEFAULT 0')
+        await conn.execute('UPDATE users SET khamenei_attack_active = $1 WHERE user_id = $2', 1 if active else 0, user_id)
+
+async def get_khamenei_attack_active(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_attack_active INTEGER DEFAULT 0')
+        row = await conn.fetchrow('SELECT khamenei_attack_active FROM users WHERE user_id = $1', user_id)
+        return bool(row['khamenei_attack_active']) if row and row['khamenei_attack_active'] else False
+
+async def set_khamenei_limit(user_id, limit):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_limit INTEGER DEFAULT 0')
+        await conn.execute('UPDATE users SET khamenei_limit = $1 WHERE user_id = $2', limit, user_id)
+
+async def get_khamenei_limit(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_limit INTEGER DEFAULT 0')
+        row = await conn.fetchrow('SELECT khamenei_limit FROM users WHERE user_id = $1', user_id)
+        return int(row['khamenei_limit']) if row and row['khamenei_limit'] else 0
+
+async def set_khamenei_scan_state(user_id, state):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_scan_state TEXT')
+        await conn.execute('UPDATE users SET khamenei_scan_state = $1 WHERE user_id = $2', state, user_id)
+
+async def get_khamenei_scan_state(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_scan_state TEXT')
+        row = await conn.fetchrow('SELECT khamenei_scan_state FROM users WHERE user_id = $1', user_id)
+        return row['khamenei_scan_state'] if row else None
+
+async def set_khamenei_layouts_list(user_id, json_str):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_layouts_list TEXT')
+        await conn.execute('UPDATE users SET khamenei_layouts_list = $1 WHERE user_id = $2', json_str, user_id)
+
+async def get_khamenei_layouts_list(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_layouts_list TEXT')
+        row = await conn.fetchrow('SELECT khamenei_layouts_list FROM users WHERE user_id = $1', user_id)
+        if row and row['khamenei_layouts_list']:
+            import json as _json
+            try:
+                return _json.loads(row['khamenei_layouts_list'])
+            except Exception:
+                return []
+        return []
+
+async def set_panel_chat_id(user_id, chat_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_chat_id BIGINT')
+        await conn.execute('UPDATE users SET panel_chat_id = $1 WHERE user_id = $2', chat_id, user_id)
+
+async def get_panel_chat_id(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_chat_id BIGINT')
+        row = await conn.fetchrow('SELECT panel_chat_id FROM users WHERE user_id = $1', user_id)
+        return int(row['panel_chat_id']) if row and row['panel_chat_id'] else None
+
+
+async def set_khamenei_limit_prompt(user_id, val):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_limit_prompt INTEGER DEFAULT 0')
+        await conn.execute('UPDATE users SET khamenei_limit_prompt = $1 WHERE user_id = $2', val, user_id)
+
+async def get_khamenei_limit_prompt(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS khamenei_limit_prompt INTEGER DEFAULT 0')
+        row = await conn.fetchrow('SELECT khamenei_limit_prompt FROM users WHERE user_id = $1', user_id)
+        return bool(row['khamenei_limit_prompt']) if row and row['khamenei_limit_prompt'] else False
+
+async def _ensure_allies_table(conn):
+    await conn.execute('''
+        CREATE TABLE IF NOT EXISTS khamenei_allies (
+            id SERIAL PRIMARY KEY,
+            user_id BIGINT NOT NULL,
+            name TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+
+async def add_khamenei_ally(user_id, name):
+    await init_db()
+    async with pool.acquire() as conn:
+        await _ensure_allies_table(conn)
+        await conn.execute('INSERT INTO khamenei_allies (user_id, name) VALUES ($1, $2)', user_id, name)
+
+async def get_khamenei_allies(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await _ensure_allies_table(conn)
+        return await conn.fetch('SELECT id, name FROM khamenei_allies WHERE user_id = $1 ORDER BY created_at DESC', user_id)
+
+async def remove_khamenei_ally(user_id, ally_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await _ensure_allies_table(conn)
+        await conn.execute('DELETE FROM khamenei_allies WHERE user_id = $1 AND id = $2', user_id, ally_id)

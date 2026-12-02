@@ -20,6 +20,13 @@ def register(client) -> None:
             await event.edit("❌ **موجودی یاقوت شما به پایان رسیده است.**\n\nابتدا حساب خود را شارژ کنید.")
             return
             
+        # Remember which chat the panel was opened in, so all notifications go there.
+        try:
+            from bot.database import set_panel_chat_id
+            await set_panel_chat_id(me.id, event.chat_id)
+        except Exception as _e:
+            print(f"[PANEL] could not save panel chat id: {_e}")
+
         try:
             results = await client.inline_query('SelfJesusBot', 'panel')
             if not results:
