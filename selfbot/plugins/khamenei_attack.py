@@ -117,23 +117,26 @@ async def _is_ally_group(uid, group_name: str) -> bool:
     return False
 
 
-async def _send_saved(client, text, uid=None):
-    """Send a notification to the chat where the user opened .پنل (fallback: Saved Messages)."""
+async def _send_saved(client, text, uid=None, force_saved=False):
+    """Send a notification to the chat where the user opened .پنل (or to Saved Messages if force_saved=True)."""
     target = None
-    try:
-        if uid is None:
-            try:
-                me = await client.get_me()
-                uid = me.id
-            except Exception:
-                uid = None
-        if uid is not None:
-            from bot.database import get_panel_chat_id
-            target = await get_panel_chat_id(uid)
-    except Exception as exc:
-        log.warning(f"could not resolve panel chat: {exc}")
-    if target is None:
+    if force_saved:
         target = "me"
+    else:
+        try:
+            if uid is None:
+                try:
+                    me = await client.get_me()
+                    uid = me.id
+                except Exception:
+                    uid = None
+            if uid is not None:
+                from bot.database import get_panel_chat_id
+                target = await get_panel_chat_id(uid)
+        except Exception as exc:
+            log.warning(f"could not resolve panel chat: {exc}")
+        if target is None:
+            target = "me"
     try:
         await client.send_message(target, text, parse_mode="html", link_preview=False)
     except Exception as exc:
@@ -349,10 +352,11 @@ def register(client) -> None:
                 except Exception:
                     pass
                 try:
-                    await _send_saved(client, "⛔️ <b>حملات روزانه شما به پایان رسید.</b> اتک سراسری متوقف شد.", uid=uid)
+                    await _send_saved(client, "⛔️ <b>حملات روزانه شما به پایان رسید.</b>\nاتک سراسری به‌صورت خودکار خاموش شد.", uid=uid, force_saved=True)
                 except Exception:
                     pass
                 return
+            # Attacks remaining > 0: fall through to state machine (S_SEARCH will resume)
 
         # ---- Status: platform health 0 -> repair ----
         if uid is not None and ('سکوی پرتاب' in text or 'جان سکو' in text):
@@ -452,7 +456,7 @@ def register(client) -> None:
                 except Exception:
                     pass
                 try:
-                    await _send_saved(client, f"🛑 <b>عملیات حمله به دلیل رسیدن به سقف کاپ تعیین شده به پایان رسید.</b>\nکاپ شما: <code>{cup_val}</code> | سقف: <code>{cup_max}</code>", uid=uid)
+                    await _send_saved(client, f"🛑 <b>عملیات حمله به دلیل رسیدن به سقف کاپ تعیین شده به پایان رسید.</b>\nکاپ شما: <code>{cup_val}</code> | سقف: <code>{cup_max}</code>", uid=uid, force_saved=True)
                 except Exception:
                     pass
                 return
@@ -476,9 +480,10 @@ def register(client) -> None:
                 log.info(f"[{uid}] Clicked Global Battle")
 
         elif state == S_SEARCH:
-            if await _click_by_text(msg, ["جستجوی حریف"]):
+            # Accept both initial search and next search (target cards use جستجوی بعدی)
+            if await _click_by_text(msg, ["جستجوی حریف", "جستجوی بعدی", "جستجو"]):
                 _set_state(uid, S_START)
-                log.info(f"[{uid}] Clicked Search Opponent")
+                log.info(f"[{uid}] Clicked Search Opponent / Next")
 
         elif state == S_START:
             # Target info handled above; other messages: nothing
@@ -520,9 +525,9 @@ def register(client) -> None:
                     await set_khamenei_attack_count(uid, cnt)
                 except Exception:
                     pass
-                # continue the loop: back to search
+                # immediately restart the loop: back to S_SEARCH (click جستجوی حریف/بعدی)
                 _set_state(uid, S_SEARCH)
                 try:
-                    await _click_by_text(msg, ["جستجوی حریف", "جستجو"])
+                    await _click_by_text(msg, ["جستجوی حریف", "جستجوی بعدی", "جستجو"])
                 except Exception:
                     pass
