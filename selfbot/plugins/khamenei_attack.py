@@ -42,8 +42,9 @@ S_CONFIRM = "waiting_confirm"
 S_DONE = "done"
 
 _LAYOUT_EXCLUDE = (
-    "بازگشت", "خروج", "استفاده از چیدمان", "خرید", "شلیک", "بله", "خیر",
-    "تایید", "تأیید", "جستجو", "جستجوی", "شروع حمله", "منو", "لغو", "انصراف",
+    "بازگشت", "خروج", "افزودن", "چیدمان جدید", "جدید", "ایجاد", "حذف", "کپی", "ویرایش",
+    "استفاده از چیدمان", "خرید", "شلیک", "بله", "خیر", "تایید", "تأیید",
+    "جستجو", "جستجوی", "شروع حمله", "منو", "لغو", "انصراف", "جستجوگر",
 )
 _ALLY_NEXT_KEYWORDS = ("جستجوی بعدی", "جستجو بعدی", "بعدی", "رد کردن", "skip")
 
@@ -71,19 +72,46 @@ def _set_state(uid, state, layout=None):
 
 
 async def _click_by_text(message, texts):
-    """Clicks the first button whose text matches any of the provided strings (case-insensitive substring)."""
+    """Clicks the first button whose normalized text contains any of the targets (also normalized)."""
     if not message.buttons:
         return False
     for row in message.buttons:
         for btn in row:
-            btn_text = btn.text.strip()
+            raw = btn.text or ""
+            btn_norm = _norm(raw)
+            if not btn_norm:
+                continue
             for target in texts:
-                if target in btn_text:
+                if _norm(target) in btn_norm:
                     try:
                         await btn.click()
+                        log.info(f"Clicked '{raw}' (matched '{target}')")
                         return True
                     except Exception as e:
-                        log.warning(f"Click failed on '{btn_text}': {e}")
+                        log.warning(f"Click failed on '{raw}': {e}")
+    return False
+
+
+async def _click_advance(message, texts, uid, new_state):
+    """Click a button and set state BEFORE clicking to avoid race with bot replies."""
+    if not message.buttons:
+        return False
+    for row in message.buttons:
+        for btn in row:
+            raw = btn.text or ""
+            btn_norm = _norm(raw)
+            if not btn_norm:
+                continue
+            for target in texts:
+                if _norm(target) in btn_norm:
+                    _set_state(uid, new_state)
+                    try:
+                        await btn.click()
+                        log.info(f"[{uid}] Clicked '{raw}' -> {new_state}")
+                        return True
+                    except Exception as e:
+                        log.warning(f"[{uid}] Click failed on '{raw}': {e}")
+                        # revert will be handled by caller if needed
     return False
 
 
@@ -197,7 +225,7 @@ async def _sync_loop(client):
     """Polls DB every 3s for attack-active / limit-prompt / scan-request flags."""
     while True:
         try:
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.4)
         except asyncio.CancelledError:
             break
         try:
@@ -332,6 +360,16 @@ def register(client) -> None:
     async def on_bot_message(event: events.NewMessage.Event) -> None:
         msg = event.message
         text = msg.text or ""
+        # Diagnostic: log every bot message + buttons at DEBUG level
+        try:
+            _btns = ' | '.join((b.text or '') for row in (msg.buttons or []) for b in row)
+        except Exception:
+            _btns = '?'
+        try:
+            _state_preview = ATTACK_STATES.get((await client.get_me()).id, {}).get('state', 'idle')
+        except Exception:
+            _state_preview = '?'
+        log.info(f"[BOT MSG id={getattr(msg,'id','?')}] state={_state_preview} buttons=[{_btns}] text={text[:80].replace(chr(10),' / ')}")
 
         # Resolve uid: try to find the active uid in ATTACK_STATES.
         try:
@@ -365,21 +403,23 @@ def register(client) -> None:
             if not hp_zero and 'جان سکو' in text and ('به پایان' in text or 'صفر' in text or 'تمام' in text):
                 hp_zero = True
             if hp_zero:
-                log.info(f"[{uid}] Platform health 0 -> repair")
-                clicked = await _click_by_text(msg, ["تعمیر سکو", "تعمیر"])
+                log.info(f"[{uid}] Platform health 0 -> repair via DM text")
                 _set_state(uid, S_IDLE)
                 try:
                     from bot.database import set_khamenei_attack_active
                     await set_khamenei_attack_active(uid, False)
                 except Exception:
                     pass
+                # Send repair command as text to the bot DM (user's requirement)
                 try:
-                    if clicked:
-                        await _send_saved(client, "🔧 <b>جان سکو صفر شد.</b> درخواست تعمیر ارسال شد. پس از اتمام تعمیر، حمله را دوباره روشن کنید.", uid=uid)
-                    else:
-                        await _send_saved(client, "⚠️ <b>جان سکو صفر شد.</b> دکمه تعمیر پیدا نشد. لطفاً دستی بررسی کنید.", uid=uid)
-                except Exception:
-                    pass
+                    await client.send_message(TARGET_BOT, "تعمیر سکو")
+                    await _send_saved(client, "🔧 <b>جان سکو صفر شد.</b>\nپیام «تعمیر سکو» به ربات ارسال شد.\nپس از اتمام تعمیر، حمله را دوباره روشن کنید.", uid=uid, force_saved=True)
+                except Exception as exc:
+                    log.warning(f"[{uid}] repair send failed: {exc}")
+                    try:
+                        await _send_saved(client, f"⚠️ <b>جان سکو صفر شد.</b> ارسال دستور تعمیر ناموفق بود: {exc}", uid=uid, force_saved=True)
+                    except Exception:
+                        pass
                 return
 
         # ---- Layout scan handling ----
@@ -437,8 +477,11 @@ def register(client) -> None:
         # ---- Target info message handling (only when it's the target card) ----
         is_target_info = ('هدف شناسایی شد' in text) or ('در گروه:' in text)
         if is_target_info:
-            # [1] Cup limit check FIRST
-            m_cup = _re.search(r"شما\s*:.*?\([^()]*(\d+)\)", text)
+            # [1] Cup limit check FIRST (format: 'شما: NAME (🏆 4414)')
+            m_cup = _re.search(r"\(\s*(?:🏆|🏆\s*)?(\d{2,5})\s*\)", text)
+            if not m_cup:
+                # Fallback: any parenthesized group of digits
+                m_cup = _re.search(r"\((\d{2,5})\)", text)
             cup_val = int(m_cup.group(1)) if m_cup else 0
             cup_max = 0
             if cup_val > 0:
@@ -475,59 +518,58 @@ def register(client) -> None:
             return
 
         if state == S_GLOBAL:
-            if await _click_by_text(msg, ["نبرد سراسری"]):
-                _set_state(uid, S_SEARCH)
-                log.info(f"[{uid}] Clicked Global Battle")
+            await _click_advance(msg, ["نبرد سراسری", "سراسری"], uid, S_SEARCH)
 
         elif state == S_SEARCH:
-            # Accept both initial search and next search (target cards use جستجوی بعدی)
-            if await _click_by_text(msg, ["جستجوی حریف", "جستجوی بعدی", "جستجو"]):
-                _set_state(uid, S_START)
-                log.info(f"[{uid}] Clicked Search Opponent / Next")
+            # Accept both initial search and next search
+            await _click_advance(msg, ["جستجوی حریف", "جستجوی بعدی", "جستجو"], uid, S_START)
 
         elif state == S_START:
             # Target info handled above; other messages: nothing
             pass
 
         elif state == S_LAYOUT_CHOICE:
-            if await _click_by_text(msg, ["استفاده از چیدمان"]):
-                _set_state(uid, S_LAYOUT_NAME)
-                log.info(f"[{uid}] Clicked Use Layout")
+            await _click_advance(msg, ["استفاده از چیدمان"], uid, S_LAYOUT_NAME)
 
         elif state == S_LAYOUT_NAME:
-            if layout and await _click_by_text(msg, [layout]):
-                _set_state(uid, S_BUY_AMMO)
-                log.info(f"[{uid}] Clicked layout button: {layout}")
-            else:
-                if "چیدمان" in text or "نام" in text:
+            # Click exact layout name button (fast path)
+            if layout:
+                clicked = await _click_advance(msg, [layout], uid, S_BUY_AMMO)
+                if not clicked and ("چیدمان" in text or "نام" in text):
                     try:
                         await client.send_message(TARGET_BOT, layout)
                         _set_state(uid, S_BUY_AMMO)
-                        log.info(f"[{uid}] Sent layout name: {layout}")
+                        log.info(f"[{uid}] Sent layout name as text: {layout}")
                     except Exception as e:
                         log.error(f"Failed to send layout name: {e}")
 
         elif state == S_BUY_AMMO:
-            if await _click_by_text(msg, ["خرید کسری و شلیک", "خرید کسری"]):
-                _set_state(uid, S_CONFIRM)
-                log.info(f"[{uid}] Clicked Buy Ammo & Shoot")
-            elif await _click_by_text(msg, ["بله، پاکسازی هوشمند و شلیک", "بله"]):
-                _set_state(uid, S_CONFIRM)
-                log.info(f"[{uid}] Clicked Smart Cleanup & Shoot")
+            clicked = await _click_advance(msg, ["خرید کسری و شلیک", "خرید کسری"], uid, S_CONFIRM)
+            if not clicked:
+                await _click_advance(msg, ["بله، پاکسازی هوشمند و شلیک", "پاکسازی هوشمند", "بله"], uid, S_CONFIRM)
 
         elif state == S_CONFIRM:
-            if await _click_by_text(msg, ["بله شلیک کن", "بله شلیک", "تایید"]):
-                log.info(f"[{uid}] Clicked Final Confirmation")
-                ATTACK_STATES[uid]["count"] = ATTACK_STATES[uid].get("count", 0) + 1
-                cnt = ATTACK_STATES[uid]["count"]
-                try:
-                    from bot.database import set_khamenei_attack_count
-                    await set_khamenei_attack_count(uid, cnt)
-                except Exception:
-                    pass
-                # immediately restart the loop: back to S_SEARCH (click جستجوی حریف/بعدی)
-                _set_state(uid, S_SEARCH)
-                try:
-                    await _click_by_text(msg, ["جستجوی حریف", "جستجوی بعدی", "جستجو"])
-                except Exception:
-                    pass
+            # Final confirmation: click بله/تایید and immediately restart loop
+            if msg.buttons:
+                for row in msg.buttons:
+                    for btn in row:
+                        raw = btn.text or ""
+                        bn = _norm(raw)
+                        if not bn:
+                            continue
+                        if any(_norm(t) in bn for t in ["بله شلیک کن", "بله شلیک", "تایید", "بله"]):
+                            # increment count and set state BEFORE click
+                            ATTACK_STATES[uid]["count"] = ATTACK_STATES[uid].get("count", 0) + 1
+                            cnt = ATTACK_STATES[uid]["count"]
+                            try:
+                                from bot.database import set_khamenei_attack_count
+                                await set_khamenei_attack_count(uid, cnt)
+                            except Exception:
+                                pass
+                            _set_state(uid, S_SEARCH)
+                            try:
+                                await btn.click()
+                                log.info(f"[{uid}] Confirmed attack #{cnt}; awaiting next target")
+                            except Exception as e:
+                                log.warning(f"[{uid}] confirm click failed: {e}")
+                            return
