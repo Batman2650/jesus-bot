@@ -1,5 +1,8 @@
 """Save Cat plugin: Automatically clicks the rescue button on Meowie bot messages."""
 import asyncio
+import html
+import re
+import time
 from telethon import events
 from selfbot.config import config
 
@@ -8,136 +11,173 @@ GLOBAL_SCAN_TASK = None
 _CLICKED = set()
 _INFLIGHT = set()
 _RESCUE_KEYWORDS = (chr(1606)+chr(1580)+chr(1575)+chr(1578), chr(82)+chr(101)+chr(115)+chr(99)+chr(117)+chr(101))
+_PENDING_RESCUES = {}
+_RESCUE_CONFIRM_TIMEOUT = 90
+
+_RESCUE_SUCCESS_PHRASES = (
+    "نجات شد", "نجات یافت", "نجات پیدا کرد", "نجات داده شد",
+    "نجات دادید", "نجات دادی", "نجات کردی", "نجات کردید",
+    "نجاتش دادی", "نجاتش دادید", "successfully rescued",
+    "rescued successfully", "rescue successful", "you rescued",
+    "was rescued", "has been rescued",
+)
+_RESCUE_FAILURE_PHRASES = (
+    "نجات نشد", "نجات ناموفق", "موفق نشدی", "نتوانستی",
+    "failed to rescue", "rescue failed", "could not rescue",
+    "escaped", "فرار کرد",
+)
+
+
+def _normalize_rescue_text(text):
+    value = str(text or "").casefold().replace("ي", "ی").replace("ك", "ک")
+    for char in ("\u200c", "\u200d", "\u200e", "\u200f", "\ufeff", "ـ"):
+        value = value.replace(char, " ")
+    value = re.sub(r"[\u064b-\u065f\u0670]", "", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _is_rescue_success(text):
+    normalized = _normalize_rescue_text(text)
+    if not normalized or any(marker in normalized for marker in _RESCUE_FAILURE_PHRASES):
+        return False
+    return any(phrase in normalized for phrase in _RESCUE_SUCCESS_PHRASES)
+
+
+def _prune_pending_rescues():
+    now = time.monotonic()
+    for key, item in list(_PENDING_RESCUES.items()):
+        if now - item["clicked_at"] > _RESCUE_CONFIRM_TIMEOUT:
+            _PENDING_RESCUES.pop(key, None)
+    while len(_PENDING_RESCUES) > 300:
+        oldest = min(_PENDING_RESCUES, key=lambda key: _PENDING_RESCUES[key]["clicked_at"])
+        _PENDING_RESCUES.pop(oldest, None)
+
+
+async def _announce_rescue_success(client, chat_id):
+    if not SAVE_CAT_STATUS.get("announce"):
+        return False
+    try:
+        entity = await client.get_entity(chat_id)
+        title = getattr(entity, "title", None) or getattr(entity, "username", None) or str(chat_id)
+        body = (
+            "🐈 <b>یه پیشی با موفقیت نجات پیدا کرد!</b> ✨\n\n"
+            f"📍 <b>گروه:</b> {html.escape(str(title))}\n\n"
+            "🛡 Jesus Self"
+        )
+        await client.send_message("me", body, parse_mode="html", link_preview=False)
+        print(f"[SAVE CAT] confirmed rescue announced for chat={chat_id}")
+        return True
+    except Exception as exc:
+        print(f"[SAVE CAT] success announcement failed: {type(exc).__name__}: {exc}")
+        return False
+
+
+async def _confirm_rescue_success(client, event):
+    if not SAVE_CAT_STATUS.get("announce") or not _is_rescue_success(event.raw_text or ""):
+        return False
+    try:
+        sender = await event.get_sender()
+        chat_id = int(event.chat_id)
+    except Exception as exc:
+        print(f"[SAVE CAT] cannot verify rescue confirmation: {type(exc).__name__}: {exc}")
+        return False
+    if not getattr(sender, "bot", False):
+        return False
+
+    _prune_pending_rescues()
+    bot_id = getattr(sender, "id", None)
+    candidates = [
+        key for key, item in _PENDING_RESCUES.items()
+        if key[0] == chat_id and item["bot_id"] == bot_id
+    ]
+    reply = getattr(event.message, "reply_to", None)
+    reply_id = getattr(reply, "reply_to_msg_id", None)
+    message_id = getattr(event.message, "id", None)
+    exact = [key for key in candidates if key[1] == message_id or (reply_id and key[1] == reply_id)]
+
+    if len(exact) == 1:
+        matched = exact[0]
+    elif not exact and len(candidates) == 1:
+        matched = candidates[0]
+    else:
+        if candidates:
+            print(f"[SAVE CAT] ambiguous success confirmation; refusing announcement in chat={chat_id}")
+        return False
+
+    _PENDING_RESCUES.pop(matched, None)
+    print(f"[SAVE CAT] verified successful rescue in chat={chat_id}, source_message={matched[1]}")
+    await _announce_rescue_success(client, chat_id)
+    return True
+
+
+def _is_rescue_button(button):
+    """Only accept an explicitly labelled rescue action; never guess a button."""
+    text = (getattr(button, "text", "") or "").strip()
+    normalized = text.replace("ي", "ی").replace("ك", "ک").casefold()
+    return any(keyword.casefold() in normalized for keyword in _RESCUE_KEYWORDS)
 
 
 def _has_rescue(msg):
     markup = getattr(msg, "reply_markup", None)
     if not markup:
         return False
-    for row in markup.rows:
-        for button in row.buttons:
-            text = getattr(button, "text", "") or ""
-            if any(k in text for k in _RESCUE_KEYWORDS):
-                return True
-    # Broader: if the message text looks like a Meowie cat notice and has any non-close button,
-    # assume the rescue button is present (Meowie only shows it right after a cat appears).
-    try:
-        body = (getattr(msg, "text", "") or getattr(msg, "raw_text", "") or "")
-        if ("پیشی" in body) or ("گربه" in body) or ("cat" in body.lower()) or ("Meow" in body):
-            for row in markup.rows:
-                for button in row.buttons:
-                    t = (getattr(button, "text", "") or "").strip()
-                    if t and "بستن" not in t and "close" not in t.lower() and "انصراف" not in t:
-                        return True
-    except Exception:
-        pass
-    return False
+    return any(_is_rescue_button(button) for row in markup.rows for button in row.buttons)
 
 
 async def _try_rescue(client, chat_id, msg):
-    """Fire the rescue click up to 3 times as fast as possible (race other selfbots)."""
+    """Submit one explicit rescue callback and wait for confirmed success."""
     key = (chat_id, msg.id)
     if key in _INFLIGHT or key in _CLICKED:
         return
     _INFLIGHT.add(key)
+    pending_added = False
     try:
-        # Locate the rescue button — if keywords don't match, pick the first usable button
         markup = getattr(msg, "reply_markup", None)
-        target = None
-        if markup:
-            buttons = [b for row in markup.rows for b in row.buttons]
-            labels = [getattr(b, "text", "") or "" for b in buttons]
-            print(f"[SAVE CAT] buttons available: {labels}")
-            # 1) Try keyword match
-            for b in buttons:
-                t = getattr(b, "text", "") or ""
-                if any(k in t for k in _RESCUE_KEYWORDS):
-                    target = b
-                    break
-            # 2) Fallback: if no keyword match, pick the first non-close button
-            if target is None and buttons:
-                for b in buttons:
-                    t = (getattr(b, "text", "") or "").strip()
-                    if t and "بستن" not in t and "close" not in t.lower() and "انصراف" not in t:
-                        target = b
-                        break
-                # اگر هنوز پیدا نشد، اولین دکمه را بردار
-                if target is None:
-                    target = buttons[0]
-        if target is None:
-            print("[SAVE CAT] no usable button on event; trying one fetch")
+        if not markup:
             try:
                 current = await client.get_messages(chat_id, ids=msg.id)
-                markup = getattr(current, "reply_markup", None) if current else None
-                if markup:
-                    for row in markup.rows:
-                        for b in row.buttons:
-                            t = getattr(b, "text", "") or ""
-                            if any(k in t for k in _RESCUE_KEYWORDS):
-                                target = b
-                                break
-                        if target:
-                            break
+                if current:
+                    msg = current
+                    markup = getattr(msg, "reply_markup", None)
             except Exception as exc:
-                print(f"[SAVE CAT] fetch error: {exc}")
-        if target is None:
+                print(f"[SAVE CAT] message refresh failed: {type(exc).__name__}: {exc}")
+        if not markup:
             return
 
-        ok_any = False
-        cb_data = getattr(target, "data", None)
-        from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
-        # کلیک تا زمانی که دکمه نجات از بین برود (با محدودیت ۵ بار)
-        for attempt in range(5):
-            try:
-                if cb_data:
-                    await client(GetBotCallbackAnswerRequest(peer=chat_id, msg_id=msg.id, data=cb_data))
-                else:
-                    await target.click()
-                ok_any = True
-                print(f"[SAVE CAT] click {attempt+1}/5 OK in {chat_id}")
-                # فچ مجدد برای بررسی وجود دکمه
-                await asyncio.sleep(0.5)
-                updated = await client.get_messages(chat_id, ids=msg.id)
-                if not updated or not getattr(updated, "reply_markup", None):
-                    break  # دکمه نجات از بین رفت
-                # بررسی وجود دکمه نجات
-                still_rescue = False
-                for row in updated.reply_markup.rows:
-                    for btn in row.buttons:
-                        btn_text = getattr(btn, "text", "") or ""
-                        if "نجات" in btn_text or "rescue" in btn_text.lower():
-                            still_rescue = True
-                            target = btn  # به‌روزرسانی دکمه
-                            cb_data = getattr(btn, "data", None)
-                            break
-                    if still_rescue:
-                        break
-                if not still_rescue:
-                    break  # دیگر نیازی به کلیک نیست
-            except Exception as exc:
-                print(f"[SAVE CAT] click {attempt+1} failed: {type(exc).__name__}: {exc}")
-                await asyncio.sleep(1.0)
+        buttons = [button for row in markup.rows for button in row.buttons]
+        print(f"[SAVE CAT] buttons available: {[getattr(b, 'text', '') for b in buttons]}")
+        target = next((button for button in buttons if _is_rescue_button(button)), None)
+        if target is None:
+            print("[SAVE CAT] no explicitly labelled rescue button; refusing to click")
+            return
 
-        if ok_any:
+        bot_id = getattr(msg, "sender_id", None)
+        if SAVE_CAT_STATUS.get("announce") and bot_id is not None:
+            _PENDING_RESCUES[key] = {"bot_id": bot_id, "clicked_at": time.monotonic()}
+            _prune_pending_rescues()
+            pending_added = True
+
+        try:
+            callback_data = getattr(target, "data", None)
+            if callback_data is not None:
+                from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
+                peer = await client.get_input_entity(chat_id)
+                answer = await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg.id, data=callback_data))
+            else:
+                answer = await target.click()
             _CLICKED.add(key)
-            if SAVE_CAT_STATUS.get("announce"):
-                try:
-                    # دریافت اطلاعات چت برای اسم و لینک
-                    chat_title = "گروه ناشناس"
-                    msg_link = ""
-                    try:
-                        ent = await client.get_entity(chat_id)
-                        chat_title = getattr(ent, "title", None) or getattr(ent, "username", None) or str(chat_id)
-                    except Exception as e:
-                        print(f"[SAVE CAT] entity error: {e}")
-                    body = (
-                        f"🐈 <b>یه پیشی نجات پیدا کرد!</b> ✨\n\n"
-                        f"📍 <b>گروه:</b> {chat_title}\n\n"
-                        f"🛡 Jesus Self"
-                    )
-                    await client.send_message("me", body, parse_mode="html", link_preview=False)
-                except Exception as exc:
-                    print(f"[SAVE CAT] announce error: {exc}")
+            if len(_CLICKED) > 2000:
+                _CLICKED.clear()
+            print(f"[SAVE CAT] rescue click submitted; awaiting success confirmation in chat={chat_id}, message={msg.id}")
+
+            callback_text = getattr(answer, "message", None) if answer is not None else None
+            if pending_added and callback_text and _is_rescue_success(callback_text):
+                if _PENDING_RESCUES.pop(key, None) is not None:
+                    await _announce_rescue_success(client, chat_id)
+        except Exception as exc:
+            if pending_added:
+                _PENDING_RESCUES.pop(key, None)
+            print(f"[SAVE CAT] rescue click failed: {type(exc).__name__}: {exc}")
     finally:
         _INFLIGHT.discard(key)
 
@@ -225,38 +265,41 @@ def register(client) -> None:
     async def _restore():
         try:
             me = await client.get_me()
-            from bot.database import get_save_cat_active, get_save_cat_scanning
+            from bot.database import get_save_cat_active, get_save_cat_announce, set_save_cat_scanning
             SAVE_CAT_STATUS["active"] = await get_save_cat_active(me.id)
-            from bot.database import get_save_cat_announce
             SAVE_CAT_STATUS["announce"] = await get_save_cat_announce(me.id)
-            if await get_save_cat_scanning(me.id):
-                SAVE_CAT_STATUS["scanning"] = True
-                globals()["GLOBAL_SCAN_TASK"] = asyncio.create_task(global_scan_loop(client))
-                print("[SAVE CAT] global scan restored from DB")
+            # Do not silently restart a persisted all-chat scanner after a process restart.
+            SAVE_CAT_STATUS["scanning"] = False
+            await set_save_cat_scanning(me.id, 0)
+            print("[SAVE CAT] automatic global scan restore disabled; explicit command required")
         except Exception as exc:
             print(f"[SAVE CAT] restore error: {exc}")
     asyncio.create_task(_restore())
 
+    async def _handle_cat_message(event):
+        try:
+            # A positive confirmation is processed even if scanning was switched off after clicking.
+            if await _confirm_rescue_success(client, event):
+                return
+            if not (SAVE_CAT_STATUS.get("active") or SAVE_CAT_STATUS.get("scanning")):
+                return
+            body = (event.message.raw_text or "").casefold()
+            if not any(word in body for word in ("نجات", "گربه", "پیشی", "cat", "kitten")):
+                return
+            if not _has_rescue(event.message):
+                return
+            sender = await event.get_sender()
+            if not getattr(sender, "bot", False):
+                return
+            print(f"[SAVE CAT] rescue detected in {event.chat_id} msg_id={event.message.id}")
+            await _try_rescue(client, event.chat_id, event.message)
+        except Exception as exc:
+            print(f"[SAVE CAT] handler error: {type(exc).__name__}: {exc}")
+
     @client.on(events.NewMessage(incoming=True))
     async def on_cat_message(event: events.NewMessage.Event) -> None:
-        if not (SAVE_CAT_STATUS.get("active") or SAVE_CAT_STATUS.get("scanning")):
-            return
-        try:
-            # فقط روی پیام‌هایی که واقعاً مربوط به نجات پیشی هستند کلیک کن
-            body = (event.message.raw_text or "") or ""
-            # شرط: پیام باید شامل کلمه «نجات» یا «گربه» یا «پیشی» باشد و دکمه داشته باشد
-            if ("نجات" not in body) and ("گربه" not in body) and ("پیشی" not in body):
-                return
-            markup = getattr(event.message, "reply_markup", None)
-            if not markup:
-                return
-            # بررسی وجود دکمه نجات
-            for row in markup.rows:
-                for btn in row.buttons:
-                    btn_text = getattr(btn, "text", "") or ""
-                    if "نجات" in btn_text or "rescue" in btn_text.lower():
-                        print(f"[SAVE CAT] rescue detected in {event.chat_id} msg_id={event.message.id}")
-                        await _try_rescue(client, event.chat_id, event.message)
-                        return
-        except Exception as exc:
-            print(f"[SAVE CAT] handler error: {exc}")
+        await _handle_cat_message(event)
+
+    @client.on(events.MessageEdited(incoming=True))
+    async def on_edited_cat_message(event: events.MessageEdited.Event) -> None:
+        await _handle_cat_message(event)

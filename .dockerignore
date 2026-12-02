@@ -1,0 +1,16 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+*.pyo
+*.log
+.env
+*.session
+*.session-journal
+downloads/
+.vscode/
+.venv/
+venv/
+node_modules/
+bot_err.log
+bot_out.log

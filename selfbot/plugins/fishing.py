@@ -50,49 +50,102 @@ async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, imme
 def register(client) -> None:
     p = config.PREFIX
 
-    # EVENT-DRIVEN click: fires the moment Meowie posts a catch message (has rarity + buttons).
+    # Process both new and edited catch messages. Meowie may attach its keyboard
+    # only after editing the original result message.
     _me_cache = {"id": None}
+    _fish_inflight = set()
+    _fish_clicked = set()
+
     async def _own():
         if _me_cache["id"] is None:
             try:
                 me = await client.get_me()
                 _me_cache["id"] = me.id
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[FISH] cannot identify account: {type(exc).__name__}: {exc}")
         return _me_cache["id"]
 
-    @client.on(events.NewMessage(incoming=True))
-    async def on_meowie_catch(event: events.NewMessage.Event) -> None:
+    async def _process_catch(event):
         try:
             text = event.raw_text or ""
             if not text:
                 return
-            # دیباگ: چاپ متن برای بررسی
-            print(f"[FISH] received msg: {text[:100]}...")
-            clean_text = text.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
+
             from selfbot.plugins.fish_actions import detect_rarity, try_click_now
-            rarity = detect_rarity(clean_text)
+            rarity = detect_rarity(text)
             if not rarity:
                 return
-            print(f"[FISH] detected catch rarity={rarity}, processing...")
-            catch_msg = event.message
-            markup = getattr(catch_msg, "reply_markup", None)
-            if not markup:
-                # Fetch the message again and use the fetched object for clicking.
-                try:
-                    fetched_msg = await client.get_messages(event.chat_id, ids=catch_msg.id)
-                    if fetched_msg:
-                        catch_msg = fetched_msg
-                        markup = getattr(catch_msg, "reply_markup", None)
-                except Exception as exc:
-                    print(f"[FISH] message refresh failed: {type(exc).__name__}: {exc}")
-            if not markup:
-                print(f"[FISH] no markup found on catch message id={catch_msg.id}, abort")
-                return
+
             uid = await _own()
-            await try_click_now(client, event.chat_id, catch_msg, owner_id=uid)
+            if uid is None:
+                print("[FISH] account id unavailable; refusing to click")
+                return
+
+            # Only process catch results in the user's explicitly configured target chat.
+            from bot.database import get_meow_target_db
+            target = await get_meow_target_db(uid)
+            if not target or not target.get("chat_id"):
+                print("[FISH] no configured target chat; ignoring catch")
+                return
+            try:
+                target_chat_id = int(target["chat_id"])
+                current_chat_id = int(event.chat_id)
+            except (TypeError, ValueError):
+                print("[FISH] invalid target/current chat id; ignoring catch")
+                return
+            if current_chat_id != target_chat_id:
+                return
+
+            # Meowie catch results must be sent by a Telegram bot, not another user.
+            try:
+                sender = await event.get_sender()
+            except Exception as exc:
+                print(f"[FISH] cannot verify result sender: {type(exc).__name__}: {exc}")
+                return
+            if not getattr(sender, "bot", False):
+                print(f"[FISH] rarity text in target chat came from non-bot sender={event.sender_id}; ignored")
+                return
+
+            msg = event.message
+            key = (current_chat_id, msg.id)
+            if key in _fish_clicked or key in _fish_inflight:
+                return
+            _fish_inflight.add(key)
+            try:
+                markup = getattr(msg, "reply_markup", None)
+                if not markup:
+                    try:
+                        refreshed = await client.get_messages(current_chat_id, ids=msg.id)
+                        if refreshed:
+                            msg = refreshed
+                            markup = getattr(msg, "reply_markup", None)
+                    except Exception as exc:
+                        print(f"[FISH] message refresh failed: {type(exc).__name__}: {exc}")
+                if not markup:
+                    print(f"[FISH] catch result has no inline keyboard yet: chat={current_chat_id} message={msg.id}")
+                    return
+
+                print(f"[FISH] verified catch: rarity={rarity}, chat={current_chat_id}, message={msg.id}, sender={event.sender_id}")
+                clicked = await try_click_now(client, current_chat_id, msg, owner_id=uid)
+                if clicked:
+                    _fish_clicked.add(key)
+                    if len(_fish_clicked) > 2000:
+                        _fish_clicked.clear()
+                    print(f"[FISH] action completed once for {rarity}, message={msg.id}")
+                else:
+                    print(f"[FISH] no action performed; waiting for a possible message edit: {rarity}, message={msg.id}")
+            finally:
+                _fish_inflight.discard(key)
         except Exception as exc:
-            print(f"[FISH] on_meowie_catch error: {exc}")
+            print(f"[FISH] catch processing error: {type(exc).__name__}: {exc}")
+
+    @client.on(events.NewMessage(incoming=True))
+    async def on_new_meowie_catch(event: events.NewMessage.Event) -> None:
+        await _process_catch(event)
+
+    @client.on(events.MessageEdited(incoming=True))
+    async def on_edited_meowie_catch(event: events.MessageEdited.Event) -> None:
+        await _process_catch(event)
 
     @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "تنظیم زمان ماهیگیری (\\d+:\\d+)$"))
     async def set_fishing_time(event: events.NewMessage.Event) -> None:

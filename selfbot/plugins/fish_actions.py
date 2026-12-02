@@ -21,6 +21,7 @@ MODE_KEYWORDS = {
 
 
 import re
+import unicodedata
 
 
 def _normalize_text(text):
@@ -33,6 +34,7 @@ def _normalize_text(text):
     for char in ("\u200c", "\u200d", "\u200e", "\u200f", "\ufeff", "ـ"):
         value = value.replace(char, " ")
     value = re.sub(r"[\u064b-\u065f\u0670]", "", value)
+    value = "".join(ch if ch.isalnum() or ch.isspace() or ch == "_" else " " for ch in value)
     return re.sub(r"\s+", " ", value).strip()
 
 
@@ -57,26 +59,59 @@ def _all_buttons(markup):
     return out
 
 
+def _keyword_score(label, keyword):
+    """Match a complete word/phrase, never an accidental substring."""
+    phrase = _normalize_text(keyword)
+    if not label or not phrase:
+        return 0
+    pattern = r"(?<!\w)" + re.escape(phrase) + r"(?!\w)"
+    if not re.search(pattern, label, flags=re.UNICODE):
+        return 0
+    score = len(phrase) + 20 * (len(phrase.split()) - 1)
+    if label == phrase:
+        score += 1000
+    return score
+
+
+def _classify_button(label):
+    """Return (mode, score) only when the label clearly identifies one action."""
+    scores = {
+        candidate: max(
+            (_keyword_score(label, keyword) for keyword in keywords),
+            default=0,
+        )
+        for candidate, keywords in MODE_KEYWORDS.items()
+    }
+    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    if not ranked or ranked[0][1] == 0:
+        return None, 0
+    if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+        return None, 0
+    return ranked[0]
+
+
 def _pick_button(markup, mode):
-    """Choose the strongest visible-text match for the requested fish action."""
-    if not markup:
+    """Pick one unique button classified as the configured action."""
+    if not markup or mode not in MODE_KEYWORDS:
         return None
-    kws = MODE_KEYWORDS.get(mode, MODE_KEYWORDS["sell"])
-    best_button = None
-    best_score = 0
+
+    candidates = []
     for row in markup.rows:
         for button in row.buttons:
             label = _normalize_text(getattr(button, "text", ""))
-            if not label:
-                continue
-            for keyword in kws:
-                normalized_keyword = _normalize_text(keyword)
-                if normalized_keyword and normalized_keyword in label:
-                    score = len(normalized_keyword)
-                    if score > best_score:
-                        best_button = button
-                        best_score = score
-    return best_button
+            matched_mode, score = _classify_button(label)
+            if matched_mode == mode:
+                candidates.append((score, button))
+
+    if not candidates:
+        return None
+
+    best_score = max(score for score, _ in candidates)
+    best = [button for score, button in candidates if score == best_score]
+    if len(best) != 1:
+        print(f"[FISH] ambiguous {mode} buttons ({len(best)} equally strong matches); refusing to click")
+        return None
+    return best[0]
 
 
 async def _click_button(client, peer, msg_id, button):
@@ -115,20 +150,21 @@ async def try_click_now(client, chat_id, msg, owner_id=None):
     rarity = detect_rarity(text)
     if not rarity or not markup:
         return False
-    # Load per-user fish modes
-    modes = {}
+    # Load the exact per-user action. Never guess a mode when the database fails.
     try:
         from bot.database import get_fish_modes
         if owner_id is None:
             me = await client.get_me()
             owner_id = me.id
         modes = await get_fish_modes(owner_id)
-    except Exception:
-        pass
-    mode = (modes or {}).get(rarity, "sell")
+    except Exception as exc:
+        print(f"[FISH] cannot read saved fish modes; refusing to click: {type(exc).__name__}: {exc}")
+        return False
+
+    mode = (modes or {}).get(rarity)
     if mode not in MODE_KEYWORDS:
-        print(f"[FISH] invalid configured mode {mode!r}; falling back to sell")
-        mode = "sell"
+        print(f"[FISH] invalid or missing configured mode for {rarity}: {mode!r}; refusing to guess")
+        return False
     print(f"[FISH] catch detected rarity={rarity} mode={mode} buttons={_all_buttons(markup)}")
     # Try exact match from MODE_KEYWORDS
     btn = _pick_button(markup, mode)

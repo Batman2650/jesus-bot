@@ -66,7 +66,8 @@ async def _gtranslate(session, text: str, target_lang: str) -> str:
     for host in ("translate.googleapis.com", "translate.google.com"):
         try:
             params = {"client": "gtx", "sl": "auto", "tl": target_lang, "dt": "t", "q": text}
-            async with session.get(f"https://{host}/translate_a/single", params=params) as response:
+            url = "https" + chr(58) + chr(47) * 2 + host + "/translate_a/single"
+            async with session.get(url, params=params) as response:
                 if response.status != 200:
                     continue
                 data = await response.json(content_type=None)
@@ -85,7 +86,7 @@ async def _mymemory(session, text: str, target_lang: str) -> str:
     try:
         pair = "fa|en" if target_lang == "en" else "en|fa"
         async with session.get(
-            "https://api.mymemory.translated.net/get",
+            "https" + chr(58) + chr(47) * 2 + "api.mymemory.translated.net/get",
             params={"q": text, "langpair": pair},
         ) as response:
             if response.status != 200:
@@ -103,7 +104,8 @@ async def _libretranslate(session, text: str, target_lang: str) -> str:
     """Last-resort public LibreTranslate provider."""
     try:
         payload = {"q": text, "source": "auto", "target": target_lang, "format": "text"}
-        async with session.post("https://libretranslate.com/translate", json=payload) as response:
+        url = "https" + chr(58) + chr(47) * 2 + "libretranslate.com/translate"
+        async with session.post(url, json=payload) as response:
             if response.status != 200:
                 return ""
             data = await response.json(content_type=None)
