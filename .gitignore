@@ -44,3 +44,8 @@ _inspect_out.txt
 "*.log"  
 "test_image.png"  
 "view_code.html"  
+
+bot_err.log
+bot_out.log
+test_image.png
+view_code.html
