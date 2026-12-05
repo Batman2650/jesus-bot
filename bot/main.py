@@ -26,6 +26,8 @@ if not BOT_TOKEN:
 
 logging.basicConfig(level=logging.INFO)
 
+NL = "\n"
+
 # Build aiogram session with optional proxy (needed in Iran)
 from aiogram.client.session.aiohttp import AiohttpSession as _AioSession
 from aiogram.client.telegram import TelegramAPIServer as _TAS
@@ -125,7 +127,7 @@ def _is_waiting_password(message: Message) -> bool:
 def _is_waiting_khamenei(message: Message) -> bool:
     try:
         return USER_STATES.get(message.from_user.id) in (
-            "WAITING_KHAMENEI_LAYOUT",
+        
             "WAITING_KHAMENEI_ALLY_NAME",
             "WAITING_KHAMENEI_LIMIT",
         )
@@ -418,7 +420,6 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="⚔️ اتک سراسری", callback_data="khamenei_attack_start")],
-            [InlineKeyboardButton(text="✏️ تنظیم نام چیدمان", callback_data="set_khamenei_layout")],
             [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="cat_khamenei_info")],
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_games")]
         ])
@@ -692,11 +693,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         await callback.answer("🚦 پیام «لطفا کاپ توقف حملات را وارد کنید» در همین چت ارسال می‌شود...", show_alert=True)
         return
 
-    if data_str == "set_khamenei_layout":
-        USER_STATES[callback.from_user.id] = "WAITING_KHAMENEI_LAYOUT"
-        await callback.message.answer("لطفاً نام دقیق چیدمان خود را ارسال کنید (مثلاً: چیدمان من):", reply_markup=CANCEL_KEYBOARD)
-        await callback.answer()
-        return
+
 
     if data_str == "cat_meowie_info":
         meowie_text = (
@@ -1363,27 +1360,7 @@ async def cmd_users(message: Message):
         text += f"👤 {u['first_name']} | 🆔 `{u['user_id']}`\n📱 {u['phone_number']} | 💎 {u['yaqoot_balance']}\n➖➖➖➖➖\n"
     await message.answer(text, parse_mode="Markdown")
 
-@dp.message(Command("broadcast"))
-async def cmd_broadcast(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        await message.answer("⛔ شما دسترسی به این دستور را ندارید.")
-        return
-    parts = message.text.split(maxsplit=1)
-    if len(parts) < 2:
-        await message.answer("استفاده: `/broadcast متن پیام`", parse_mode="Markdown")
-        return
-    body = parts[1]
-    users = await get_all_active_users()
-    sent, failed = 0, 0
-    status = await message.answer(f"📤 در حال ارسال به {len(users)} کاربر...")
-    for u in users:
-        try:
-            await bot.send_message(u['user_id'], body, parse_mode="Markdown")
-            sent += 1
-        except Exception:
-            failed += 1
-        await asyncio.sleep(0.05)
-    await status.edit_text(f"✅ ارسال شد: {sent}{NL}❌ ناموفق: {failed}")
+
 
 
 @dp.message(Command("apology"))
@@ -1738,14 +1715,7 @@ async def process_khamenei_layout(message: Message):
         del USER_STATES[message.from_user.id]
         await message.answer(f"✅ لیمیت روی **{_val}** تنظیم شد.", reply_markup=MAIN_KEYBOARD, parse_mode="Markdown")
         return
-    if USER_STATES.get(message.from_user.id) == "WAITING_KHAMENEI_LAYOUT":
-        layout_name = message.text.strip()
-        if not layout_name:
-            return
-        from bot.database import set_khamenei_layout
-        await set_khamenei_layout(message.from_user.id, layout_name)
-        del USER_STATES[message.from_user.id]
-        await message.answer(f"✅ چیدمان **{layout_name}** با موفقیت ثبت شد.\n\nحالا می‌توانید از دستور `.حمله سراسری` استفاده کنید.", reply_markup=MAIN_KEYBOARD, parse_mode="Markdown")
+
 
 async def _do_send_code(message: Message, phone: str):
     await message.answer("⏳ در حال ارسال کد...")

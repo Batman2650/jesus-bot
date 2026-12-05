@@ -28,8 +28,26 @@ _PENDING_LIMIT = {}
 _SCAN_STARTED = {}
 
 # Watchdog limits
-_ATTACK_STUCK_SECONDS = 180
+_ATTACK_STUCK_SECONDS = 5
 _SCAN_TIMEOUT_SECONDS = 90
+
+# Cache the selfbot's own user id (avoids repeated, expensive get_me() network calls).
+_MY_UID = None
+_MY_UID_CLIENT = None
+
+
+async def _get_uid(client):
+    """Return (and cache) the logged-in user's id."""
+    global _MY_UID, _MY_UID_CLIENT
+    if _MY_UID is not None and _MY_UID_CLIENT is client:
+        return _MY_UID
+    try:
+        me = await client.get_me()
+        _MY_UID = me.id
+        _MY_UID_CLIENT = client
+        return _MY_UID
+    except Exception:
+        return _MY_UID
 
 S_IDLE = "idle"
 S_GLOBAL = "waiting_global"
@@ -43,14 +61,18 @@ S_DONE = "done"
 
 _LAYOUT_EXCLUDE = (
     "بازگشت", "خروج", "افزودن", "چیدمان جدید", "جدید", "ایجاد", "حذف", "کپی", "ویرایش",
-    "استفاده از چیدمان", "خرید", "شلیک", "بله", "خیر", "تایید", "تأیید",
+    "استفاده از چیدمان", "چیدمان برگزیده", "خرید", "شلیک", "بله", "خیر", "تایید", "تأیید",
     "جستجو", "جستجوی", "شروع حمله", "منو", "لغو", "انصراف", "جستجوگر",
 )
 _ALLY_NEXT_KEYWORDS = ("جستجوی بعدی", "جستجو بعدی", "بعدی", "رد کردن", "skip")
 
 
 def _norm(text: str) -> str:
-    v = str(text or "").casefold().replace("ي", "ی").replace("ك", "ک")
+    v = str(text or "").casefold()
+    v = (v.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
+         .replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+         .replace("ة", "ه").replace("ۀ", "ه")
+         .replace("ؤ", "و").replace("ئ", "ی"))
     for ch in ("\u200c", "\u200d", "\u200e", "\u200f", "\ufeff", "ـ"):
         v = v.replace(ch, " ")
     v = _re.sub(r"[\u064b-\u065f\u0670]", "", v)
@@ -71,10 +93,11 @@ def _set_state(uid, state, layout=None):
         st["layout"] = layout
 
 
-async def _click_by_text(message, texts):
+async def _click_by_text(uid, message, texts):
     """Clicks the first button whose normalized text contains any of the targets (also normalized)."""
     if not message.buttons:
         return False
+    import time as _t
     for row in message.buttons:
         for btn in row:
             raw = btn.text or ""
@@ -84,18 +107,30 @@ async def _click_by_text(message, texts):
             for target in texts:
                 if _norm(target) in btn_norm:
                     try:
-                        await btn.click()
-                        log.info(f"Clicked '{raw}' (matched '{target}')")
-                        return True
+                        await btn.click(timeout=3)
+                        st = ATTACK_STATES.get(uid, {})
+                        st["_restart_count"] = 0
+                        st["_state_at"] = _t.monotonic()
+                    except asyncio.TimeoutError:
+                        st = ATTACK_STATES.get(uid, {})
+                        st["_restart_count"] = 0
+                        st["_state_at"] = _t.monotonic()
+                        log.info(f"Click timeout on '{raw}' (click likely sent)")
                     except Exception as e:
                         log.warning(f"Click failed on '{raw}': {e}")
+                        continue
+                    log.info(f"Clicked '{raw}' (matched '{target}')")
+                    return True
     return False
 
 
 async def _click_advance(message, texts, uid, new_state):
-    """Click a button and set state BEFORE clicking to avoid race with bot replies."""
+    """Click a button and set state BEFORE clicking to avoid race with bot replies.
+    Reverts state if the click raises, so a failed click never advances the state machine."""
     if not message.buttons:
         return False
+    prev = _get_state(uid)
+    import time as _t
     for row in message.buttons:
         for btn in row:
             raw = btn.text or ""
@@ -106,12 +141,22 @@ async def _click_advance(message, texts, uid, new_state):
                 if _norm(target) in btn_norm:
                     _set_state(uid, new_state)
                     try:
-                        await btn.click()
+                        await btn.click(timeout=3)
+                        st = ATTACK_STATES.get(uid, {})
+                        st["_restart_count"] = 0
+                        st["_state_at"] = _t.monotonic()
                         log.info(f"[{uid}] Clicked '{raw}' -> {new_state}")
+                        return True
+                    except asyncio.TimeoutError:
+                        st = ATTACK_STATES.get(uid, {})
+                        st["_restart_count"] = 0
+                        st["_state_at"] = _t.monotonic()
+                        log.info(f"[{uid}] Click timeout on '{raw}' (click likely sent) -> {new_state}")
                         return True
                     except Exception as e:
                         log.warning(f"[{uid}] Click failed on '{raw}': {e}")
-                        # revert will be handled by caller if needed
+                        _set_state(uid, prev)
+                        continue
     return False
 
 
@@ -225,21 +270,22 @@ async def _sync_loop(client):
     """Polls DB every 3s for attack-active / limit-prompt / scan-request flags."""
     while True:
         try:
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.3)
         except asyncio.CancelledError:
             break
         try:
-            me = await client.get_me()
-            uid = me.id
+            uid = await _get_uid(client)
         except Exception:
+            continue
+        if uid is None:
             continue
         try:
             from bot.database import (
-                get_khamenei_attack_active, set_khamenei_attack_active,
-                get_khamenei_limit_prompt, set_khamenei_limit_prompt,
-                get_khamenei_scan_state, set_khamenei_scan_state,
+                get_khamenei_settings, set_khamenei_attack_active,
+                set_khamenei_limit_prompt, set_khamenei_scan_state,
             )
-            active = await get_khamenei_attack_active(uid)
+            settings = await get_khamenei_settings(uid)
+            active = bool(settings['khamenei_attack_active']) if settings else False
             cur = _get_state(uid)
             if active and cur == S_IDLE:
                 await _start_attack(client, uid)
@@ -247,7 +293,7 @@ async def _sync_loop(client):
                 _stop_attack(uid)
 
             # limit prompt (fires immediately into the user's panel chat)
-            lp = await get_khamenei_limit_prompt(uid)
+            lp = bool(settings['khamenei_limit_prompt']) if settings else False
             if lp:
                 await set_khamenei_limit_prompt(uid, 0)
                 _PENDING_LIMIT[uid] = True
@@ -262,7 +308,7 @@ async def _sync_loop(client):
                     pass
 
             # scan request
-            ss = await get_khamenei_scan_state(uid)
+            ss = settings['khamenei_scan_state'] if settings else None
             if ss == "requested":
                 await set_khamenei_scan_state(uid, "scanning")
                 import time as _t
@@ -288,23 +334,46 @@ async def _sync_loop(client):
                     except Exception:
                         pass
 
-            # Stuck-attack watchdog
+            # Stuck-attack watchdog: restart from global instead of stopping
             cur2 = _get_state(uid)
             if cur2 != S_IDLE:
                 import time as _t2
                 st = ATTACK_STATES.get(uid, {})
                 state_at = st.get("_state_at", 0)
                 if state_at and (_t2.monotonic() - state_at) > _ATTACK_STUCK_SECONDS:
-                    log.warning(f"[{uid}] attack stuck in {cur2} > {_ATTACK_STUCK_SECONDS}s; stopping")
-                    _stop_attack(uid)
-                    try:
-                        await set_khamenei_attack_active(uid, False)
-                    except Exception:
-                        pass
-                    try:
-                        await _send_saved(client, f"⚠️ اتک سراسری به‌دلیل عدم پاسخ ربات متوقف شد (مرحله: {cur2}).", uid=uid)
-                    except Exception:
-                        pass
+                    restart_count = st.get("_restart_count", 0)
+                    if restart_count >= 10:
+                        log.error(f"[{uid}] stuck in {cur2}, restart count={restart_count}, giving up")
+                        _stop_attack(uid)
+                        try:
+                            await set_khamenei_attack_active(uid, False)
+                        except Exception:
+                            pass
+                        try:
+                            await _send_saved(client, f"⚠️ اتک سراسری پس از ۱۰ بار تلاش مجدد متوقف شد (مرحله: {cur2}).", uid=uid, force_saved=True)
+                        except Exception:
+                            pass
+                    else:
+                        log.warning(f"[{uid}] stuck in {cur2} > {_ATTACK_STUCK_SECONDS}s; restarting ({restart_count+1}/10)")
+                        try:
+                            from bot.database import get_khamenei_layout
+                            layout = await get_khamenei_layout(uid)
+                            if not layout:
+                                # cannot restart without layout
+                                _stop_attack(uid)
+                                try:
+                                    await set_khamenei_attack_active(uid, False)
+                                except Exception:
+                                    pass
+                                continue
+                            # Reset counter and re-send حمله to restart from main menu
+                            ATTACK_STATES[uid]["_restart_count"] = restart_count + 1
+                            ATTACK_STATES[uid]["_last_sig"] = None
+                            _set_state(uid, S_GLOBAL, layout)
+                            await client.send_message(TARGET_BOT, "حمله")
+                            log.info(f"[{uid}] restart: sent 'حمله' to bot")
+                        except Exception as exc:
+                            log.warning(f"[{uid}] restart failed: {exc}")
         except Exception as exc:
             log.warning(f"sync loop error: {exc}")
 
@@ -359,24 +428,23 @@ def register(client) -> None:
     @client.on(events.MessageEdited(chats=TARGET_BOT))
     async def on_bot_message(event: events.NewMessage.Event) -> None:
         msg = event.message
+        if not getattr(msg, 'buttons', None):
+            try:
+                msg = await client.get_messages(TARGET_BOT, ids=msg.id)
+            except Exception:
+                pass
         text = msg.text or ""
         # Diagnostic: log every bot message + buttons at DEBUG level
         try:
             _btns = ' | '.join((b.text or '') for row in (msg.buttons or []) for b in row)
         except Exception:
             _btns = '?'
+        uid = await _get_uid(client)
         try:
-            _state_preview = ATTACK_STATES.get((await client.get_me()).id, {}).get('state', 'idle')
+            _state_preview = ATTACK_STATES.get(uid, {}).get('state', 'idle') if uid is not None else '?'
         except Exception:
             _state_preview = '?'
         log.info(f"[BOT MSG id={getattr(msg,'id','?')}] state={_state_preview} buttons=[{_btns}] text={text[:80].replace(chr(10),' / ')}")
-
-        # Resolve uid: try to find the active uid in ATTACK_STATES.
-        try:
-            me = await client.get_me()
-            uid = me.id
-        except Exception:
-            uid = None
 
         # ---- Status: daily attacks exhausted ----
         if uid is not None and ('حملات باقی' in text):
@@ -426,10 +494,11 @@ def register(client) -> None:
         if uid is not None:
             try:
                 from bot.database import (
-                    get_khamenei_scan_state, set_khamenei_scan_state,
+                    get_khamenei_settings, set_khamenei_scan_state,
                     set_khamenei_layouts_list,
                 )
-                ss = await get_khamenei_scan_state(uid)
+                _st = await get_khamenei_settings(uid)
+                ss = _st['khamenei_scan_state'] if _st else None
             except Exception:
                 ss = None
             if ss == "scanning" and msg.buttons:
@@ -459,10 +528,21 @@ def register(client) -> None:
         # ---- Attack state machine ----
         if uid is None:
             return
+            
         state = _get_state(uid)
         if state == S_IDLE:
             return
-        layout = ATTACK_STATES[uid].get("layout")
+            
+        from bot.database import get_khamenei_layout
+        layout = ATTACK_STATES.get(uid, {}).get("layout")
+        if not layout:
+            try:
+                layout = await get_khamenei_layout(uid)
+                if layout:
+                    st = ATTACK_STATES.setdefault(uid, {"state": S_IDLE, "layout": None, "count": 0})
+                    st["layout"] = layout
+            except Exception:
+                pass
 
         # Dedupe: don't re-process identical (msg_id, text, buttons) events
         _mid = getattr(msg, "id", None)
@@ -474,8 +554,9 @@ def register(client) -> None:
             ATTACK_STATES[uid]["_last_sig"] = _sig
         # Removed 1s sleep: process as fast as possible for max speed
 
-        # ---- Target info message handling (only when it's the target card) ----
-        is_target_info = ('هدف شناسایی شد' in text) or ('در گروه:' in text)
+        # ---- Target info message handling (only when it's the real target card) ----
+        _btn_texts = [_norm(b.text or "") for row in msg.buttons for b in row] if msg.buttons else []
+        is_target_info = any(("استفاده از چیدمان" in bt) or ("حمله دستی" in bt) or ("شروع حمله" in bt) or ("جستجوی بعدی" in bt) or ("جستجو بعدی" in bt) for bt in _btn_texts)
         if is_target_info:
             # [1] Cup limit check FIRST (format: 'شما: NAME (🏆 4414)')
             m_cup = _re.search(r"\(\s*(?:🏆|🏆\s*)?(\d{2,5})\s*\)", text)
@@ -486,8 +567,9 @@ def register(client) -> None:
             cup_max = 0
             if cup_val > 0:
                 try:
-                    from bot.database import get_khamenei_limit
-                    cup_max = await get_khamenei_limit(uid)
+                    from bot.database import get_khamenei_settings
+                    _st = await get_khamenei_settings(uid)
+                    cup_max = _st['khamenei_limit'] if _st and _st['khamenei_limit'] else 0
                 except Exception:
                     cup_max = 0
             if cup_max and cup_val > 0 and cup_val >= cup_max:
@@ -507,69 +589,131 @@ def register(client) -> None:
             g = _extract_group_name(text)
             if g and await _is_ally_group(uid, g):
                 log.info(f"[{uid}] Ally group '{g}' -> next search")
-                clicked = await _click_by_text(msg, _ALLY_NEXT_KEYWORDS)
+                clicked = await _click_by_text(uid, msg, _ALLY_NEXT_KEYWORDS)
                 if clicked:
                     _set_state(uid, S_START)
                     return
-            # [3] Neither blocked -> click شروع حمله
-            if await _click_by_text(msg, ["شروع حمله"]):
+            # [3] Neither blocked -> click Use Layout or Start Attack
+            if await _click_by_text(uid, msg, ["استفاده از چیدمان", "شروع حمله", "حمله دستی"]):
                 _set_state(uid, S_LAYOUT_CHOICE)
-                log.info(f"[{uid}] Clicked Start Attack")
+                log.info(f"[{uid}] Clicked Use Layout / Start Attack")
             return
 
-        if state == S_GLOBAL:
-            await _click_advance(msg, ["نبرد سراسری", "سراسری"], uid, S_SEARCH)
+        # ---- BUTTON-DRIVEN ATTACK LOGIC (Fast & Resilient) ----
+        # Instead of relying on rigid state transitions, we inspect the buttons present
+        # and act accordingly. This fixes the bot getting stuck if manually advanced.
+        if not msg.buttons:
+            return
 
-        elif state == S_SEARCH:
-            # Accept both initial search and next search
-            await _click_advance(msg, ["جستجوی حریف", "جستجوی بعدی", "جستجو"], uid, S_START)
+        _btn_texts = [_norm(b.text or "") for row in msg.buttons for b in row]
 
-        elif state == S_START:
-            # Target info handled above; other messages: nothing
-            pass
+        # Update watchdog timer on ANY bot message during an active attack
+        if state != S_IDLE:
+            import time as _t3
+            ATTACK_STATES[uid]["_state_at"] = _t3.monotonic()
 
-        elif state == S_LAYOUT_CHOICE:
-            await _click_advance(msg, ["استفاده از چیدمان"], uid, S_LAYOUT_NAME)
+        # 1. Ally group check
+        g = _extract_group_name(text)
+        if g and await _is_ally_group(uid, g):
+            log.info(f"[{uid}] Ally group '{g}' -> next search")
+            if await _click_by_text(uid, msg, _ALLY_NEXT_KEYWORDS):
+                _set_state(uid, S_SEARCH)
+                return
 
-        elif state == S_LAYOUT_NAME:
-            # Click exact layout name button (fast path)
-            if layout:
-                clicked = await _click_advance(msg, [layout], uid, S_BUY_AMMO)
-                if not clicked and ("چیدمان" in text or "نام" in text):
-                    try:
-                        await client.send_message(TARGET_BOT, layout)
-                        _set_state(uid, S_BUY_AMMO)
-                        log.info(f"[{uid}] Sent layout name as text: {layout}")
-                    except Exception as e:
-                        log.error(f"Failed to send layout name: {e}")
+        # 2. Target Info (Start Attack)
+        if any("استفاده از چیدمان" in bt or "حمله دستی" in bt or "شروع حمله" in bt for bt in _btn_texts):
+            m_cup = _re.search(r"\(\s*(?:🏆|🏆\s*)?(\d{2,5})\s*\)", text)
+            if not m_cup:
+                m_cup = _re.search(r"\((\d{2,5})\)", text)
+            cup_val = int(m_cup.group(1)) if m_cup else 0
+            if cup_val > 0:
+                try:
+                    from bot.database import get_khamenei_settings
+                    _st2 = await get_khamenei_settings(uid)
+                    cup_max = _st2['khamenei_limit'] if _st2 and _st2['khamenei_limit'] else 0
+                except Exception:
+                    cup_max = 0
+                if cup_max and cup_val >= cup_max:
+                    log.info(f"[{uid}] Cup limit reached: {cup_val} >= {cup_max}")
+                    from bot.database import set_khamenei_attack_active
+                    await set_khamenei_attack_active(uid, False)
+                    _stop_attack(uid)
+                    await _send_saved(client, f"🛑 <b>عملیات حمله به دلیل رسیدن به سقف کاپ تعیین شده به پایان رسید.</b>\nکاپ شما: <code>{cup_val}</code> | سقف: <code>{cup_max}</code>", uid=uid, force_saved=True)
+                    return
+            
+            if await _click_by_text(uid, msg, ["استفاده از چیدمان", "حمله دستی", "شروع حمله", "استفاده"]):
+                _set_state(uid, S_LAYOUT_CHOICE)
+                return
 
-        elif state == S_BUY_AMMO:
-            clicked = await _click_advance(msg, ["خرید کسری و شلیک", "خرید کسری"], uid, S_CONFIRM)
-            if not clicked:
-                await _click_advance(msg, ["بله، پاکسازی هوشمند و شلیک", "پاکسازی هوشمند", "بله"], uid, S_CONFIRM)
+        # 3. Final Confirmation ("بله، شلیک کن")
+        if any("بله، شلیک کن" in bt or "بله شلیک" in bt for bt in _btn_texts):
+            ATTACK_STATES[uid]["count"] = ATTACK_STATES[uid].get("count", 0) + 1
+            cnt = ATTACK_STATES[uid]["count"]
+            try:
+                from bot.database import set_khamenei_attack_count
+                await set_khamenei_attack_count(uid, cnt)
+            except Exception:
+                pass
+            _set_state(uid, S_SEARCH)
+            if await _click_by_text(uid, msg, ["بله، شلیک کن", "بله شلیک کن", "بله شلیک"]):
+                log.info(f"[{uid}] Confirmed attack #{cnt}; awaiting next target")
+                return
 
-        elif state == S_CONFIRM:
-            # Final confirmation: click بله/تایید and immediately restart loop
-            if msg.buttons:
+        # 4. Ammo Purchase ("خرید کسری ها و شلیک")
+        if any("خرید کسری" in bt for bt in _btn_texts):
+            if await _click_by_text(uid, msg, ["خرید کسری ها و شلیک", "خرید کسری"]):
+                _set_state(uid, S_CONFIRM)
+                return
+
+        # 5. Layout Selection ("تاکتیک", "نور", "اتک", "وار", etc.)
+        if any(bt in _btn_texts for bt in [_norm("تاکتیک"), _norm("نور"), _norm("اتک"), _norm("وار")]) or any("چیدمان" in bt for bt in _btn_texts):
+            _targets = [layout] if layout else []
+            _targets.extend(["تاکتیک", "نور", "اتک", "وار", "چیدمان برگزیده"])
+            if await _click_by_text(uid, msg, _targets):
+                _set_state(uid, S_BUY_AMMO)
+                return
+            else:
+                # Fallback: click the first button that isn't "بازگشت"
                 for row in msg.buttons:
                     for btn in row:
-                        raw = btn.text or ""
-                        bn = _norm(raw)
-                        if not bn:
-                            continue
-                        if any(_norm(t) in bn for t in ["بله شلیک کن", "بله شلیک", "تایید", "بله"]):
-                            # increment count and set state BEFORE click
-                            ATTACK_STATES[uid]["count"] = ATTACK_STATES[uid].get("count", 0) + 1
-                            cnt = ATTACK_STATES[uid]["count"]
+                        if "بازگشت" not in _norm(btn.text):
                             try:
-                                from bot.database import set_khamenei_attack_count
-                                await set_khamenei_attack_count(uid, cnt)
+                                await btn.click(timeout=3)
+                                _set_state(uid, S_BUY_AMMO)
+                                log.info(f"[{uid}] Layout fallback: clicked '{btn.text}'")
+                                return
                             except Exception:
                                 pass
-                            _set_state(uid, S_SEARCH)
-                            try:
-                                await btn.click()
-                                log.info(f"[{uid}] Confirmed attack #{cnt}; awaiting next target")
-                            except Exception as e:
-                                log.warning(f"[{uid}] confirm click failed: {e}")
+            if layout and ("چیدمان" in text or "نام" in text or "انتخاب" in text):
+                try:
+                    await client.send_message(TARGET_BOT, layout)
+                    _set_state(uid, S_BUY_AMMO)
+                    log.info(f"[{uid}] Sent layout name as text: {layout}")
+                except Exception as e:
+                    log.error(f"Failed to send layout name: {e}")
+                return
+
+        # 6. Search ("جستجوی حریف", "جستجوی بعدی") - ONLY UN-SHIELDED
+        if any("جستجوی حریف" in bt or "جستجوی بعدی" in bt for bt in _btn_texts):
+            if await _click_by_text(uid, msg, ["جستجوی حریف", "جستجوی بعدی"]):
+                _set_state(uid, S_START)
+                return
+
+        # 7. Main battle menu ("نبرد سراسری")
+        if any("نبرد سراسری" in bt for bt in _btn_texts):
+            if await _click_by_text(uid, msg, ["نبرد سراسری"]):
+                _set_state(uid, S_SEARCH)
+                return
+
+        # 8. Generic fallback: if we are stuck, click any button that isn't a back/cancel button
+        if state not in (S_IDLE, S_GLOBAL):
+            for row in msg.buttons:
+                for btn in row:
+                    bn = _norm(btn.text or "")
+                    if "بازگشت" not in bn and "لغو" not in bn and "انصراف" not in bn:
+                        try:
+                            await btn.click(timeout=3)
+                            log.info(f"[{uid}] Generic fallback: clicked '{btn.text}'")
                             return
+                        except Exception:
+                            pass
