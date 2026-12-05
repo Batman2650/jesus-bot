@@ -419,9 +419,9 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 قابلیت موردنظر را انتخاب کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="⚔️ اتک سراسری", callback_data="khamenei_attack_start")],
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="cat_khamenei_info")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_games")]
+            [InlineKeyboardButton(text="🔴 اتک سراسری", callback_data="khamenei_attack_start")],
+            [InlineKeyboardButton(text="🔁 بروزرسانی", callback_data="cat_khamenei_info")],
+            [InlineKeyboardButton(text="⚪ بازگشت", callback_data="cat_games")]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -455,12 +455,12 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=f"🎯 حمله: {_ast}", callback_data="khamenei_attack_toggle")],
-            [InlineKeyboardButton(text=f"🚦 لیمیت: {_lst}", callback_data="khamenei_limit_set")],
-            [InlineKeyboardButton(text="📋 چیدمان ها", callback_data="khamenei_layouts")],
-            [InlineKeyboardButton(text="🤝 پایگاه های متحد و دوست", callback_data="khamenei_allies")],
-            [InlineKeyboardButton(text="📊 ریست شمارنده", callback_data="khamenei_count_reset")],
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="khamenei_attack_start")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_khamenei_info")]
+            [InlineKeyboardButton(text=f"🟡 لیمیت: {_lst}", callback_data="khamenei_limit_set")],
+            [InlineKeyboardButton(text="🟣 چیدمان ها", callback_data="khamenei_layouts")],
+            [InlineKeyboardButton(text="🔵 پایگاه های متحد", callback_data="khamenei_allies")],
+            [InlineKeyboardButton(text="🟠 ریست شمارنده", callback_data="khamenei_count_reset")],
+            [InlineKeyboardButton(text="🔁 بروزرسانی", callback_data="khamenei_attack_start")],
+            [InlineKeyboardButton(text="⚪ بازگشت", callback_data="cat_khamenei_info")]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
