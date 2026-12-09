@@ -627,6 +627,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
         ])
         try:
@@ -681,6 +682,37 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("tool_enemies_info", callback.from_user.id))]
         ])
         info_text = "\n".join(lines)
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "tool_voiceplay_info":
+        info_text = (
+            "🎧 <b>پخش مدیا و موسیقی در ویس‌کال</b>\n\n"
+            "<blockquote>این قابلیت به شما اجازه می‌دهد آهنگ‌ها و ویدیوهای تلگرام را با کیفیت بالا و بدون نویز در ویس‌چت گروه پخش کنید.</blockquote>\n\n"
+            "<b>📖 روش استفاده:</b>\n"
+            "1️⃣ روی یک فایل صوتی یا ویدیو در گروه ریپلای کنید.\n"
+            "2️⃣ دستور <code>.پخش اهنگ</code> (برای صوتی) یا <code>.پخش ویدیو</code> (برای تصویری) را بفرستید.\n"
+            "3️⃣ سلف فایل را دانلود کرده و پنل پلی‌لیست را باز می‌کند.\n\n"
+            "<b>🎛 کنترل‌ها در پنل:</b>\n"
+            "• ⏮ / ⏭ : آهنگ قبلی / بعدی\n"
+            "• ⏸ / ▶️ : توقف / ادامه پخش\n"
+            "• ⏹ : توقف کامل\n"
+            "• برای ویدیو: 🎬 کیفیت، ⏪ ۱۰ ثانیه عقب، ⏩ ۱۰ ثانیه جلو\n\n"
+            "<b>⛔ توقف کلی:</b>\n"
+            "<code>.پخش توقف</code>\n\n"
+            "<b>💡 نکات:</b>\n"
+            "• کیفیت پیش‌فرض <b>medium</b> است. با دکمه 🎬 می‌توانید بین high/medium/low/min تغییر دهید.\n"
+            "• برای کیفیت بالاتر، سرعت اینترنت و منابع سرور مهم است.\n"
+            "• فایل‌های بزرگ ممکن است با محدودیت حجم مواجه شوند.\n\n"
+            "👇 برای کپی، روی هر دستور کلیک کنید."
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت به ابزارها", callback_data=_cb("cat_tools", callback.from_user.id))]
+        ])
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer()
