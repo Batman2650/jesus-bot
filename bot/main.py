@@ -1075,7 +1075,7 @@ async def process_dice_games(callback: CallbackQuery):
                 await callback.message.answer_dice(emoji=emojis[game])
         await callback.answer()
 
-@dp.callback_query(F.data == "copy_stalk")
+@dp.callback_query(F.data.startswith("copy_stalk"))
 async def cb_copy_stalk(callback: CallbackQuery):
     if callback.message:
         await callback.message.reply("کد کپی شد: `.استاک`", parse_mode="Markdown")
@@ -1084,7 +1084,7 @@ async def cb_copy_stalk(callback: CallbackQuery):
 # back_to_panel is handled inside process_inline_panel_callback
 # (removed duplicate + broken handler that caused SyntaxError)
 
-@dp.callback_query(F.data == "feat_close")
+@dp.callback_query(F.data.startswith("feat_close"))
 async def close_inline_panel(callback: CallbackQuery):
     try:
         if callback.message:
@@ -1292,7 +1292,7 @@ async def build_manage_text(user_id):
     ])
     return text, kb
 
-@dp.callback_query(F.data == "toggle_on")
+@dp.callback_query(F.data.startswith("toggle_on"))
 async def cb_toggle_on(callback: CallbackQuery):
     user_id = callback.from_user.id
     balance = await get_yaqoot(user_id)
@@ -1311,7 +1311,7 @@ async def cb_toggle_on(callback: CallbackQuery):
     except Exception as e:
         await callback.answer(f"خطا در روشن کردن: {e}", show_alert=True)
 
-@dp.callback_query(F.data == "toggle_off")
+@dp.callback_query(F.data.startswith("toggle_off"))
 async def cb_toggle_off(callback: CallbackQuery):
     user_id = callback.from_user.id
     try:
@@ -1325,7 +1325,7 @@ async def cb_toggle_off(callback: CallbackQuery):
     except Exception as e:
         await callback.answer(f"خطا در خاموش کردن: {e}", show_alert=True)
 
-@dp.callback_query(F.data == "refresh_manage")
+@dp.callback_query(F.data.startswith("refresh_manage"))
 async def cb_refresh_manage(callback: CallbackQuery):
     user_id = callback.from_user.id
     text, kb = await build_manage_text(user_id)
@@ -1359,7 +1359,7 @@ async def cb_account(message: Message):
     )
     await message.answer(text, reply_markup=BACK_KEYBOARD, parse_mode="Markdown")
 
-@dp.callback_query(F.data == "back_to_main")
+@dp.callback_query(F.data.startswith("back_to_main"))
 async def cb_back_to_main_inline(callback: CallbackQuery):
     try:
         if callback.message:
@@ -1714,7 +1714,7 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
                 chat_id = user_id
             await show_otp_keypad(chat_id, user_id)
 
-@dp.callback_query(F.data == "resend_code")
+@dp.callback_query(F.data.startswith("resend_code"))
 async def resend_code_callback(callback: CallbackQuery):
     user_id = callback.from_user.id
     data = CLIENTS.get(user_id)
@@ -1735,7 +1735,7 @@ async def resend_code_callback(callback: CallbackQuery):
     except Exception as e:
         await callback.answer(f"❌ خطا در ارسال کد: {e}", show_alert=True)
 
-@dp.callback_query(F.data == "cancel_login")
+@dp.callback_query(F.data.startswith("cancel_login"))
 async def cancel_login_callback(callback: CallbackQuery):
     user_id = callback.from_user.id
     data = CLIENTS.pop(user_id, None)
