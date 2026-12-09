@@ -280,7 +280,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
         else:
             await callback.answer(f"❌ خطا در بروزرسانی: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("enemy_del:") | (F.data == "curse_list") | (F.data == "back_to_panel"))
+@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | (F.data == "curse_list") | (F.data == "back_to_panel") | (F.data == "feat_close") | (F.data == "feat_status"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
     if data_str == "cat_casino_info":
@@ -802,43 +802,74 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         at = await get_setting(callback.from_user.id, "always_typing", 0)
         asn = await get_setting(callback.from_user.id, "auto_seen", 0)
         def _st(v):
-            return "🟢 روشن" if v else "🔴 خاموش"
-        def _badge(v):
-            return "✅" if v else "⭕"
-        active_count = sum(1 for v in (ao, at, asn) if v)
+            return "روشن ✅" if v else "خاموش ❌"
         info_text = (
-            "👑 <b>شخصی‌ساز حرفه‌ای اکانت</b> 👑\n\n"
-            "<blockquote>اکانتت رو به یه موجود زنده، همیشه بیدار و همه‌جا حاضر تبدیل کن! 🚀\n"
-            "این سه قابلیت با هم، تجربه‌ای «فراطبیعی» از حضور همیشگی می‌سازن.</blockquote>\n\n"
-            f"📊 <b>وضعیت فعال:</b> {active_count} از ۳ قابلیت روشن\n"
-            f"├ 🟢 <b>همیشه آنلاین:</b> {_st(ao)} {_badge(ao)}\n"
-            f"├ ✍️ <b>همیشه در حال نوشتن:</b> {_st(at)} {_badge(at)}\n"
-            f"└ 👀 <b>خواندن خودکار:</b> {_st(asn)} {_badge(asn)}\n\n"
+            "🎨 <b>شخصی‌ساز اکانت</b>\n\n"
+            f"📊 <b>وضعیت فعلی:</b>\n"
+            f"├ 🟢 همیشه آنلاین: {_st(ao)}\n"
+            f"├ ✍️ همیشه در حال نوشتن: {_st(at)}\n"
+            f"└ 👀 خواندن خودکار: {_st(asn)}\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "🌟 <b>این قابلیت‌ها چه کار می‌کنن؟</b>\n\n"
+            "📖 <b>راهنمای قابلیت‌ها:</b>\n\n"
             "🟢 <b>همیشه آنلاین</b>\n"
-            "<blockquote>حتی وقتی گوشیت خاموشه، اکانتت با یه چراغ سبز همیشه آنلاین می‌مونه.\n"
-            "دوستانت فکر می‌کنن ۲۴ ساعته بیداری! 😎</blockquote>\n\n"
+            "<blockquote>اکانت شما ۲۴ ساعته آنلاین باقی می‌ماند.\n"
+            "دستور: <code>.همیشه انلاین</code></blockquote>\n\n"
             "✍️ <b>همیشه در حال نوشتن</b>\n"
-            "<blockquote>در گروه‌ها همیشه عبارت «در حال نوشتن...» رو نشون می‌ده.\n"
-            "یه حس هیجان و انتظار دائمی بین بقیه ایجاد می‌کنی! 💬</blockquote>\n\n"
+            "<blockquote>در گروه‌ها وضعیت «در حال نوشتن...» نمایش داده می‌شود.\n"
+            "دستور: <code>.همیشه در حال نوشتن</code></blockquote>\n\n"
             "👀 <b>خواندن خودکار</b>\n"
-            "<blockquote>هر پیام دریافتی خودکار خونده و تیک می‌خوره.\n"
-            "دیگه هیچ پیام خونده‌نشده‌ای نداری. صندوق ورودیت همیشه صفره! 📭</blockquote>\n\n"
+            "<blockquote>تمام پیام‌های دریافتی خودکار خوانده و تیک می‌خورند.\n"
+            "دستور: <code>.خواندن خودکار</code></blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "💡 <b>نکته حرفه‌ای:</b> هر سه رو همزمان روشن کن تا اکانتت به یه «موجود افسانه‌ای» تبدیل بشه! 🔥\n\n"
-            "👇 با دکمه‌های زیر وضعیت هر کدوم رو تغییر بده:"
+            "👇 برای تغییر وضعیت روی دکمه‌ها کلیک کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"{_badge(ao)} 🟢 همیشه آنلاین: {_st(ao)}", callback_data="pers_tog:always_online")],
-            [InlineKeyboardButton(text=f"{_badge(at)} ✍️ همیشه در حال نوشتن: {_st(at)}", callback_data="pers_tog:always_typing")],
-            [InlineKeyboardButton(text=f"{_badge(asn)} 👀 خواندن خودکار: {_st(asn)}", callback_data="pers_tog:auto_seen")],
+            [InlineKeyboardButton(text=f"🟢 همیشه آنلاین: {_st(ao)}", callback_data="pers_tog:always_online")],
+            [InlineKeyboardButton(text=f"✍️ همیشه در حال نوشتن: {_st(at)}", callback_data="pers_tog:always_typing")],
+            [InlineKeyboardButton(text=f"👀 خواندن خودکار: {_st(asn)}", callback_data="pers_tog:auto_seen")],
             [InlineKeyboardButton(text="🔄 بروزرسانی وضعیت", callback_data="cat_personalize")],
             [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "feat_close":
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        await callback.answer()
+        return
+
+    if data_str == "feat_status":
+        await callback.answer("✅ سلف‌بات آنلاین است.", show_alert=True)
+        return
+
+    if data_str == "toggle_calc" or data_str == "toggle_trans" or data_str.startswith("toggle_g"):
+        from bot.database import toggle_feature
+        try:
+            if data_str == "toggle_calc":
+                new = await toggle_feature(callback.from_user.id, "calc_on")
+                msg = "✅ ماشین‌حساب روشن شد" if new else "🔴 ماشین‌حساب خاموش شد"
+            elif data_str == "toggle_trans":
+                new = await toggle_feature(callback.from_user.id, "trans_on")
+                msg = "✅ ترجمه روشن شد" if new else "🔴 ترجمه خاموش شد"
+            elif data_str == "toggle_gdel":
+                new = await toggle_feature(callback.from_user.id, "g_deleted")
+                msg = "✅ ذخیره پیام‌های حذف‌شده روشن شد" if new else "🔴 ذخیره پیام‌های حذف‌شده خاموش شد"
+            elif data_str == "toggle_gedit":
+                new = await toggle_feature(callback.from_user.id, "g_edited")
+                msg = "✅ ذخیره پیام‌های ویرایش‌شده روشن شد" if new else "🔴 ذخیره پیام‌های ویرایش‌شده خاموش شد"
+            elif data_str == "toggle_gttl":
+                new = await toggle_feature(callback.from_user.id, "g_selfdestruct")
+                msg = "✅ ذخیره مدیای نابودشونده روشن شد" if new else "🔴 ذخیره مدیای نابودشونده خاموش شد"
+            else:
+                msg = "✅ تغییر کرد"
+            await callback.answer(msg, show_alert=True)
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
