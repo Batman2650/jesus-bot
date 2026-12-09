@@ -259,7 +259,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
         else:
             await callback.answer(f"❌ خطا در بروزرسانی: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | (F.data == "curse_list") | (F.data == "back_to_panel") | (F.data == "feat_close") | (F.data == "feat_status"))
+@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("back_to_panel") | F.data.startswith("feat_close") | F.data.startswith("feat_status"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
     # ---- Panel ownership guard (extract owner from callback_data) ----
