@@ -92,6 +92,11 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_seen INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS muted_users BIGINT[] DEFAULT \'{}\'')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_chat_id BIGINT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_active INTEGER DEFAULT 0')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_text TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_interval TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_target TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_target_title TEXT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
@@ -488,6 +493,60 @@ async def set_panel_chat_id(user_id, chat_id):
             INSERT INTO users (user_id, panel_chat_id) VALUES ($1, $2)
             ON CONFLICT (user_id) DO UPDATE SET panel_chat_id = EXCLUDED.panel_chat_id
         ''', user_id, chat_id)
+
+async def set_tabchi_active(user_id, active):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute('UPDATE users SET tabchi_active = $1 WHERE user_id = $2', 1 if active else 0, user_id)
+
+async def get_tabchi_active(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT tabchi_active FROM users WHERE user_id = $1', user_id)
+        return bool(row['tabchi_active']) if row and row['tabchi_active'] else False
+
+async def set_tabchi_text(user_id, text):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute('UPDATE users SET tabchi_text = $1 WHERE user_id = $2', text, user_id)
+
+async def get_tabchi_text(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT tabchi_text FROM users WHERE user_id = $1', user_id)
+        return row['tabchi_text'] if row and row['tabchi_text'] else None
+
+async def set_tabchi_interval(user_id, interval):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute('UPDATE users SET tabchi_interval = $1 WHERE user_id = $2', interval, user_id)
+
+async def get_tabchi_interval(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT tabchi_interval FROM users WHERE user_id = $1', user_id)
+        return row['tabchi_interval'] if row and row['tabchi_interval'] else None
+
+async def set_tabchi_target(user_id, target, title):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute('UPDATE users SET tabchi_target = $1, tabchi_target_title = $2 WHERE user_id = $3', target, title, user_id)
+
+async def get_tabchi_target(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT tabchi_target FROM users WHERE user_id = $1', user_id)
+        return row['tabchi_target'] if row and row['tabchi_target'] else None
+
+async def get_tabchi_target_title(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT tabchi_target_title FROM users WHERE user_id = $1', user_id)
+        return row['tabchi_target_title'] if row and row['tabchi_target_title'] else "تنظیم نشده"
 
 async def get_panel_chat_id(user_id):
     await init_db()

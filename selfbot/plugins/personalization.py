@@ -27,7 +27,7 @@ _RUNNING_TASKS = {}
 # Settings to keep online as frequently as possible without triggering
 # Telegram's flood-protection. 12s is a safe middle ground.
 _ONLINE_REFRESH_SECONDS = 12
-_TYPING_INTERVAL_SECONDS = 30
+_TYPING_INTERVAL_SECONDS = 4
 _AUTOSEEN_INTERVAL_SECONDS = 25
 
 
@@ -73,17 +73,17 @@ async def _typing_loop(client, me_id):
             if enabled:
                 try:
                     targets = []
-                    async for dialog in client.iter_dialogs(limit=10):
+                    async for dialog in client.iter_dialogs(limit=5):
                         if dialog.is_group or dialog.is_channel:
                             targets.append(dialog.id)
-                    for tid in targets:
+                    for tid in targets[:5]:
                         try:
                             await client(functions.messages.SetTypingRequest(
                                 peer=tid, action=SendMessageTypingAction()
                             ))
                         except Exception as e:
                             log.debug(f"[typing] SetTyping failed on {tid}: {e}")
-                        await asyncio.sleep(2)
+                        await asyncio.sleep(0.3)
                 except Exception as e:
                     log.debug(f"[typing] broadcast err: {e}")
         except asyncio.CancelledError:
@@ -189,7 +189,7 @@ def register(client) -> None:
         except Exception as e:
             await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}همیشه در حال نوشتن$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:همیشه در حال نوشتن|همیشه درحال نوشتن)$"))
     async def cmd_always_typing(event: events.NewMessage.Event) -> None:
         try:
             new = await _toggle("always_typing")

@@ -175,6 +175,15 @@ async def inline_panel(query: InlineQuery):
         minutes = (total_seconds % 3600) // 60
         seconds = total_seconds % 60
         
+        from bot.database import get_tabchi_active, get_tabchi_interval, get_tabchi_target_title
+        try:
+            _tb = await get_tabchi_active(user_id)
+            _tbi = await get_tabchi_interval(user_id) or "تنظیم نشده"
+            _tbt = await get_tabchi_target_title(user_id)
+        except Exception:
+            _tb, _tbi, _tbt = False, "تنظیم نشده", "تنظیم نشده"
+        _tbst = "🟢 روشن" if _tb else "🔴 خاموش"
+
         now_utc = datetime.now(pytz.utc)
         now_tehran = now_utc.astimezone(pytz.timezone('Asia/Tehran'))
         time_str = now_tehran.strftime("%H:%M:%S")
@@ -187,6 +196,10 @@ async def inline_panel(query: InlineQuery):
             f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
             f"⏰ ساعت: `{time_str}`\n"
             f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
+            "✍️ **وضعیت تبچی:**\n"
+            f"وضعیت: {_tbst}\n"
+            f"⏱ زمان: `{_tbi}`\n"
+            f"📍 مقصد: {_tbt}\n\n"
             "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -230,18 +243,31 @@ async def refresh_inline_panel(callback: CallbackQuery):
     minutes = (total_seconds % 3600) // 60
     seconds = total_seconds % 60
     
+    from bot.database import get_tabchi_active, get_tabchi_interval, get_tabchi_target_title
+    try:
+        _tb = await get_tabchi_active(user_id)
+        _tbi = await get_tabchi_interval(user_id) or "تنظیم نشده"
+        _tbt = await get_tabchi_target_title(user_id)
+    except Exception:
+        _tb, _tbi, _tbt = False, "تنظیم نشده", "تنظیم نشده"
+    _tbst = "🟢 روشن" if _tb else "🔴 خاموش"
+
     now_utc = datetime.now(pytz.utc)
     now_tehran = now_utc.astimezone(pytz.timezone('Asia/Tehran'))
     time_str = now_tehran.strftime("%H:%M:%S")
     date_miladi = now_tehran.strftime("%Y/%m/%d")
     date_shamsi = JalaliDate(now_tehran).strftime("%Y/%m/%d")
-    
+
     text = (
         "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
         f"💎 موجودی: **{balance}** یاقوت\n"
         f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
         f"⏰ ساعت: `{time_str}`\n"
         f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
+        "✍️ **وضعیت تبچی:**\n"
+        f"وضعیت: {_tbst}\n"
+        f"⏱ زمان: `{_tbi}`\n"
+        f"📍 مقصد: {_tbt}\n\n"
         "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
