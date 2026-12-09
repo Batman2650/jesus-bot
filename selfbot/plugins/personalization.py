@@ -1,8 +1,18 @@
-"""Personalization plugin: always online, always typing, auto-seen.
-Toggles are stored per-user in Neon (always_online, always_typing, auto_seen).
+"""Personalization plugin.
+
+Features:
+- Always Online: keeps the account appearing online 24/7
+- Always Typing: shows "typing..." in recent groups
+- Auto Seen: marks all incoming messages as read automatically
+
+Toggles are stored in Neon per user. Background loops are resilient to
+disconnects, DB hiccups, and rate limits. Tasks are stored per-client and
+recreated on every new client instance (so a reconnect always starts fresh
+without leaking duplicate loops).
 """
 import asyncio
 import logging
+
 from telethon import events, functions
 from telethon.tl.types import SendMessageTypingAction
 
@@ -10,6 +20,140 @@ from selfbot.config import config
 
 log = logging.getLogger("selfbot.personalization")
 SIG = "🛡 Jesus Self | شخصی‌سازی"
+
+# Per-client running tasks (avoid duplicate loops after reconnect)
+_RUNNING_TASKS = {}
+
+# Settings to keep online as frequently as possible without triggering
+# Telegram's flood-protection. 12s is a safe middle ground.
+_ONLINE_REFRESH_SECONDS = 12
+_TYPING_INTERVAL_SECONDS = 30
+_AUTOSEEN_INTERVAL_SECONDS = 25
+
+
+async def _online_loop(client, me_id):
+    """Continuously send UpdateStatusRequest(offline=False)."""
+    from bot.database import get_setting
+    while True:
+        try:
+            if not client.is_connected():
+                await asyncio.sleep(5)
+                continue
+            try:
+                enabled = await get_setting(me_id, "always_online", 0)
+            except Exception as e:
+                log.debug(f"[online] DB read failed: {e}")
+                enabled = 0
+            if enabled:
+                try:
+                    await client(functions.account.UpdateStatusRequest(offline=False))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log.debug(f"[online] UpdateStatus failed: {e}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.debug(f"[online] loop error: {e}")
+        await asyncio.sleep(_ONLINE_REFRESH_SECONDS)
+
+
+async def _typing_loop(client, me_id):
+    """Broadcast 'typing' to recent groups/channels when enabled."""
+    from bot.database import get_setting
+    while True:
+        try:
+            if not client.is_connected():
+                await asyncio.sleep(10)
+                continue
+            try:
+                enabled = await get_setting(me_id, "always_typing", 0)
+            except Exception:
+                enabled = 0
+            if enabled:
+                try:
+                    targets = []
+                    async for dialog in client.iter_dialogs(limit=10):
+                        if dialog.is_group or dialog.is_channel:
+                            targets.append(dialog.id)
+                    for tid in targets:
+                        try:
+                            await client(functions.messages.SetTypingRequest(
+                                peer=tid, action=SendMessageTypingAction()
+                            ))
+                        except Exception as e:
+                            log.debug(f"[typing] SetTyping failed on {tid}: {e}")
+                        await asyncio.sleep(2)
+                except Exception as e:
+                    log.debug(f"[typing] broadcast err: {e}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.debug(f"[typing] loop error: {e}")
+        await asyncio.sleep(_TYPING_INTERVAL_SECONDS)
+
+
+async def _autoseen_loop(client, me_id):
+    """Mark all unread messages as read every ~25s."""
+    from bot.database import get_setting
+    while True:
+        try:
+            if not client.is_connected():
+                await asyncio.sleep(15)
+                continue
+            try:
+                enabled = await get_setting(me_id, "auto_seen", 0)
+            except Exception:
+                enabled = 0
+            if enabled:
+                try:
+                    async for dialog in client.iter_dialogs(limit=30):
+                        if getattr(dialog, "unread_count", 0) and dialog.unread_count > 0:
+                            try:
+                                await client.send_read_acknowledge(dialog.id)
+                            except Exception as e:
+                                log.debug(f"[autoseen] ack failed {dialog.id}: {e}")
+                            await asyncio.sleep(0.4)
+                except Exception as e:
+                    log.debug(f"[autoseen] iter err: {e}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.debug(f"[autoseen] loop error: {e}")
+        await asyncio.sleep(_AUTOSEEN_INTERVAL_SECONDS)
+
+
+async def _bootstrap_loops(client):
+    """Wait for the client to be ready, then start the three background loops.
+    Cancels any previous tasks for this client instance to prevent duplicates."""
+    import re as _re  # noqa: F401
+    # wait until connected (up to ~90s)
+    for _ in range(90):
+        try:
+            if client.is_connected():
+                break
+        except Exception:
+            pass
+        await asyncio.sleep(1)
+    try:
+        me = await client.get_me()
+        me_id = me.id
+    except Exception as e:
+        log.warning(f"personalization bootstrap: cannot resolve own id: {e}")
+        return
+    # cancel existing tasks for this client, if any
+    old = _RUNNING_TASKS.pop(id(client), None)
+    if old:
+        for t in old:
+            if not t.done():
+                t.cancel()
+    tasks = [
+        asyncio.create_task(_online_loop(client, me_id)),
+        asyncio.create_task(_typing_loop(client, me_id)),
+        asyncio.create_task(_autoseen_loop(client, me_id)),
+    ]
+    _RUNNING_TASKS[id(client)] = tasks
+    log.info(f"personalization: started {len(tasks)} loops for uid={me_id}")
 
 
 def register(client) -> None:
@@ -29,18 +173,10 @@ def register(client) -> None:
                 pass
         return _me["id"]
 
-    async def _get(col, default=0):
-        uid = await _own_id()
-        if not uid:
-            return default
-        try:
-            from bot.database import get_setting
-            return await get_setting(uid, col, default)
-        except Exception:
-            return default
-
     async def _toggle(col):
         uid = await _own_id()
+        if not uid:
+            raise RuntimeError("ابتدا اکانت خود را متصل کنید")
         from bot.database import toggle_setting
         return await toggle_setting(uid, col)
 
@@ -48,7 +184,8 @@ def register(client) -> None:
     async def cmd_always_online(event: events.NewMessage.Event) -> None:
         try:
             new = await _toggle("always_online")
-            await event.edit(f"🟢 <b>همیشه آنلاین:</b> {'روشن' if new else 'خاموش'}\n\n{SIG}", parse_mode="html")
+            state = "🟢 روشن" if new else "🔴 خاموش"
+            await event.edit(f"✨ <b>همیشه آنلاین:</b> {state}\n\n{SIG}", parse_mode="html")
         except Exception as e:
             await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
 
@@ -56,44 +193,19 @@ def register(client) -> None:
     async def cmd_always_typing(event: events.NewMessage.Event) -> None:
         try:
             new = await _toggle("always_typing")
-            await event.edit(f"✍️ <b>همیشه در حال نوشتن:</b> {'روشن' if new else 'خاموش'}\n\n{SIG}", parse_mode="html")
+            state = "🟢 روشن" if new else "🔴 خاموش"
+            await event.edit(f"✍️ <b>همیشه در حال نوشتن:</b> {state}\n\n{SIG}", parse_mode="html")
         except Exception as e:
             await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
 
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}خواندن خودکار$"))
+    async def cmd_auto_seen(event: events.NewMessage.Event) -> None:
+        try:
+            new = await _toggle("auto_seen")
+            state = "🟢 روشن" if new else "🔴 خاموش"
+            await event.edit(f"👀 <b>خواندن خودکار:</b> {state}\n\n{SIG}", parse_mode="html")
+        except Exception as e:
+            await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
 
-
-    async def _online_loop():
-        """Hammer UpdateStatus every 8s so the account never goes offline."""
-        while True:
-            try:
-                if await _get("always_online"):
-                    try:
-                        await client(functions.account.UpdateStatusRequest(offline=False))
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            await asyncio.sleep(8)
-
-    async def _typing_loop():
-        """Continuously broadcast typing to all group dialogs."""
-        while True:
-            try:
-                if await _get("always_typing"):
-                    # Collect target chats once per cycle
-                    targets = []
-                    async for dialog in client.iter_dialogs(limit=25):
-                        if dialog.is_group or dialog.is_channel:
-                            targets.append(dialog.id)
-                    for tid in targets:
-                        try:
-                            await client(functions.messages.SetTypingRequest(peer=tid, action=SendMessageTypingAction()))
-                        except Exception:
-                            pass
-                        await asyncio.sleep(0.3)
-            except Exception:
-                pass
-            await asyncio.sleep(20)
-
-    asyncio.create_task(_online_loop())
-    asyncio.create_task(_typing_loop())
+    # Start the background loops
+    asyncio.create_task(_bootstrap_loops(client))

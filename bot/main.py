@@ -800,20 +800,40 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 await callback.answer(f"خطا: {e}", show_alert=True)
         ao = await get_setting(callback.from_user.id, "always_online", 0)
         at = await get_setting(callback.from_user.id, "always_typing", 0)
+        asn = await get_setting(callback.from_user.id, "auto_seen", 0)
         def _st(v):
-            return "روشن 🟢" if v else "خاموش 🔴"
+            return "🟢 روشن" if v else "🔴 خاموش"
+        def _badge(v):
+            return "✅" if v else "⭕"
+        active_count = sum(1 for v in (ao, at, asn) if v)
         info_text = (
-            "🎨 <b>شخصی‌ساز اکانت</b>\n\n"
-            f"📊 <b>وضعیت فعلی:</b> آنلاین {_st(ao)} | در حال نوشتن {_st(at)}\n\n"
-            "<b>📖 آموزش:</b>\n"
-            "🟢 <b>همیشه آنلاین</b>\n<blockquote>وقتی روشن باشد، اکانت شما هرگز آفلاین نمی‌شود.</blockquote>\n"
-            "✍️ <b>همیشه در حال نوشتن</b>\n<blockquote>در گروه‌ها همیشه حالت «در حال نوشتن...» نمایش داده می‌شود.</blockquote>\n\n"
-            "👇 با دکمه‌ها وضعیت را تغییر بده:"
+            "👑 <b>شخصی‌ساز حرفه‌ای اکانت</b> 👑\n\n"
+            "<blockquote>اکانتت رو به یه موجود زنده، همیشه بیدار و همه‌جا حاضر تبدیل کن! 🚀\n"
+            "این سه قابلیت با هم، تجربه‌ای «فراطبیعی» از حضور همیشگی می‌سازن.</blockquote>\n\n"
+            f"📊 <b>وضعیت فعال:</b> {active_count} از ۳ قابلیت روشن\n"
+            f"├ 🟢 <b>همیشه آنلاین:</b> {_st(ao)} {_badge(ao)}\n"
+            f"├ ✍️ <b>همیشه در حال نوشتن:</b> {_st(at)} {_badge(at)}\n"
+            f"└ 👀 <b>خواندن خودکار:</b> {_st(asn)} {_badge(asn)}\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🌟 <b>این قابلیت‌ها چه کار می‌کنن؟</b>\n\n"
+            "🟢 <b>همیشه آنلاین</b>\n"
+            "<blockquote>حتی وقتی گوشیت خاموشه، اکانتت با یه چراغ سبز همیشه آنلاین می‌مونه.\n"
+            "دوستانت فکر می‌کنن ۲۴ ساعته بیداری! 😎</blockquote>\n\n"
+            "✍️ <b>همیشه در حال نوشتن</b>\n"
+            "<blockquote>در گروه‌ها همیشه عبارت «در حال نوشتن...» رو نشون می‌ده.\n"
+            "یه حس هیجان و انتظار دائمی بین بقیه ایجاد می‌کنی! 💬</blockquote>\n\n"
+            "👀 <b>خواندن خودکار</b>\n"
+            "<blockquote>هر پیام دریافتی خودکار خونده و تیک می‌خوره.\n"
+            "دیگه هیچ پیام خونده‌نشده‌ای نداری. صندوق ورودیت همیشه صفره! 📭</blockquote>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "💡 <b>نکته حرفه‌ای:</b> هر سه رو همزمان روشن کن تا اکانتت به یه «موجود افسانه‌ای» تبدیل بشه! 🔥\n\n"
+            "👇 با دکمه‌های زیر وضعیت هر کدوم رو تغییر بده:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"🟢 همیشه آنلاین: {_st(ao)}", callback_data="pers_tog:always_online")],
-            [InlineKeyboardButton(text=f"✍️ همیشه در حال نوشتن: {_st(at)}", callback_data="pers_tog:always_typing")],
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="cat_personalize")],
+            [InlineKeyboardButton(text=f"{_badge(ao)} 🟢 همیشه آنلاین: {_st(ao)}", callback_data="pers_tog:always_online")],
+            [InlineKeyboardButton(text=f"{_badge(at)} ✍️ همیشه در حال نوشتن: {_st(at)}", callback_data="pers_tog:always_typing")],
+            [InlineKeyboardButton(text=f"{_badge(asn)} 👀 خواندن خودکار: {_st(asn)}", callback_data="pers_tog:auto_seen")],
+            [InlineKeyboardButton(text="🔄 بروزرسانی وضعیت", callback_data="cat_personalize")],
             [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
         ])
         try:
