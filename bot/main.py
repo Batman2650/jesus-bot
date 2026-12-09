@@ -71,7 +71,7 @@ MAINTENANCE_MODE = False
 USER_STATES = {}
 CLIENTS = {}
 TEMP_CODES = {}
-ACTIVE_PANELS = {} # {(chat_id, message_id): user_id}
+
 
 # Feature toggles (shared with selfbot plugins)
 CALC_ENABLED = {"on": True}
@@ -150,6 +150,10 @@ def _normalize_phone(raw):
     return s
 
 
+def _cb(data: str, uid: int) -> str:
+    return f"{data}:{uid}"
+
+
 def _normalize_code(raw: str) -> str:
     s = str(raw or "").strip()
     trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
@@ -162,7 +166,7 @@ async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
         user_id = query.from_user.id
         try:
-            balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=4.0)
+            balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=2.0)
         except asyncio.TimeoutError:
             balance = 0
         total_seconds = balance * 1800
@@ -186,11 +190,11 @@ async def inline_panel(query: InlineQuery):
             "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🎮 بازی ها", callback_data="cat_games"), InlineKeyboardButton(text="🛠 ابزار ها", callback_data="cat_tools")],
-            [InlineKeyboardButton(text="⚙️ مدیریت", callback_data="cat_manage"), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data="cat_personalize")],
-            [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data="cat_security"), InlineKeyboardButton(text="🎭 تقلب", callback_data="cat_cheat")],
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="refresh_panel"), InlineKeyboardButton(text="❌ بستن پنل", callback_data="feat_close")]
-            ])
+            [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", user_id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", user_id))],
+            [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", user_id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", user_id))],
+            [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", user_id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", user_id))],
+            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", user_id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))]
+        ])
         result = InlineQueryResultArticle(
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
@@ -205,53 +209,19 @@ async def inline_panel(query: InlineQuery):
     else:
         await query.answer([], cache_time=0)
 
-@dp.message(F.via_bot)
-async def track_inline_panel(message: Message):
-    if message.via_bot and message.via_bot.username == "SelfJesusBot":
-        if "پنل کنترل" in message.text:
-            ACTIVE_PANELS[(message.chat.id, message.message_id)] = message.from_user.id
 
-async def panel_updater_loop():
-    while True:
-        try:
-            await asyncio.sleep(15)
-        except asyncio.CancelledError:
-            break
-        except Exception as e:
-            print(f"Panel updater error: {e}")
-        now_utc = datetime.now(pytz.utc)
-        now_tehran = now_utc.astimezone(pytz.timezone('Asia/Tehran'))
-        time_str = now_tehran.strftime("%H:%M:%S")
-        date_miladi = now_tehran.strftime("%Y/%m/%d")
-        date_shamsi = JalaliDate(now_tehran).strftime("%Y/%m/%d")
-        
-        for (chat_id, msg_id), user_id in list(ACTIVE_PANELS.items()):
-            try:
-                balance = await get_yaqoot(user_id)
-                hours = balance // 2
-                days = hours // 24
-                text = (
-                    "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
-                    f"💎 موجودی: **{balance}** یاقوت\n"
-                    f"⏳ معادل: **{hours}** ساعت ({days} روز)\n"
-                    f"⏰ ساعت: `{time_str}`\n"
-                    f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
-                    "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
-                )
-                # NOTE: must re-send inline buttons, otherwise edit strips them
-                kb = InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="🎮 بازی ها", callback_data="cat_games"), InlineKeyboardButton(text="🛠 ابزار ها", callback_data="cat_tools")],
-                    [InlineKeyboardButton(text="⚙️ مدیریت", callback_data="cat_manage"), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data="cat_personalize")],
-                    [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data="cat_security"), InlineKeyboardButton(text="🎭 تقلب", callback_data="cat_cheat")],
-                    [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="refresh_panel"), InlineKeyboardButton(text="❌ بستن پنل", callback_data="feat_close")]
-                ])
-                await bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=text, reply_markup=kb, parse_mode="Markdown")
-            except Exception as e:
-                if "message is not modified" not in str(e).lower():
-                    del ACTIVE_PANELS[(chat_id, msg_id)]
 
-@dp.callback_query(F.data == "refresh_panel")
+@dp.callback_query(F.data.startswith("refresh_panel"))
 async def refresh_inline_panel(callback: CallbackQuery):
+    parts = callback.data.split(":")
+    if len(parts) > 1:
+        try:
+            owner_id = int(parts[1])
+            if callback.from_user.id != owner_id:
+                await callback.answer("🚫 این پنل مخصوص شخص دیگری است.", show_alert=True)
+                return
+        except ValueError:
+            pass
     user_id = callback.from_user.id
     balance = await get_yaqoot(user_id)
     total_seconds = balance * 1800
@@ -275,10 +245,10 @@ async def refresh_inline_panel(callback: CallbackQuery):
         "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎮 بازی ها", callback_data="cat_games"), InlineKeyboardButton(text="🛠 ابزار ها", callback_data="cat_tools")],
-        [InlineKeyboardButton(text="⚙️ مدیریت", callback_data="cat_manage"), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data="cat_personalize")],
-        [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data="cat_security"), InlineKeyboardButton(text="🎭 تقلب", callback_data="cat_cheat")],
-        [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="refresh_panel"), InlineKeyboardButton(text="❌ بستن پنل", callback_data="feat_close")]
+        [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", user_id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", user_id))],
+        [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", user_id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", user_id))],
+        [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", user_id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", user_id))],
+        [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", user_id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))]
     ])
     try:
         await _edit_panel(callback, text, kb, parse_mode="Markdown")
@@ -292,6 +262,47 @@ async def refresh_inline_panel(callback: CallbackQuery):
 @dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | (F.data == "curse_list") | (F.data == "back_to_panel") | (F.data == "feat_close") | (F.data == "feat_status"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
+    # ---- Panel ownership guard (extract owner from callback_data) ----
+    if ":" in data_str:
+        parts = data_str.split(":")
+        try:
+            owner_id = int(parts[-1])
+            real_data = ":".join(parts[:-1])
+        except ValueError:
+            owner_id = None
+            real_data = data_str
+        if owner_id and callback.from_user.id != owner_id:
+            try:
+                await callback.answer("🚫 این پنل مخصوص شخص دیگری است.", show_alert=True)
+            except Exception:
+                pass
+            return
+        data_str = real_data
+
+    if data_str == "cat_security":
+        info_text = (
+            "🛡 <b>بخش استاک و امنیت</b>\n\n"
+            "<blockquote>در این بخش می‌توانید پروفایل عمومی تلگرام یک کاربر را با استفاده از آیدی عددی یا یوزرنیم استعلام بگیرید. سلف‌بات اطلاعات را از منابع عمومی می‌خواند و نتیجه را به «پیام‌های ذخیره‌شده» شما می‌فرستد.</blockquote>\n\n"
+            "<b>📖 روش استفاده:</b>\n"
+            "1️⃣ در هر چتی دستور <code>.استاک</code> را بفرستید.\n"
+            "2️⃣ سلف از شما آیدی عددی یا یوزرنیم هدف را می‌خواهد.\n"
+            "3️⃣ نتیجه در Saved Messages شما ذخیره می‌شود.\n\n"
+            "<b>⛔ لغو عملیات:</b>\n"
+            "<code>.انصراف</code>\n\n"
+            "<b>💡 نکته:</b>\n"
+            "این قابلیت فقط اطلاعات عمومی (مثل نام نمایشی و بیو) را نشان می‌دهد و به هیچ داده خصوصی دسترسی ندارد.\n\n"
+            "👇 برای کپی، روی هر دستور کلیک کنید."
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
     if data_str == "cat_casino_info":
         info_text = (
             "🎰 <b>بخش تقلب کازینو</b>\n\n"
@@ -302,7 +313,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای کپی، روی دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_cheat")]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_cheat", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -320,7 +331,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای کپی، روی دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_cheat")]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_cheat", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -338,7 +349,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای کپی، روی دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_cheat")]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_cheat", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -356,7 +367,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای کپی، روی دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_cheat")]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_cheat", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -379,7 +390,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای کپی، روی هر دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_cheat")]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_cheat", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -395,8 +406,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "بازی مورد نظر خود را انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🐱 میویی", callback_data="cat_meowie_info")],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
+            [InlineKeyboardButton(text="🐱 میویی", callback_data=_cb("cat_meowie_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, games_text, kb)
@@ -415,10 +426,10 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "قابلیت مورد نظر را انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🤖 میو خودکار", callback_data="cat_meow_auto")],
-            [InlineKeyboardButton(text="🐈 نجات پیشی", callback_data="cat_save_cat")],
-            [InlineKeyboardButton(text="🎣 ماهیگیری", callback_data="cat_fishing")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_games")]
+            [InlineKeyboardButton(text="🤖 میو خودکار", callback_data=_cb("cat_meow_auto", callback.from_user.id))],
+            [InlineKeyboardButton(text="🐈 نجات پیشی", callback_data=_cb("cat_save_cat", callback.from_user.id))],
+            [InlineKeyboardButton(text="🎣 ماهیگیری", callback_data=_cb("cat_fishing", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_games", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, meowie_text, kb)
@@ -533,8 +544,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای کپی، روی هر دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="cat_save_cat")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_meowie_info")]
+            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_save_cat", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -572,7 +583,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای کپی، روی هر دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_meowie_info")]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -586,11 +597,11 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "ابزار مورد نظر خود را انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data="tool_ai_info")],
-            [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data="tool_calc_info"), InlineKeyboardButton(text="🌐 ترجمه", callback_data="tool_translate_info")],
-            [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data="tool_guardian_info")],
-            [InlineKeyboardButton(text="☠️ دشمنان", callback_data="tool_enemies_info")],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
+            [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data=_cb("tool_ai_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, tools_text, kb)
@@ -618,8 +629,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 دکمه پایین برای روشن/خاموش کردن (فقط برای حساب شما):"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=btn, callback_data="tog_calc")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_tools")]
+            [InlineKeyboardButton(text=btn, callback_data=_cb("tog_calc", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -641,7 +652,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         else:
             lines = ["📜 <b>لیست فحش‌های شما خالی است.</b>", "", "با دستور <code>.افزودن فحش [متن]</code> اضافه کنید."]
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="tool_enemies_info")]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("tool_enemies_info", callback.from_user.id))]
         ])
         info_text = "\n".join(lines)
         try:
@@ -666,8 +677,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         )
         btn = "🔴 خاموش کن" if TRANS_ENABLED.get("on", True) else "🟢 روشن کن"
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=btn, callback_data="tog_translate")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_tools")]
+            [InlineKeyboardButton(text=btn, callback_data=_cb("tog_translate", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -691,8 +702,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 دکمه پایین برای روشن/خاموش کردن:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=btn, callback_data="tog_translate")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_tools")]
+            [InlineKeyboardButton(text=btn, callback_data=_cb("tog_translate", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -733,12 +744,12 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             lines.append(f"<b>👥 لیست دشمنان شما ({len(enemies)}):</b>")
         else:
             lines.append("<b>👥 لیست دشمنان شما:</b> هنوز خالی است.")
-        kb_rows = [[InlineKeyboardButton(text="📜 فحش‌های من", callback_data="curse_list")]]
+        kb_rows = [[InlineKeyboardButton(text="📜 فحش‌های من", callback_data=_cb("curse_list", callback.from_user.id))]]
         for e in enemies[:30]:
             nm = e["enemy_name"] or "نامشخص"
             kb_rows.append([InlineKeyboardButton(text=f"🗑 {nm} ({e['enemy_id']})", callback_data=f"enemy_del:{e['enemy_id']}")])
-        kb_rows.append([InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="tool_enemies_info")])
-        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_tools")])
+        kb_rows.append([InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("tool_enemies_info", callback.from_user.id))])
+        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))])
         kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
         info_text = "\n".join(lines)
         try:
@@ -788,8 +799,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 روی هر دستور کلیک کن تا کپی شود."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔄 بروزرسانی وضعیت", callback_data="cat_manage")],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
+            [InlineKeyboardButton(text="🔄 بروزرسانی وضعیت", callback_data=_cb("cat_manage", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -833,11 +844,11 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای تغییر وضعیت روی دکمه‌ها کلیک کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"🟢 همیشه آنلاین: {_st(ao)}", callback_data="pers_tog:always_online")],
-            [InlineKeyboardButton(text=f"✍️ همیشه در حال نوشتن: {_st(at)}", callback_data="pers_tog:always_typing")],
-            [InlineKeyboardButton(text=f"👀 خواندن خودکار: {_st(asn)}", callback_data="pers_tog:auto_seen")],
-            [InlineKeyboardButton(text="🔄 بروزرسانی وضعیت", callback_data="cat_personalize")],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
+            [InlineKeyboardButton(text=f"🟢 همیشه آنلاین: {_st(ao)}", callback_data=_cb("pers_tog:always_online", callback.from_user.id))],
+            [InlineKeyboardButton(text=f"✍️ همیشه در حال نوشتن: {_st(at)}", callback_data=_cb("pers_tog:always_typing", callback.from_user.id))],
+            [InlineKeyboardButton(text=f"👀 خواندن خودکار: {_st(asn)}", callback_data=_cb("pers_tog:auto_seen", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔄 بروزرسانی وضعیت", callback_data=_cb("cat_personalize", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -908,10 +919,10 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🎮 بازی ها", callback_data="cat_games"), InlineKeyboardButton(text="🛠 ابزار ها", callback_data="cat_tools")],
-            [InlineKeyboardButton(text="⚙️ مدیریت", callback_data="cat_manage"), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data="cat_personalize")],
-            [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data="cat_security"), InlineKeyboardButton(text="🎭 تقلب", callback_data="cat_cheat")],
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="refresh_panel"), InlineKeyboardButton(text="❌ بستن پنل", callback_data="feat_close")]
+            [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", callback.from_user.id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", callback.from_user.id))],
+            [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", callback.from_user.id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", callback.from_user.id))],
+            [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", callback.from_user.id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", callback.from_user.id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, text, kb, parse_mode="Markdown")
@@ -957,7 +968,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 روی هر دستور کلیک کن تا کپی شه و بفرست."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_tools")]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
         ])
         try:
             if callback.message:
@@ -996,10 +1007,10 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👇 برای روشن/خاموش کردن هر بخش روی دکمه‌اش بزن:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"🗑 سیو پیام حذف شده — {_lbl(d)}", callback_data="tog_g_deleted")],
-            [InlineKeyboardButton(text=f"💥 سیو مدیای نابود شونده — {_lbl(s)}", callback_data="tog_g_selfdestruct")],
-            [InlineKeyboardButton(text=f"✏️ سیو پیام ویرایش شده — {_lbl(e)}", callback_data="tog_g_edited")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_tools")]
+            [InlineKeyboardButton(text=f"🗑 سیو پیام حذف شده — {_lbl(d)}", callback_data=_cb("tog_g_deleted", callback.from_user.id))],
+            [InlineKeyboardButton(text=f"💥 سیو مدیای نابود شونده — {_lbl(s)}", callback_data=_cb("tog_g_selfdestruct", callback.from_user.id))],
+            [InlineKeyboardButton(text=f"✏️ سیو پیام ویرایش شده — {_lbl(e)}", callback_data=_cb("tog_g_edited", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
         ])
         try:
             if callback.message:
@@ -1017,10 +1028,10 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "یکی از بازی‌های زیر را انتخاب کنید. (نتیجه کاملاً تصادفی است)\n"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🎲 تاس", callback_data="cat_dice_info"), InlineKeyboardButton(text="🎯 دارت", callback_data="cat_dart_info")],
-            [InlineKeyboardButton(text="🏀 بسکتبال", callback_data="cat_basketball_info"), InlineKeyboardButton(text="🎳 بولینگ", callback_data="cat_bowling_info")],
-            [InlineKeyboardButton(text="🎰 کازینو", callback_data="cat_casino_info")],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
+            [InlineKeyboardButton(text="🎲 تاس", callback_data=_cb("cat_dice_info", callback.from_user.id)), InlineKeyboardButton(text="🎯 دارت", callback_data=_cb("cat_dart_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🏀 بسکتبال", callback_data=_cb("cat_basketball_info", callback.from_user.id)), InlineKeyboardButton(text="🎳 بولینگ", callback_data=_cb("cat_bowling_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🎰 کازینو", callback_data=_cb("cat_casino_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, cheat_text, kb)
@@ -1038,7 +1049,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         from aiogram.types import CopyTextButton
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="📋 کپی دستور", copy_text=CopyTextButton(text=".استاک"))],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, guide_text, kb)

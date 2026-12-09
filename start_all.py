@@ -5,7 +5,7 @@ from aiohttp import web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 log = logging.getLogger("start_all")
-from bot.main import dp, bot, panel_updater_loop
+from bot.main import dp, bot
 from bot.database import init_db, get_all_active_users, deduct_yaqoot, deactivate_user
 from selfbot.manager import manager_loop, osint_processor
 from aiogram import Bot
@@ -151,7 +151,6 @@ async def run_all():
     ]
     if ROLE in ("all", "manage"):
         tasks.append(polling_forever())
-        tasks.append(safe_loop(panel_updater_loop, "panel_updater_loop"))
         tasks.append(safe_loop(billing_loop, "billing_loop"))
         # osint uses the admin client; only meaningful on the management host
         tasks.append(safe_loop(osint_processor, "osint_processor"))
