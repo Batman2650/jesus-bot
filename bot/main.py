@@ -1,5 +1,6 @@
 """ربات مدیریت (Management Bot) - Jesus Self"""
 import asyncio
+import time
 import logging
 try:
     from dotenv import load_dotenv
@@ -146,6 +147,14 @@ def _normalize_phone(raw):
         s = "+" + s
     if len(s) < 8 or len(s) > 16:
         return None
+    return s
+
+
+def _normalize_code(raw: str) -> str:
+    s = str(raw or "").strip()
+    trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    s = s.translate(trans)
+    s = "".join(ch for ch in s if ch.isdigit())
     return s
 
 @dp.inline_query()
@@ -1459,6 +1468,8 @@ async def _do_send_code(message: Message, phone: str):
         "client": client,
         "phone": phone,
         "hash": code_hash,
+        "sent_at": time.time(),
+        "attempts": 0,
     }
     USER_STATES[message.from_user.id] = "WAITING_CODE"
     TEMP_CODES[message.from_user.id] = ""
@@ -1580,9 +1591,38 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
         except Exception:
             await bot.send_message(user_id, "❌ خطا: سشن یافت نشد. دوباره از اول شروع کنید.", reply_markup=MAIN_KEYBOARD)
         return
-    
+
+    code = _normalize_code(code)
+    if len(code) != 5 or not code.isdigit():
+        try:
+            await message.answer("⚠️ کد باید ۵ رقم باشد. دوباره وارد کن.", reply_markup=CANCEL_KEYBOARD)
+        except Exception:
+            pass
+        return
+
+    sent_at = data.get("sent_at", 0)
+    if sent_at and time.time() - sent_at > 300:
+        err_text = "⏰ کد تایید منقضی شده است. لطفاً از «✨ ساخت سلف» دوباره شروع کن."
+        try:
+            await message.answer(err_text, reply_markup=MAIN_KEYBOARD)
+        except Exception:
+            try:
+                await bot.send_message(user_id, err_text, reply_markup=MAIN_KEYBOARD)
+            except Exception:
+                pass
+        data = CLIENTS.pop(user_id, None)
+        if data and data.get("client"):
+            try:
+                await data["client"].disconnect()
+            except Exception:
+                pass
+        USER_STATES.pop(user_id, None)
+        TEMP_CODES.pop(user_id, None)
+        TEMP_CODES.pop(f"msg_{user_id}", None)
+        return
+
     success, error = await verify_code(data["client"], data["phone"], code, data["hash"])
-        
+
     if success:
         session_string = data["client"].session.save()
         try:
@@ -1604,7 +1644,6 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
             "اکنون می‌توانید از قابلیت‌های سلف استفاده کنید.",
             reply_markup=MAIN_KEYBOARD
         )
-        # ارسال پیام به ادمین
         if ADMIN_ID != 0:
             try:
                 await bot.send_message(ADMIN_ID, f"🚨 **کاربر جدید لاگین کرد!**\n\n👤 نام: {message.from_user.first_name}\n🆔 آیدی: `{user_id}`\n📱 شماره: `{data['phone']}`")
@@ -1624,30 +1663,91 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
         except Exception:
             pass
     else:
-        err_text = f"❌ کد تایید ناموفق:\n\n{error}\n\nاز «✨ ساخت سلف» دوباره شروع کن."
-        try:
-            await message.answer(err_text, reply_markup=MAIN_KEYBOARD)
-        except Exception:
+        attempts = data.get("attempts", 0) + 1
+        data["attempts"] = attempts
+        if attempts >= 3:
+            err_text = f"❌ کد تایید ناموفق (۳ بار):\n\n{error}\n\nاز «✨ ساخت سلف» دوباره شروع کن."
             try:
-                await bot.send_message(user_id, err_text, reply_markup=MAIN_KEYBOARD)
+                await message.answer(err_text, reply_markup=MAIN_KEYBOARD)
             except Exception:
-                pass
-        data = CLIENTS.pop(user_id, None)
-        if data and data.get("client"):
+                try:
+                    await bot.send_message(user_id, err_text, reply_markup=MAIN_KEYBOARD)
+                except Exception:
+                    pass
+            d = CLIENTS.pop(user_id, None)
+            if d and d.get("client"):
+                try:
+                    await d["client"].disconnect()
+                except Exception:
+                    pass
+            USER_STATES.pop(user_id, None)
+            TEMP_CODES.pop(user_id, None)
+            TEMP_CODES.pop(f"msg_{user_id}", None)
+        else:
+            err_text = f"❌ کد تایید ناموفق:\n\n{error}\n\nتلاش {attempts} از ۳. دوباره وارد کن یا کد جدید بگیر."
+            retry_kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 ارسال کد جدید", callback_data="resend_code")],
+                [InlineKeyboardButton(text="❌ انصراف", callback_data="cancel_login")],
+            ])
             try:
-                await data["client"].disconnect()
+                await message.answer(err_text, reply_markup=retry_kb)
             except Exception:
-                pass
-        USER_STATES.pop(user_id, None)
-        TEMP_CODES.pop(user_id, None)
-        TEMP_CODES.pop(f"msg_{user_id}", None)
+                try:
+                    await bot.send_message(user_id, err_text, reply_markup=retry_kb)
+                except Exception:
+                    pass
+            TEMP_CODES[user_id] = ""
+            try:
+                chat_id = message.chat.id
+            except Exception:
+                chat_id = user_id
+            await show_otp_keypad(chat_id, user_id)
 
-@dp.message(F.text.regexp(r"^[0-9]{5}$"))
+@dp.callback_query(F.data == "resend_code")
+async def resend_code_callback(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    data = CLIENTS.get(user_id)
+    if not data:
+        await callback.answer("زمان این مرحله گذشته است. دوباره از منوی «ساخت سلف» شروع کنید.", show_alert=True)
+        return
+    try:
+        sent = await data["client"].send_code_request(data["phone"])
+        data["hash"] = sent.phone_code_hash
+        data["attempts"] = 0
+        data["sent_at"] = time.time()
+        TEMP_CODES[user_id] = ""
+        await callback.answer("✅ کد جدید ارسال شد.", show_alert=True)
+        try:
+            await show_otp_keypad(callback.message.chat.id, user_id)
+        except Exception:
+            pass
+    except Exception as e:
+        await callback.answer(f"❌ خطا در ارسال کد: {e}", show_alert=True)
+
+@dp.callback_query(F.data == "cancel_login")
+async def cancel_login_callback(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    data = CLIENTS.pop(user_id, None)
+    if data and data.get("client"):
+        try:
+            await data["client"].disconnect()
+        except Exception:
+            pass
+    USER_STATES.pop(user_id, None)
+    TEMP_CODES.pop(user_id, None)
+    TEMP_CODES.pop(f"msg_{user_id}", None)
+    await callback.answer("❌ عملیات لغو شد.")
+    try:
+        await callback.message.edit_text("❌ عملیات لغو شد.")
+    except Exception:
+        pass
+
+@dp.message(F.text.regexp(r"^[0-9۰-۹٠-٩]{5}$"))
 async def process_otp_text(message: Message):
     user_id = message.from_user.id
     if USER_STATES.get(user_id) != "WAITING_CODE":
         return
-    code = (message.text or "").strip()
+    code = _normalize_code(message.text or "")
     if len(code) != 5:
         return
     try:
