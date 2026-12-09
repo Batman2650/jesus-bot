@@ -176,10 +176,15 @@ async def manager_loop():
                     log.info("Starting admin client...")
                     await start_user_client(ADMIN_ID, config.SESSION_STRING)
                     
-            # 2. Fetch users
-            users = await get_all_active_users()
-            active_ids = {u['user_id'] for u in users}
-            active_ids.add(ADMIN_ID)
+            # 2. Only selfonly/all hosts may launch customer selfbots.
+            # The manage host keeps the admin client but never starts user sessions.
+            if role == "manage":
+                users = []
+                active_ids = {ADMIN_ID} if ADMIN_ID else set()
+            else:
+                users = await get_all_active_users()
+                active_ids = {u['user_id'] for u in users}
+                active_ids.add(ADMIN_ID)
             
             # 3. Start missing OR disconnected user clients (only users owned by this shard)
             for u in users:
@@ -202,7 +207,7 @@ async def manager_loop():
             # 4.5 Restore active fishing tasks
             from selfbot.plugins.fishing import FISHING_TASKS, fishing_loop_wrapper
             from bot.database import get_all_fishing_active_users, get_fishing_interval
-            fishing_users = await get_all_fishing_active_users()
+            fishing_users = [] if role == "manage" else await get_all_fishing_active_users()
             active_fishing_ids = set()
             for fu in fishing_users:
                 fcid = int(fu['meow_chat_id'])
@@ -221,7 +226,7 @@ async def manager_loop():
 
             # 5. Forcefully restore active meow tasks
             from selfbot.plugins.meow import MEOW_TASKS, meow_loop_wrapper
-            meow_users = await get_all_meow_active_users()
+            meow_users = [] if role == "manage" else await get_all_meow_active_users()
             active_meow_ids = set()
             for mu in meow_users:
                 cid = int(mu['meow_chat_id'])

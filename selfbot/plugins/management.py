@@ -463,6 +463,10 @@ def register(client) -> None:
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}اسپم\s+(.+?)(?:\s+(\d+))?$"))
     async def cmd_spam(event: events.NewMessage.Event) -> None:
+        import os
+        if (os.getenv("ROLE", "all") or "all").strip().lower() == "manage":
+            await event.edit("⛔ دستور اسپم در میزبان مدیریت غیرفعال است.")
+            return
         raw = event.pattern_match.group(1).strip()
         n_str = event.pattern_match.group(2)
         n = 5 if not n_str else max(1, min(100, int(n_str)))

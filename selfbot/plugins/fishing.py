@@ -189,7 +189,7 @@ def register(client) -> None:
         me = await client.get_me()
         from bot.database import set_fishing_active, get_meow_target_db
         _t = await get_meow_target_db(me.id)
-        chat_id = int(_t[chr(39)+chr(99)+chr(104)+chr(97)+chr(116)+chr(95)+chr(105)+chr(100)+chr(39)]) if _t and _t.get(chr(39)+chr(99)+chr(104)+chr(97)+chr(116)+chr(95)+chr(105)+chr(100)+chr(39)) else event.chat_id
+        chat_id = int(_t["chat_id"]) if _t and _t.get("chat_id") else event.chat_id
         if chat_id in FISHING_TASKS:
             FISHING_TASKS[chat_id].cancel()
             del FISHING_TASKS[chat_id]

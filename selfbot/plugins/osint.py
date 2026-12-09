@@ -83,10 +83,12 @@ def register(client) -> None:
         USER_STATES.pop(me.id, None)
         await event.edit("❌ عملیات لغو شد.")
 
-    @client.on(events.NewMessage(outgoing=True, pattern=r"^(?!\.).+"))
+    @client.on(events.NewMessage(outgoing=True, incoming=False))
     async def process_target(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         if USER_STATES.get(me.id) != "WAITING_TARGET":
+            return
+        if (event.raw_text or "").startswith(p):
             return
         target = (event.raw_text or "").strip()
         USER_STATES.pop(me.id, None)

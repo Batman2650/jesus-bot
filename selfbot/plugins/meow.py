@@ -11,12 +11,12 @@ async def meow_loop_wrapper(client, chat_id, interval_str, immediate=True):
         print(f"[MEOW] No interval for {chat_id}")
         return
     try:
-        parts = interval_str.strip().split(chr(58))
+        parts = interval_str.strip().split(":")
         cooldown = int(parts[0]) * 60 + int(parts[1])
         if cooldown < 90:
             cooldown = 90
         if cooldown <= 0:
-            raise ValueError(chr(99)+chr(111)+chr(111)+chr(108))
+            raise ValueError("cooldown")
     except Exception as e:
         print(f"[MEOW] Invalid interval {interval_str}: {e}")
         return
@@ -34,7 +34,7 @@ async def meow_loop_wrapper(client, chat_id, interval_str, immediate=True):
             try:
                 import random as _r
                 await asyncio.sleep(_r.uniform(1.5, 4.0))
-                await client.send_message(chat_id, chr(1605)+chr(1740)+chr(1608))
+                await client.send_message(chat_id, "میو")
                 print(f"[MEOW] Sent to {chat_id}")
             except Exception as e:
                 print(f"[MEOW] Send error {e}")

@@ -124,15 +124,7 @@ def _is_waiting_password(message: Message) -> bool:
         return False
 
 
-def _is_waiting_khamenei(message: Message) -> bool:
-    try:
-        return USER_STATES.get(message.from_user.id) in (
-        
-            "WAITING_KHAMENEI_ALLY_NAME",
-            "WAITING_KHAMENEI_LIMIT",
-        )
-    except Exception:
-        return False
+
 
 
 def _normalize_phone(raw):
@@ -161,7 +153,7 @@ async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
         user_id = query.from_user.id
         try:
-            balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=1.0)
+            balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=4.0)
         except asyncio.TimeoutError:
             balance = 0
         total_seconds = balance * 1800
@@ -213,7 +205,7 @@ async def track_inline_panel(message: Message):
 async def panel_updater_loop():
     while True:
         try:
-            await asyncio.sleep(1)
+            await asyncio.sleep(15)
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -288,7 +280,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
         else:
             await callback.answer(f"❌ خطا در بروزرسانی: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("enemy_del:") | F.data.startswith("khamenei_") | (F.data == "curse_list") | (F.data == "back_to_panel"))
+@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("enemy_del:") | (F.data == "curse_list") | (F.data == "back_to_panel"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
     if data_str == "cat_casino_info":
@@ -395,7 +387,6 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🐱 میویی", callback_data="cat_meowie_info")],
-            [InlineKeyboardButton(text="⚔️ خامنه ای", callback_data="cat_khamenei_info")],
             [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="back_to_panel")]
         ])
         try:
@@ -405,293 +396,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
-    if data_str == "cat_khamenei_info":
-        from bot.database import get_khamenei_layout
-        current_layout = await get_khamenei_layout(callback.from_user.id) or "تنظیم نشده"
-        info_text = (
-            "⚔️ <b>بخش خامنه ای</b>\n\n"
-            f"📋 <b>چیدمان فعلی شما:</b> <code>{current_layout}</code>\n\n"
-            "هدف این بخش حمله خودکار به ربات @seyed_ali_khamenei_bot است.\n\n"
-            "<blockquote>با فعال کردن این قابلیت، سلف‌بات به صورت خودکار وارد نبرد سراسری می‌شود و مراحل حمله را طی می‌کند.</blockquote>\n\n"
-            "<b>دستورات:</b>\n"
-            "<code>.حمله سراسری</code> (برای شروع)\n"
-            "<code>.حمله خاموش</code> (برای توقف)\n\n"
-            "👇 قابلیت موردنظر را انتخاب کنید."
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔴 اتک سراسری", callback_data="khamenei_attack_start")],
-            [InlineKeyboardButton(text="🔁 بروزرسانی", callback_data="cat_khamenei_info")],
-            [InlineKeyboardButton(text="⚪ بازگشت", callback_data="cat_games")]
-        ])
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer()
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
 
-    if data_str == "khamenei_attack_start":
-        from bot.database import (
-            get_khamenei_attack_active, get_khamenei_limit, get_khamenei_layout,
-            get_khamenei_attack_count,
-        )
-        try:
-            _a = await get_khamenei_attack_active(callback.from_user.id)
-            _l = await get_khamenei_limit(callback.from_user.id)
-            _lay = await get_khamenei_layout(callback.from_user.id) or "تنظیم نشده"
-            _c = await get_khamenei_attack_count(callback.from_user.id)
-        except Exception:
-            _a, _l, _lay, _c = False, 0, "تنظیم نشده", 0
-        _ast = "🟢 روشن" if _a else "🔴 خاموش"
-        _lst = str(_l) if _l else "تنظیم نشده"
-        _progress = f"{_c}/{_l}" if _l else str(_c)
-        info_text = (
-            "⚔️ <b>اتک سراسری خامنه ای</b>\n\n"
-            f"📋 <b>چیدمان برگزیده:</b> <code>{_lay}</code>\n"
-            f"🎯 <b>وضعیت حمله:</b> {_ast}\n"
-            f"🚦 <b>لیمیت:</b> <code>{_lst}</code>\n"
-            f"📊 <b>تعداد حملات انجام‌شده:</b> <code>{_progress}</code>\n\n"
-            "<blockquote>دکمه «حمله» فرایند اتک سراسری را شروع/متوقف می‌کند. دکمه «لیمیت» سقف تعداد حملات قبل از توقف را تعیین می‌کند.</blockquote>"
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"🎯 حمله: {_ast}", callback_data="khamenei_attack_toggle")],
-            [InlineKeyboardButton(text=f"🟡 لیمیت: {_lst}", callback_data="khamenei_limit_set")],
-            [InlineKeyboardButton(text="🟣 چیدمان ها", callback_data="khamenei_layouts")],
-            [InlineKeyboardButton(text="🔵 پایگاه های متحد", callback_data="khamenei_allies")],
-            [InlineKeyboardButton(text="🟠 ریست شمارنده", callback_data="khamenei_count_reset")],
-            [InlineKeyboardButton(text="🔁 بروزرسانی", callback_data="khamenei_attack_start")],
-            [InlineKeyboardButton(text="⚪ بازگشت", callback_data="cat_khamenei_info")]
-        ])
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer()
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str == "khamenei_count_reset":
-        from bot.database import reset_khamenei_attack_count
-        try:
-            await reset_khamenei_attack_count(callback.from_user.id)
-            await callback.answer("📊 شمارنده صفر شد.")
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str == "khamenei_layouts":
-        from bot.database import get_khamenei_layout, get_khamenei_layouts_list, get_khamenei_scan_state
-        try:
-            _layout = await get_khamenei_layout(callback.from_user.id)
-            _layouts = await get_khamenei_layouts_list(callback.from_user.id)
-            _scan = await get_khamenei_scan_state(callback.from_user.id)
-        except Exception:
-            _layout, _layouts, _scan = None, [], None
-        _sel = f"چیدمان برگزیده: <b>{_layout}</b> میباشد" if _layout else "چیدمان برگزیده: <i>تنظیم نشده</i>"
-        _ss = ""
-        if _scan == "requested":
-            _ss = "\n\n⏳ <i>درخواست اسکن ثبت شد. سلف در حال ارسال پیام به ربات است...</i>"
-        elif _scan == "scanning":
-            _ss = "\n\n🔍 <i>در حال اسکن چیدمان‌ها از ربات...</i>"
-        elif _scan == "done":
-            _ss = f"\n\n✅ <i>اسکن کامل شد ({len(_layouts)} چیدمان).</i>"
-        info_text = (
-            "📋 <b>چیدمان ها</b>\n\n"
-            f"⭐ {_sel}{_ss}\n\n"
-            "<blockquote>روی «اسکن چیدمان ها» بزنید تا سلف پیام چیدمان را به ربات @seyed_ali_khamenei_bot بفرستد و لیست را بخواند. سپس روی هر چیدمان کلیک کنید تا به‌عنوان چیدمان اصلی انتخاب شود.</blockquote>"
-        )
-        kb_rows = [[InlineKeyboardButton(text="🔄 اسکن چیدمان ها", callback_data="khamenei_layouts_scan")]]
-        for i, lay in enumerate(_layouts):
-            name = lay if isinstance(lay, str) else str(lay)
-            star = "⭐ " if name == _layout else ""
-            kb_rows.append([InlineKeyboardButton(text=f"{star}{name}", callback_data=f"khamenei_layouts_select:{i}")])
-        kb_rows.append([InlineKeyboardButton(text="🔁 بروزرسانی لیست", callback_data="khamenei_layouts")])
-        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="khamenei_attack_start")])
-        kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer()
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str == "khamenei_layouts_scan":
-        from bot.database import set_khamenei_scan_state
-        try:
-            await set_khamenei_scan_state(callback.from_user.id, "requested")
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-            return
-        await callback.answer("🔍 درخواست اسکن ثبت شد. چند لحظه صبر کنید و «بروزرسانی لیست» را بزنید.", show_alert=True)
-        return
-
-    if data_str.startswith("khamenei_layouts_select:"):
-        try:
-            idx = int(data_str.split(":", 1)[1])
-        except Exception:
-            await callback.answer("خطا در انتخاب", show_alert=True)
-            return
-        from bot.database import get_khamenei_layouts_list, set_khamenei_layout, get_khamenei_scan_state
-        try:
-            _layouts = await get_khamenei_layouts_list(callback.from_user.id)
-            if idx < 0 or idx >= len(_layouts):
-                await callback.answer("چیدمان یافت نشد", show_alert=True)
-                return
-            layout_name = str(_layouts[idx])
-            await set_khamenei_layout(callback.from_user.id, layout_name)
-            _scan = await get_khamenei_scan_state(callback.from_user.id)
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-            return
-        _sel = f"چیدمان برگزیده: <b>{layout_name}</b> میباشد"
-        _ss = f"\n\n✅ <i>اسکن کامل شد ({len(_layouts)} چیدمان).</i>" if _scan == "done" else ""
-        info_text = (
-            "📋 <b>چیدمان ها</b>\n\n"
-            f"⭐ {_sel}{_ss}\n\n"
-            "<blockquote>برای انتخاب چیدمان دیگر روی آن کلیک کنید، یا دوباره اسکن کنید.</blockquote>"
-        )
-        kb_rows = [[InlineKeyboardButton(text="🔄 اسکن چیدمان ها", callback_data="khamenei_layouts_scan")]]
-        for i, lay in enumerate(_layouts):
-            name = lay if isinstance(lay, str) else str(lay)
-            star = "⭐ " if name == layout_name else ""
-            kb_rows.append([InlineKeyboardButton(text=f"{star}{name}", callback_data=f"khamenei_layouts_select:{i}")])
-        kb_rows.append([InlineKeyboardButton(text="🔁 بروزرسانی لیست", callback_data="khamenei_layouts")])
-        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="khamenei_attack_start")])
-        kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer(f"⭐ چیدمان «{layout_name}» انتخاب شد")
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str == "khamenei_allies":
-        from bot.database import get_khamenei_allies
-        try:
-            _allies = await get_khamenei_allies(callback.from_user.id)
-        except Exception:
-            _allies = []
-        info_text = (
-            "🤝 <b>پایگاه های متحد و دوست</b>\n\n"
-            "<blockquote>در فرایند اتک سراسری، هنگام جستجوی حریف اگر اسم گروه حریف با یکی از نام‌های متحد شما مطابق یا مشابه باشد، سلف بدون توجه به آن روی «جستجوی بعدی» کلیک می‌کند.</blockquote>\n\n"
-            "<b>📖 آموزش:</b>\n"
-            "1️⃣ روی «افزودن نام پایگاه» بزنید.\n"
-            "2️⃣ نام پایگاه/گروه متحد را دقیقاً وارد کنید.\n"
-            "3️⃣ با کلیک روی 🗑 هر نام را حذف کنید.\n\n"
-            "<b>🔍 نمونه پیام هدف:</b>\n"
-            "<pre>🎯 هدف شناسایی شد!\nشما: ʙᴀᴛᴍᴀɴ\nvs\nحریف: Amir\nدر گروه: ارتش نازی\nقدرت نظامی: 86 ⚔️</pre>\n"
-            "اگر «ارتش نازی» در لیست متحدین باشد، این هدف اسکیپ می‌شود.\n\n"
-        )
-        if _allies:
-            info_text += f"<b>👥 لیست متحدین ({len(_allies)}):</b>"
-        else:
-            info_text += "<b>👥 لیست متحدین:</b> هنوز خالی است."
-        kb_rows = [[InlineKeyboardButton(text="➕ افزودن نام پایگاه", callback_data="khamenei_allies_add")]]
-        for a in _allies:
-            kb_rows.append([InlineKeyboardButton(text=f"🗑 {a['name']}", callback_data=f"khamenei_allies_del:{a['id']}")])
-        kb_rows.append([InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="khamenei_allies")])
-        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="khamenei_attack_start")])
-        kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer()
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str == "khamenei_allies_add":
-        USER_STATES[callback.from_user.id] = "WAITING_KHAMENEI_ALLY_NAME"
-        try:
-            await callback.message.answer("لطفاً نام پایگاه متحد را وارد کنید:", reply_markup=CANCEL_KEYBOARD)
-        except Exception:
-            pass
-        await callback.answer()
-        return
-
-    if data_str.startswith("khamenei_allies_del:"):
-        try:
-            ally_id = int(data_str.split(":", 1)[1])
-        except Exception:
-            await callback.answer("خطا", show_alert=True)
-            return
-        from bot.database import remove_khamenei_ally, get_khamenei_allies
-        try:
-            await remove_khamenei_ally(callback.from_user.id, ally_id)
-            _allies = await get_khamenei_allies(callback.from_user.id)
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-            return
-        info_text = (
-            "🤝 <b>پایگاه های متحد و دوست</b>\n\n"
-            "<blockquote>در فرایند اتک سراسری، هنگام جستجوی حریف اگر اسم گروه حریف با یکی از نام‌های متحد شما مطابق یا مشابه باشد، سلف بدون توجه به آن روی «جستجوی بعدی» کلیک می‌کند.</blockquote>\n\n"
-        )
-        if _allies:
-            info_text += f"<b>👥 لیست متحدین ({len(_allies)}):</b>"
-        else:
-            info_text += "<b>👥 لیست متحدین:</b> هنوز خالی است."
-        kb_rows = [[InlineKeyboardButton(text="➕ افزودن نام پایگاه", callback_data="khamenei_allies_add")]]
-        for a in _allies:
-            kb_rows.append([InlineKeyboardButton(text=f"🗑 {a['name']}", callback_data=f"khamenei_allies_del:{a['id']}")])
-        kb_rows.append([InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="khamenei_allies")])
-        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="khamenei_attack_start")])
-        kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer("✅ حذف شد")
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str == "khamenei_attack_toggle":
-        from bot.database import (
-            get_khamenei_attack_active, set_khamenei_attack_active,
-            get_khamenei_limit, get_khamenei_layout,
-        )
-        try:
-            _cur = await get_khamenei_attack_active(callback.from_user.id)
-            _lay0 = await get_khamenei_layout(callback.from_user.id)
-            if not _cur and not _lay0:
-                await callback.answer("⚠️ ابتدا از بخش «چیدمان ها» یک چیدمان انتخاب کنید.", show_alert=True)
-                return
-            _new = not _cur
-            await set_khamenei_attack_active(callback.from_user.id, _new)
-            _l = await get_khamenei_limit(callback.from_user.id)
-            _lay = _lay0 or "تنظیم نشده"
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-            return
-        _ast = "🟢 روشن" if _new else "🔴 خاموش"
-        _lst = str(_l) if _l else "تنظیم نشده"
-        info_text = (
-            "⚔️ <b>اتک سراسری خامنه ای</b>\n\n"
-            f"📋 <b>چیدمان برگزیده:</b> <code>{_lay}</code>\n"
-            f"🎯 <b>وضعیت حمله:</b> {_ast}\n"
-            f"🚦 <b>لیمیت:</b> <code>{_lst}</code>\n\n"
-            "<blockquote>برای توقف، دوباره روی دکمه «حمله» بزنید.</blockquote>"
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"🎯 حمله: {_ast}", callback_data="khamenei_attack_toggle")],
-            [InlineKeyboardButton(text=f"🚦 لیمیت: {_lst}", callback_data="khamenei_limit_set")],
-            [InlineKeyboardButton(text="📋 چیدمان ها", callback_data="khamenei_layouts")],
-            [InlineKeyboardButton(text="🤝 پایگاه های متحد و دوست", callback_data="khamenei_allies")],
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="khamenei_attack_start")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_khamenei_info")]
-        ])
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer(f"🎯 حمله {_ast}")
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str == "khamenei_limit_set":
-        from bot.database import set_khamenei_limit_prompt
-        try:
-            await set_khamenei_limit_prompt(callback.from_user.id, 1)
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-            return
-        await callback.answer("🚦 پیام «لطفا کاپ توقف حملات را وارد کنید» در همین چت ارسال می‌شود...", show_alert=True)
-        return
 
 
 
@@ -1634,8 +1339,7 @@ async def cmd_help(message: Message):
 @dp.message(F.text == "🎮 بازی")
 async def cb_game(message: Message):
     game_keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🐱 میویی", callback_data="game_mew")],
-        [InlineKeyboardButton(text="🇮🇷 خامنه ای", callback_data="game_khamenei")]
+        [InlineKeyboardButton(text="🐱 میویی", callback_data="game_mew")]
     ])
     await message.answer("🎮 **بخش بازی‌ها**\n\nیک بازی رو انتخاب کن:", reply_markup=game_keyboard, parse_mode="Markdown")
 
@@ -1690,31 +1394,7 @@ async def cb_cancel(message: Message):
             pass
     await message.answer("❌ عملیات لغو شد.", reply_markup=MAIN_KEYBOARD)
 
-@dp.message(F.text, ~F.text.startswith("/"), _is_waiting_khamenei)
-async def process_khamenei_layout(message: Message):
-    _st = USER_STATES.get(message.from_user.id)
-    if _st == "WAITING_KHAMENEI_ALLY_NAME":
-        _name = (message.text or "").strip()
-        if not _name:
-            return
-        from bot.database import add_khamenei_ally
-        await add_khamenei_ally(message.from_user.id, _name)
-        del USER_STATES[message.from_user.id]
-        await message.answer(f"✅ پایگاه متحد «{_name}» به لیست اضافه شد.", reply_markup=MAIN_KEYBOARD)
-        return
-    if _st == "WAITING_KHAMENEI_LIMIT":
-        try:
-            _val = int((message.text or "").strip())
-            if _val < 0:
-                raise ValueError
-        except Exception:
-            await message.answer("⚠️ لطفاً یک عدد صحیح معتبر وارد کنید.")
-            return
-        from bot.database import set_khamenei_limit
-        await set_khamenei_limit(message.from_user.id, _val)
-        del USER_STATES[message.from_user.id]
-        await message.answer(f"✅ لیمیت روی **{_val}** تنظیم شد.", reply_markup=MAIN_KEYBOARD, parse_mode="Markdown")
-        return
+
 
 
 async def _do_send_code(message: Message, phone: str):

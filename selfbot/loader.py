@@ -17,8 +17,18 @@ def load_plugins(client) -> list[str]:
     pkg = importlib.import_module(PLUGIN_PKG)
     pkg_path = Path(pkg.__file__).parent
 
-    # Import all plugin modules in parallel for faster startup
+    # Keep risky automation plugins off the management host.
+    import os
+    role = (os.getenv("ROLE", "all") or "all").strip().lower()
     names = [m.name for m in pkgutil.iter_modules([str(pkg_path)]) if not m.name.startswith("_")]
+    disabled_for_manage = {
+        "enemies", "fishing", "meow", "music", "save_cat",
+    }
+    if role == "manage":
+        skipped = sorted(set(names) & disabled_for_manage)
+        names = [name for name in names if name not in disabled_for_manage]
+        if skipped:
+            log.warning("ROLE=manage: disabled plugins: %s", ", ".join(skipped))
     full_names = [f"{PLUGIN_PKG}.{n}" for n in names]
     import concurrent.futures as _cf
     with _cf.ThreadPoolExecutor(max_workers=8) as pool:

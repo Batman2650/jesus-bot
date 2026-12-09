@@ -66,15 +66,6 @@ def register(client) -> None:
         raw = (event.raw_text or "").strip()
         if not raw or len(raw) > 80 or raw.startswith(p):
             return
-        # Per-user toggle: check flags BEFORE doing any math work
-        uid = await _own_id()
-        try:
-            from bot.database import get_feature_flags
-            flags = await get_feature_flags(uid) if uid else {}
-            if not flags.get("calc_on", True):
-                return
-        except Exception:
-            pass
         txt = _normalize(raw)
         if not txt or len(txt) > 80:
             return
@@ -82,6 +73,7 @@ def register(client) -> None:
             return
         if not re.search(r"\d", txt):
             return
+        # Per-user toggle: single DB read only when expression is valid math
         uid = await _own_id()
         try:
             from bot.database import get_feature_flags
