@@ -38,7 +38,9 @@ def build_fishing_text(target_text: str, status_text: str, interval_display: str
     ]
     return "\n".join(lines)
 
-def build_fishing_keyboard(modes: dict) -> InlineKeyboardMarkup:
+def build_fishing_keyboard(modes: dict, uid: int = 0) -> InlineKeyboardMarkup:
+    def _d(base):
+        return f"{base}:{uid}" if uid else base
     rows = []
     for rarity, (emoji, name) in RARITY_LABELS.items():
         mode = modes.get(rarity, "sell")
@@ -46,11 +48,11 @@ def build_fishing_keyboard(modes: dict) -> InlineKeyboardMarkup:
         rows.append([
             InlineKeyboardButton(
                 text=f"{emoji} {name}: {memoji} {mname}",
-                callback_data=f"cat_fishmode:{rarity}",
+                callback_data=_d(f"cat_fishmode:{rarity}"),
             )
         ])
     rows.append([
-        InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="cat_fishing"),
-        InlineKeyboardButton(text="🔙 بازگشت", callback_data="cat_meowie_info"),
+        InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_d("cat_fishing")),
+        InlineKeyboardButton(text="🔙 بازگشت", callback_data=_d("cat_meowie_info")),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)

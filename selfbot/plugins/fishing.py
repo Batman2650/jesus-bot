@@ -68,43 +68,48 @@ def register(client) -> None:
     async def _process_catch(event):
         try:
             text = event.raw_text or ""
-            if not text:
+            if not text and not getattr(event.message, "reply_markup", None):
                 return
 
             from selfbot.plugins.fish_actions import detect_rarity, try_click_now
             rarity = detect_rarity(text)
             if not rarity:
-                return
+                # Even without a known rarity, proceed if the message has inline buttons —
+                # try_click_now will fall back to the user's "common" mode.
+                if not getattr(event.message, "reply_markup", None):
+                    return
 
             uid = await _own()
             if uid is None:
                 print("[FISH] account id unavailable; refusing to click")
                 return
 
-            # Only process catch results in the user's explicitly configured target chat.
+            current_chat_id = int(event.chat_id)
             from bot.database import get_meow_target_db
             target = await get_meow_target_db(uid)
-            if not target or not target.get("chat_id"):
-                print("[FISH] no configured target chat; ignoring catch")
-                return
-            try:
-                target_chat_id = int(target["chat_id"])
-                current_chat_id = int(event.chat_id)
-            except (TypeError, ValueError):
-                print("[FISH] invalid target/current chat id; ignoring catch")
-                return
-            if current_chat_id != target_chat_id:
-                return
+            target_chat_id = int(target["chat_id"]) if target and target.get("chat_id") else None
 
-            # Meowie catch results must be sent by a Telegram bot, not another user.
+            allowed_chats = set()
+            if target_chat_id:
+                allowed_chats.add(target_chat_id)
+            for cid in FISHING_TASKS.keys():
+                allowed_chats.add(int(cid))
+
+            if allowed_chats and current_chat_id not in allowed_chats:
+                curr_str = str(current_chat_id).replace("-100", "").replace("-", "")
+                matched = any(str(c).replace("-100", "").replace("-", "") == curr_str for c in allowed_chats)
+                if not matched:
+                    print(f"[FISH] chat {current_chat_id} not in allowed {allowed_chats}; ignoring")
+                    return
+
+            sender = None
             try:
                 sender = await event.get_sender()
-            except Exception as exc:
-                print(f"[FISH] cannot verify result sender: {type(exc).__name__}: {exc}")
-                return
-            if not getattr(sender, "bot", False):
-                print(f"[FISH] rarity text in target chat came from non-bot sender={event.sender_id}; ignored")
-                return
+            except Exception:
+                pass
+            if sender and not getattr(sender, "bot", False) and getattr(sender, "id", None) != current_chat_id:
+                if not getattr(event.message, "reply_markup", None):
+                    return
 
             msg = event.message
             key = (current_chat_id, msg.id)

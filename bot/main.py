@@ -502,6 +502,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         return
 
     if data_str == "cat_fishing" or data_str.startswith("cat_fishmode:"):
+        _answered = False
         if data_str.startswith("cat_fishmode:"):
             rarity = data_str.split(":", 1)[1]
             from bot.database import get_fish_modes as _g, set_fish_mode
@@ -511,9 +512,13 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 _c = _m.get(rarity, "sell")
                 _n = _order[(_order.index(_c) + 1) % len(_order)]
                 await set_fish_mode(callback.from_user.id, rarity, _n)
-                await callback.answer()
+                _answered = True
             except Exception as exc:
-                await callback.answer(f"خطا: {exc}", show_alert=True)
+                try:
+                    await callback.answer(f"خطا: {exc}", show_alert=True)
+                except Exception:
+                    pass
+                return
         from bot.database import get_meow_target_db, get_fishing_active, get_fishing_interval
         try:
             target = await get_meow_target_db(callback.from_user.id)
@@ -535,12 +540,15 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         except Exception:
             modes = {}
         info_text = build_fishing_text(target_text, status_text, interval_display, modes)
-        kb = build_fishing_keyboard(modes)
+        kb = build_fishing_keyboard(modes, callback.from_user.id)
         try:
             await _edit_panel(callback, info_text, kb)
-            await callback.answer()
+            await callback.answer("✅ تغییر کرد" if _answered else "✅ بروزرسانی شد")
         except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
+            try:
+                await callback.answer(f"خطا: {e}", show_alert=True)
+            except Exception:
+                pass
         return
 
     if data_str == "cat_save_cat":

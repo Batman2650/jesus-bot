@@ -7,16 +7,16 @@ posts a catch message with rarity + inline buttons, we click immediately
 import asyncio
 
 RARITY_MARKERS = (
-    ("legendary", ("افسانه‌ای", "افسانه ای", "افسانه", "اسطوره‌ای", "اسطوره ای")),
-    ("epic", ("حماسی",)),
-    ("rare", ("کمیاب", "کمیاب‌")),
-    ("common", ("معمولی", "عادی")),
+    ("legendary", ("افسانه‌ای", "افسانه ای", "افسانه", "اسطوره‌ای", "اسطوره ای", "اسطوره", "legendary", "legend")),
+    ("epic", ("حماسی", "حماسه‌ای", "حماسه", "epic")),
+    ("rare", ("کمیاب", "کمیاب‌", "نادر", "rare")),
+    ("common", ("معمولی", "عادی", "معمول", "common", "normal")),
 )
 
 MODE_KEYWORDS = {
-    "sell": ("فروش ماهی", "بفروش ماهی", "فروش", "بفروش", "فروختن", "sell"),
-    "cat": ("بده پیشی بخوره", "دادن به پیشی", "پیشی بخوره", "به پیشی", "پیشی", "گربه", "cat"),
-    "fridge": ("بندازش تو یخچال", "بنداز تو یخچال", "انداختن تو یخچال", "داخل یخچال", "در یخچال", "یخچال", "ذخیره", "انبار", "fridge"),
+    "sell": ("فروش ماهی", "بفروش ماهی", "فروش", "بفروش", "فروختن", "بفروشید", "فروشیدن", "sell", "money", "coin"),
+    "cat": ("بده پیشی بخوره", "دادن به پیشی", "پیشی بخوره", "بده به پیشی", "به پیشی", "پیشی", "گربه", "بده به گربه", "برای پیشی", "به گربه", "غذا", "خوراک", "cat", "feed"),
+    "fridge": ("بندازش تو یخچال", "بنداز تو یخچال", "انداختن تو یخچال", "داخل یخچال", "در یخچال", "یخچال", "ذخیره", "انبار", "کنار بذار", "نگهدار", "fridge", "storage", "store", "keep"),
 }
 
 
@@ -90,33 +90,63 @@ def _classify_button(label):
     return ranked[0]
 
 
-def _pick_button(markup, mode):
-    """Pick one unique button classified as the configured action."""
-    if not markup or mode not in MODE_KEYWORDS:
+def _pick_button(markup, mode, msg=None):
+    """Pick one button classified as the configured action."""
+    if mode not in MODE_KEYWORDS:
+        return None
+
+    buttons = []
+    if msg is not None and getattr(msg, "buttons", None):
+        buttons = [b for row in msg.buttons for b in row]
+    elif markup and hasattr(markup, "rows"):
+        buttons = [b for row in markup.rows for b in row.buttons]
+
+    if not buttons:
         return None
 
     candidates = []
-    for row in markup.rows:
-        for button in row.buttons:
-            label = _normalize_text(getattr(button, "text", ""))
-            matched_mode, score = _classify_button(label)
-            if matched_mode == mode:
-                candidates.append((score, button))
+    for button in buttons:
+        label = _normalize_text(getattr(button, "text", ""))
+        matched_mode, score = _classify_button(label)
+        if matched_mode == mode:
+            candidates.append((score, button))
 
     if not candidates:
+        # Fallback: pick by position based on common conventions
+        # 0 = sell, 1 = cat, 2 = fridge
+        pos = {"sell": 0, "cat": 1, "fridge": 2}.get(mode, 0)
+        if len(buttons) > pos:
+            print(f"[FISH] fallback: using button position {pos} for mode={mode}")
+            return buttons[pos]
         return None
 
     best_score = max(score for score, _ in candidates)
     best = [button for score, button in candidates if score == best_score]
-    if len(best) != 1:
-        print(f"[FISH] ambiguous {mode} buttons ({len(best)} equally strong matches); refusing to click")
-        return None
-    return best[0]
+    return best[0] if best else None
 
 
-async def _click_button(client, peer, msg_id, button):
-    """Invoke a Telegram inline callback using its original callback data."""
+async def _click_button(client, peer, msg_id, button, msg=None):
+    """Invoke a Telegram inline callback using button.click(), msg.click(), or GetBotCallbackAnswerRequest."""
+    # 1. Try button.click() if available (Telethon MessageButton)
+    if hasattr(button, "click") and callable(button.click):
+        try:
+            res = await button.click()
+            print(f"[FISH] button.click() succeeded: {getattr(res, 'message', '') or 'ok'}")
+            return True
+        except Exception as exc:
+            print(f"[FISH] button.click() failed: {exc}")
+
+    # 2. Try msg.click() if available
     callback_data = getattr(button, "data", None)
+    if msg is not None and hasattr(msg, "click"):
+        try:
+            if callback_data is not None:
+                await msg.click(data=callback_data)
+                return True
+        except Exception as exc:
+            print(f"[FISH] msg.click() failed: {exc}")
+
+    # 3. Fallback to raw GetBotCallbackAnswerRequest
     if callback_data is None:
         print(f"[FISH] selected button has no callback data: {getattr(button, 'text', '?')}")
         return False
@@ -145,12 +175,18 @@ async def handle_catch(client, chat_id, sent_msg_id, modes, timeout=40):
 
 async def try_click_now(client, chat_id, msg, owner_id=None):
     """Click the correct mode button on a catch message RIGHT NOW. Returns True if clicked."""
-    text = getattr(msg, "text", "") or ""
+    text = (
+        getattr(msg, "raw_text", None)
+        or getattr(msg, "message", None)
+        or getattr(msg, "text", None)
+        or ""
+    )
     markup = getattr(msg, "reply_markup", None)
-    rarity = detect_rarity(text)
-    if not rarity or not markup:
+    if not markup:
         return False
-    # Load the exact per-user action. Never guess a mode when the database fails.
+    rarity = detect_rarity(text) or "common"
+    # Load the per-user action with safe defaults
+    modes = {}
     try:
         from bot.database import get_fish_modes
         if owner_id is None:
@@ -158,21 +194,17 @@ async def try_click_now(client, chat_id, msg, owner_id=None):
             owner_id = me.id
         modes = await get_fish_modes(owner_id)
     except Exception as exc:
-        print(f"[FISH] cannot read saved fish modes; refusing to click: {type(exc).__name__}: {exc}")
-        return False
+        print(f"[FISH] cannot read saved fish modes; defaulting to sell: {exc}")
 
-    mode = (modes or {}).get(rarity)
+    mode = (modes or {}).get(rarity, "sell")
     if mode not in MODE_KEYWORDS:
-        print(f"[FISH] invalid or missing configured mode for {rarity}: {mode!r}; refusing to guess")
-        return False
+        mode = "sell"
     print(f"[FISH] catch detected rarity={rarity} mode={mode} buttons={_all_buttons(markup)}")
-    # Try exact match from MODE_KEYWORDS
-    btn = _pick_button(markup, mode)
+    btn = _pick_button(markup, mode, msg=msg)
     if not btn:
-        print("[FISH] no matching button!")
+        print(f"[FISH] no matching button found for mode={mode}!")
         return False
-    # Only 1 attempt (avoid flood wait)
-    ok = await _click_button(client, chat_id, msg.id, btn)
+    ok = await _click_button(client, chat_id, msg.id, btn, msg=msg)
     if ok:
         print(f"[FISH] click OK on '{getattr(btn, 'text', '?')}' for {rarity}/{mode}")
     else:
