@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os as _os
 from telethon import events
 
 # Global Queue for OSINT requests
@@ -10,10 +11,13 @@ from bot.database import get_all_active_users, get_decrypted_session, get_all_me
 
 log = logging.getLogger("selfbot.manager")
 
+# Read ADMIN_ID from env directly so this module is usable on selfonly hosts
+# where bot.main cannot import (BOT_TOKEN may not be set there).
+ADMIN_ID = int(_os.getenv("ADMIN_ID", "0"))
+
 ACTIVE_CLIENTS = {}
 
 async def process_osint_request(req):
-    from bot.main import ADMIN_ID
     from selfbot.config import config
     target = req['target']
     user_id = req['user_id']
@@ -137,7 +141,6 @@ async def stop_user_client(user_id):
         log.info(f"Stopped selfbot for user {user_id}")
 
 async def manager_loop():
-    from bot.main import ADMIN_ID
     from selfbot.config import config
     import os as _os
     # Sharding: split user selfbots across hosts to avoid double-login and share load.
@@ -210,7 +213,11 @@ async def manager_loop():
             fishing_users = [] if role == "manage" else await get_all_fishing_active_users()
             active_fishing_ids = set()
             for fu in fishing_users:
-                fcid = int(fu['meow_chat_id'])
+                try:
+                    fcid = int(fu['meow_chat_id'])
+                except (TypeError, ValueError):
+                    log.warning(f"Skipping fishing restore for user {fu['user_id']}: invalid meow_chat_id={fu['meow_chat_id']!r}")
+                    continue
                 fuid = fu['user_id']
                 active_fishing_ids.add(fcid)
                 if fcid not in FISHING_TASKS:
@@ -229,7 +236,11 @@ async def manager_loop():
             meow_users = [] if role == "manage" else await get_all_meow_active_users()
             active_meow_ids = set()
             for mu in meow_users:
-                cid = int(mu['meow_chat_id'])
+                try:
+                    cid = int(mu['meow_chat_id'])
+                except (TypeError, ValueError):
+                    log.warning(f"Skipping meow restore for user {mu['user_id']}: invalid meow_chat_id={mu['meow_chat_id']!r}")
+                    continue
                 uid = mu['user_id']
                 active_meow_ids.add(cid)
                 

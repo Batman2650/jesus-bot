@@ -13,16 +13,26 @@ def register(client) -> None:
     async def dice_cmd(event: events.NewMessage.Event) -> None:
         desired = int(event.pattern_match.group(1))
         await event.delete()
-        
-        # We will try up to 100 times to get the desired number rapidly
-        for _ in range(200):
-            msg = await client.send_message(event.chat_id, file=InputMediaDice("🎲"))
-            
-            if msg and msg.media and hasattr(msg.media, 'value'):
-                if msg.media.value == desired:
-                    return
-            
-            asyncio.create_task(msg.delete())
-
-        # If we exit the loop without success, send a fallback message
-        await client.send_message(event.chat_id, f"❌ متاسفانه بعد از ۲۰ بار تاس انداختن، عدد {desired} نیامد!")
+        max_tries = 200
+        for _ in range(max_tries):
+            try:
+                msg = await client.send_message(event.chat_id, file=InputMediaDice("🎲"))
+            except Exception:
+                await asyncio.sleep(0.5)
+                continue
+            # The rolled value is only available after Telegram finishes the animation
+            await asyncio.sleep(4.0)
+            try:
+                fresh = await client.get_messages(event.chat_id, ids=msg.id)
+            except Exception:
+                fresh = None
+            value = None
+            if fresh and getattr(fresh, "dice", None):
+                value = getattr(fresh.dice, "value", None)
+            if value == desired:
+                return
+            try:
+                await client.delete_messages(event.chat_id, [msg.id])
+            except Exception:
+                pass
+        await client.send_message(event.chat_id, f"❌ بعد از {max_tries} تلاش، عدد {desired} نیامد!")

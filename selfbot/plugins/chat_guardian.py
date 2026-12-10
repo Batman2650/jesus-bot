@@ -233,7 +233,7 @@ def register(client) -> None:
                 if media_bytes and media_type:
                     # ارسال خود مدیا (عکس/ویدیو/ویس/فایل) به Saved Messages
                     await client.send_file("me", media_bytes, caption=body, parse_mode="html")
-                    log.info(f"Saved deleted {media_type} from %s", cached['sender_id'])
+                    log.info(f"Saved deleted {media_type} from {cached['sender_id']}")
                 else:
                     await client.send_message("me", body, parse_mode="html")
                     log.info("Saved deleted message from %s", cached['sender_id'])

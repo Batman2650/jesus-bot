@@ -779,13 +779,15 @@ async def process_inline_panel_callback(callback: CallbackQuery):
 
     if data_str == "tool_enemies_info" or data_str.startswith("enemy_del:"):
         from bot.database import get_enemies, remove_enemy
+        _removed = False
         if data_str.startswith("enemy_del:"):
             try:
                 eid = int(data_str.split(":", 1)[1])
                 await remove_enemy(callback.from_user.id, eid)
-                await callback.answer("✅ دشمن از لیست حذف شد")
+                _removed = True
             except Exception as exc:
                 await callback.answer(f"خطا: {exc}", show_alert=True)
+                return
         try:
             enemies = await get_enemies(callback.from_user.id)
         except Exception:
@@ -812,16 +814,19 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         kb_rows = [[InlineKeyboardButton(text="📜 فحش‌های من", callback_data=_cb("curse_list", callback.from_user.id))]]
         for e in enemies[:30]:
             nm = e["enemy_name"] or "نامشخص"
-            kb_rows.append([InlineKeyboardButton(text=f"🗑 {nm} ({e['enemy_id']})", callback_data=f"enemy_del:{e['enemy_id']}")])
+            kb_rows.append([InlineKeyboardButton(text=f"🗑 {nm} ({e['enemy_id']})", callback_data=_cb(f"enemy_del:{e['enemy_id']}", callback.from_user.id))])
         kb_rows.append([InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("tool_enemies_info", callback.from_user.id))])
         kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))])
         kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
         info_text = "\n".join(lines)
         try:
             await _edit_panel(callback, info_text, kb)
-            await callback.answer()
+            await callback.answer("✅ دشمن از لیست حذف شد" if _removed else None)
         except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
+            try:
+                await callback.answer(f"خطا: {e}", show_alert=True)
+            except Exception:
+                pass
         return
 
     if data_str == "cat_manage":
@@ -924,7 +929,14 @@ async def process_inline_panel_callback(callback: CallbackQuery):
 
     if data_str == "feat_close":
         try:
-            await callback.message.delete()
+            if getattr(callback, "inline_message_id", None):
+                await callback.bot.edit_message_text(
+                    inline_message_id=callback.inline_message_id,
+                    text="✅ پنل بسته شد.",
+                    reply_markup=None,
+                )
+            elif callback.message:
+                await callback.message.delete()
         except Exception:
             pass
         await callback.answer()
@@ -1036,8 +1048,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
         ])
         try:
-            if callback.message:
-                await callback.message.edit_text(info_text, reply_markup=kb)
+            await _edit_panel(callback, info_text, kb)
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
@@ -1078,9 +1089,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
         ])
         try:
-            if callback.message:
-                await callback.message.edit_text(info_text, reply_markup=kb)
-            await callback.answer("✅ ذخیره شد" if data_str != "tool_guardian_info" else None)
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer("✅ ذخیره شد" if data_str != "tool_guardian_info" else "")
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
@@ -1121,6 +1131,13 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    # Fallback: unknown callback data → avoid "query is too old" hangs
+    try:
+        await callback.answer()
+    except Exception:
+        pass
 
 @dp.callback_query(F.data.startswith("game_"))
 async def process_dice_games(callback: CallbackQuery):
@@ -1132,13 +1149,19 @@ async def process_dice_games(callback: CallbackQuery):
         "bowling": "🎳",
         "casino": "🎰"
     }
-    if game in emojis:
-        try:
-            await callback.bot.send_dice(chat_id=callback.from_user.id, emoji=emojis[game])
-        except Exception:
-            if callback.message:
-                await callback.message.answer_dice(emoji=emojis[game])
+    try:
+        if game in emojis:
+            try:
+                await callback.bot.send_dice(chat_id=callback.from_user.id, emoji=emojis[game])
+            except Exception:
+                if callback.message:
+                    await callback.message.answer_dice(emoji=emojis[game])
         await callback.answer()
+    except Exception:
+        try:
+            await callback.answer()
+        except Exception:
+            pass
 
 @dp.callback_query(F.data.startswith("copy_stalk"))
 async def cb_copy_stalk(callback: CallbackQuery):
@@ -1149,22 +1172,8 @@ async def cb_copy_stalk(callback: CallbackQuery):
 # back_to_panel is handled inside process_inline_panel_callback
 # (removed duplicate + broken handler that caused SyntaxError)
 
-@dp.callback_query(F.data.startswith("feat_close"))
-async def close_inline_panel(callback: CallbackQuery):
-    try:
-        if callback.message:
-            await callback.message.delete()
-        else:
-            await callback.bot.edit_message_text(
-                inline_message_id=callback.inline_message_id,
-                text="✅ **پنل با موفقیت بسته شد.**",
-                reply_markup=None,
-                parse_mode="Markdown"
-            )
-    except Exception as e:
-        await callback.answer(f"خطا در بستن: {e}", show_alert=True)
-        return
-    await callback.answer("✅ پنل با موفقیت بسته شد.", show_alert=True)
+# feat_close is handled inside process_inline_panel_callback; a second handler
+# here would double-answer the same callback_query and break the close action.
 
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
@@ -1352,12 +1361,12 @@ async def build_manage_text(user_id):
         "⚠️ <b>توجه:</b> هزینه هر بار روشن کردن سلف، <b>۱۰ یاقوت</b> است."
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🟢 روشن کردن", callback_data="toggle_on"), InlineKeyboardButton(text="🔴 خاموش کردن", callback_data="toggle_off")],
+        [InlineKeyboardButton(text="🟢 روشن کردن", callback_data="manage_toggle_on"), InlineKeyboardButton(text="🔴 خاموش کردن", callback_data="manage_toggle_off")],
         [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="refresh_manage"), InlineKeyboardButton(text="🔙 بازگشت", callback_data="back_to_main")]
     ])
     return text, kb
 
-@dp.callback_query(F.data.startswith("toggle_on"))
+@dp.callback_query(F.data == "manage_toggle_on")
 async def cb_toggle_on(callback: CallbackQuery):
     user_id = callback.from_user.id
     balance = await get_yaqoot(user_id)
@@ -1376,7 +1385,7 @@ async def cb_toggle_on(callback: CallbackQuery):
     except Exception as e:
         await callback.answer(f"خطا در روشن کردن: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("toggle_off"))
+@dp.callback_query(F.data == "manage_toggle_off")
 async def cb_toggle_off(callback: CallbackQuery):
     user_id = callback.from_user.id
     try:
@@ -1701,9 +1710,19 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
 
     if success:
         session_string = data["client"].session.save()
+        _fu = getattr(message, "from_user", None)
+        _uname = getattr(_fu, "username", None) if _fu and getattr(_fu, "id", None) == user_id else None
+        _fname = getattr(_fu, "first_name", None) if _fu and getattr(_fu, "id", None) == user_id else None
+        if not _fname:
+            try:
+                _chat = await bot.get_chat(user_id)
+                _uname = _uname or getattr(_chat, "username", None)
+                _fname = getattr(_chat, "first_name", None) or getattr(_chat, "title", None) or "user"
+            except Exception:
+                _fname = "user"
         try:
             try:
-                await add_user(user_id, getattr(message.from_user, "username", None), getattr(message.from_user, "first_name", "user"))
+                await add_user(user_id, _uname, _fname)
             except Exception as ue:
                 print(f"add_user pre-save failed (non-fatal): {ue}")
             await save_session(user_id, session_string)
@@ -1722,7 +1741,7 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
         )
         if ADMIN_ID != 0:
             try:
-                await bot.send_message(ADMIN_ID, f"🚨 **کاربر جدید لاگین کرد!**\n\n👤 نام: {message.from_user.first_name}\n🆔 آیدی: `{user_id}`\n📱 شماره: `{data['phone']}`")
+                await bot.send_message(ADMIN_ID, f"🚨 **کاربر جدید لاگین کرد!**\n\n👤 نام: {_fname}\n🆔 آیدی: `{user_id}`\n📱 شماره: `{data['phone']}`")
             except Exception as e:
                 print(f"Could not notify admin: {e}")
     elif error == "2FA_NEEDED":

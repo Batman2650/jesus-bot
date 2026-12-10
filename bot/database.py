@@ -164,7 +164,7 @@ async def add_yaqoot(user_id, amount):
     async with pool.acquire() as conn:
         await conn.execute('''
             INSERT INTO users (user_id, yaqoot_balance) VALUES ($1, $2)
-            ON CONFLICT (user_id) DO UPDATE SET yaqoot_balance = users.yaqoot_balance + $2
+            ON CONFLICT (user_id) DO UPDATE SET yaqoot_balance = COALESCE(users.yaqoot_balance, 0) + $2
         ''', user_id, amount)
 
 async def save_session(user_id, session_string):
@@ -381,7 +381,7 @@ async def get_all_active_users():
 async def deduct_yaqoot(user_id, amount):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('UPDATE users SET yaqoot_balance = yaqoot_balance - $1, last_deduction = CURRENT_TIMESTAMP WHERE user_id = $2', amount, user_id)
+        await conn.execute('UPDATE users SET yaqoot_balance = COALESCE(yaqoot_balance, 0) - $1, last_deduction = CURRENT_TIMESTAMP WHERE user_id = $2', amount, user_id)
 
 async def get_setting(user_id, col, default=None):
     await init_db()

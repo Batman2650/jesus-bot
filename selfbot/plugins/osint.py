@@ -71,10 +71,11 @@ def register(client) -> None:
         except Exception:
             pass
         await notify(
-        client,
+            client,
             "🛡 **بخش استاک و امنیت**\n\n"
             "لطفاً **آیدی عددی** یا **یوزرنیم** مورد نظر را ارسال کنید:\n"
             f"(برای انصراف `{p}انصراف` را بزنید)",
+            user_id=me.id,
         )
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}انصراف$"))
@@ -120,14 +121,15 @@ def register(client) -> None:
                 f"❌ متاسفانه موفق به دریافت اطلاعات برای <code>{target}</code> نشدیم.\n\n"
                 "لطفاً دوباره تلاش کنید."
             )
-        try:
-            await event.edit(body, parse_mode="html")
-        except Exception:
-            try:
-                await notify(client, body, user_id=me.id, parse_mode="html")
-            except Exception:
-                pass
+        # Deliver result to Saved Messages (single send; fall back to editing the command message)
+        delivered = False
         try:
             await notify(client, body, user_id=me.id, parse_mode="html")
-        except Exception:
-            pass
+            delivered = True
+        except Exception as _e:
+            log.warning(f"osint notify failed: {_e}")
+        if not delivered:
+            try:
+                await event.edit(body, parse_mode="html")
+            except Exception:
+                pass

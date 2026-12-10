@@ -32,6 +32,11 @@ def register(client) -> None:
             return
 
         try:
+            # Make sure the download directory exists (standalone bootstraps may skip this)
+            try:
+                config.DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
             # Extend the timer so we have time to screenshot it.
             await client(functions.messages.GetMessagesRequest(id=[msg.id]))
 

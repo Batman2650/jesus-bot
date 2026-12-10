@@ -1,4 +1,7 @@
-FROM python:3.11-slim
+# py-tgcalls 1.2.x depends on the `tgcalls` C++ extension which has NO
+# cp311 wheels on PyPI (only cp36..cp310). Python 3.11 → import fails
+# silently at runtime → voice playback never works. Stay on 3.10.
+FROM python:3.10-slim
 
 ENV PYTHONUNBUFFERED=1 \
     MALLOC_ARENA_MAX=2 \
@@ -13,6 +16,10 @@ WORKDIR /app
 
 COPY requirements.txt ./
 RUN pip install --upgrade pip && pip install -r requirements.txt
+
+# Fail the build (not at runtime) if py-tgcalls cannot be imported.
+RUN python -c "import pytgcalls, sys; print('py-tgcalls OK:', pytgcalls.__file__)" \
+    || (echo 'ERROR: py-tgcalls import failed. Voice playback would silently do nothing.' >&2 && exit 1)
 
 COPY . .
 

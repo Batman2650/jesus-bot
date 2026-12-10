@@ -5,13 +5,27 @@ from aiohttp import web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 log = logging.getLogger("start_all")
-from bot.main import dp, bot
 from bot.database import init_db, get_all_active_users, deduct_yaqoot, deactivate_user
 from selfbot.manager import manager_loop, osint_processor
-from aiogram import Bot
-from bot.main import BOT_TOKEN
+
+# Management bot is optional: selfonly hosts (2nd shard) run without BOT_TOKEN.
+try:
+    from bot.main import dp, bot
+    _mgmt_bot = bot
+    HAS_MGMT = True
+except Exception as _e:
+    dp = None
+    bot = None
+    _mgmt_bot = None
+    HAS_MGMT = False
+    import logging as _lg
+    _lg.getLogger("start_all").warning(f"Management bot unavailable (selfonly mode ok): {_e}")
 
 import datetime
+
+# Per-user flag so we warn about low balance only ONCE per drop below 48.
+# Automatically reset when the user recharges above 48 (checked each cycle).
+_LOW_BAL_WARNED = set()
 
 async def billing_loop():
     while True:
@@ -21,7 +35,7 @@ async def billing_loop():
             now = datetime.datetime.now(datetime.timezone.utc)
             for u in users:
                 uid = u['user_id']
-                bal = u['yaqoot_balance']
+                bal = int(u['yaqoot_balance'] or 0)
                 last_ded = u['last_deduction']
                 if last_ded is None:
                     last_ded = now
@@ -36,18 +50,20 @@ async def billing_loop():
                         await deduct_yaqoot(uid, bal)
                         await deactivate_user(uid)
                         try:
-                            b = Bot(token=BOT_TOKEN)
-                            await b.send_message(uid, "❌ **موجودی یاقوت شما به پایان رسید.**\n\nسلف‌بات شما غیرفعال شد. لطفاً حساب خود را شارژ کنید.", parse_mode="Markdown")
-                            await b.session.close()
-                        except: pass
+                            await _mgmt_bot.send_message(uid, "❌ **موجودی یاقوت شما به پایان رسید.**\n\nسلف‌بات شما غیرفعال شد. لطفاً حساب خود را شارژ کنید.", parse_mode="Markdown")
+                        except Exception:
+                            pass
                     else:
                         await deduct_yaqoot(uid, 2)
-                        if new_bal < 48:
+                        # Reset warning when user is healthy again
+                        if new_bal >= 48:
+                            _LOW_BAL_WARNED.discard(uid)
+                        elif uid not in _LOW_BAL_WARNED:
+                            _LOW_BAL_WARNED.add(uid)
                             try:
-                                b = Bot(token=BOT_TOKEN)
-                                await b.send_message(uid, f"⚠️ **هشدار موجودی**\n\nموجودی یاقوت شما به **{new_bal}** رسیده است.\nکمتر از ۲۴ ساعت تا پایان موجودی شما باقی مانده است. لطفاً شارژ کنید.", parse_mode="Markdown")
-                                await b.session.close()
-                            except: pass
+                                await _mgmt_bot.send_message(uid, f"⚠️ **هشدار موجودی**\n\nموجودی یاقوت شما به **{new_bal}** رسیده است.\nکمتر از ۲۴ ساعت تا پایان موجودی شما باقی مانده است. لطفاً شارژ کنید.", parse_mode="Markdown")
+                            except Exception:
+                                pass
         except Exception as e:
             log.error(f"Billing loop error: {e}")
 
@@ -61,7 +77,7 @@ async def start_web_server():
     import os
     site = web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080)))
     await site.start()
-    log.info("Web server started on port 8080")
+    log.info(f"Web server started on port {os.environ.get('PORT', 8080)}")
 
 async def start_web_server_guarded():
     """Bind the web server exactly once; never retry binding to avoid EADDRINUSE."""
@@ -87,6 +103,13 @@ async def run_all():
     log.info("Connecting to database...")
     await init_db()
 
+    # Ensure the download directory exists (used by saver, music, voiceplay)
+    try:
+        from selfbot.config import config as _cfg
+        _cfg.DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception as _e:
+        log.warning(f"Could not create DOWNLOAD_DIR: {_e}")
+
     # Auto-detect a working proxy for Telegram (no-op on Render/foreign servers)
     try:
         from selfbot.auto_proxy import ensure_proxy_env, proxy_refresh_loop
@@ -98,6 +121,9 @@ async def run_all():
 
     log.info("Starting Management Bot and Selfbot...")
     if ROLE in ("all", "manage"):
+        if not HAS_MGMT:
+            log.error("ROLE=%s requires BOT_TOKEN; refusing to start polling. Set BOT_TOKEN or use ROLE=selfonly.", ROLE)
+            return
         try:
             await bot.delete_webhook(drop_pending_updates=True)
             log.info("Webhook cleared, pending updates dropped")

@@ -12,13 +12,24 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}بسکتبال$"))
     async def basketball_cmd(event: events.NewMessage.Event) -> None:
         await event.delete()
-        
-        # We will try up to 100 times to score (value 5)
-        for _ in range(200):
-            msg = await client.send_message(event.chat_id, file=InputMediaDice("🏀"))
-            
-            if msg and msg.media and hasattr(msg.media, 'value'):
-                if msg.media.value == 5:
-                    return
-            
-            asyncio.create_task(msg.delete())
+        max_tries = 200
+        for _ in range(max_tries):
+            try:
+                msg = await client.send_message(event.chat_id, file=InputMediaDice("🏀"))
+            except Exception:
+                await asyncio.sleep(0.5)
+                continue
+            await asyncio.sleep(4.0)
+            try:
+                fresh = await client.get_messages(event.chat_id, ids=msg.id)
+            except Exception:
+                fresh = None
+            value = None
+            if fresh and getattr(fresh, "dice", None):
+                value = getattr(fresh.dice, "value", None)
+            if value == 5:
+                return
+            try:
+                await client.delete_messages(event.chat_id, [msg.id])
+            except Exception:
+                pass

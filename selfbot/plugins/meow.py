@@ -12,7 +12,13 @@ async def meow_loop_wrapper(client, chat_id, interval_str, immediate=True):
         return
     try:
         parts = interval_str.strip().split(":")
-        cooldown = int(parts[0]) * 60 + int(parts[1])
+        if len(parts) == 2:
+            cooldown = int(parts[0]) * 60 + int(parts[1])
+        elif len(parts) == 1:
+            # Accept a bare number as seconds for robustness
+            cooldown = int(parts[0])
+        else:
+            raise ValueError(f"bad format {interval_str!r}")
         if cooldown < 90:
             cooldown = 90
         if cooldown <= 0:
@@ -92,15 +98,16 @@ def register(client) -> None:
             
         chat_id = int(target['chat_id'])
         
-        if chat_id in MEOW_TASKS:
+        if chat_id in MEOW_TASKS and not MEOW_TASKS[chat_id].done():
             await event.edit("⚠️ میو کردن در این چت از قبل روشن است.")
             return
             
         await event.edit(f"✅ شروع میو کردن در چت **{target['chat_title']}** با تایم **{interval}**...")
         
         for cid in list(MEOW_TASKS.keys()):
-            MEOW_TASKS[cid].cancel()
-            del MEOW_TASKS[cid]
+            t = MEOW_TASKS.pop(cid, None)
+            if t and not t.done():
+                t.cancel()
         MEOW_TASKS[chat_id] = asyncio.create_task(meow_loop_wrapper(client, chat_id, interval))
         await set_meow_active(me.id, 1)
 

@@ -21,7 +21,9 @@ from selfbot.config import config
 log = logging.getLogger("selfbot.personalization")
 SIG = "🛡 Jesus Self | شخصی‌سازی"
 
-# Per-client running tasks (avoid duplicate loops after reconnect)
+# Per-user running tasks (avoid duplicate loops after reconnect).
+# Keyed by account user_id (stable across reconnects) instead of id(client)
+# (which changes on every reconnect and would leak orphan tasks forever).
 _RUNNING_TASKS = {}
 
 # Settings to keep online as frequently as possible without triggering
@@ -141,18 +143,24 @@ async def _bootstrap_loops(client):
     except Exception as e:
         log.warning(f"personalization bootstrap: cannot resolve own id: {e}")
         return
-    # cancel existing tasks for this client, if any
-    old = _RUNNING_TASKS.pop(id(client), None)
+    # cancel existing tasks for this account, if any (survives client reconnects)
+    old = _RUNNING_TASKS.pop(me_id, None)
     if old:
         for t in old:
             if not t.done():
                 t.cancel()
+    # Also drop any orphan tasks from dead clients (defensive cleanup)
+    for other_uid, other_tasks in list(_RUNNING_TASKS.items()):
+        if other_uid == me_id:
+            continue
+        if all(getattr(t, "done", lambda: True)() for t in other_tasks):
+            _RUNNING_TASKS.pop(other_uid, None)
     tasks = [
         asyncio.create_task(_online_loop(client, me_id)),
         asyncio.create_task(_typing_loop(client, me_id)),
         asyncio.create_task(_autoseen_loop(client, me_id)),
     ]
-    _RUNNING_TASKS[id(client)] = tasks
+    _RUNNING_TASKS[me_id] = tasks
     log.info(f"personalization: started {len(tasks)} loops for uid={me_id}")
 
 

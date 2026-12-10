@@ -340,6 +340,9 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}سکوت$"))
     async def cmd_mute(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
+        if not uid:
+            await event.edit("❌ ابتدا اکانت خود را متصل کنید.")
+            return
         if not event.is_reply:
             await event.edit(f"❌ روی پیام کاربر ریپلای کن و <code>{p}سکوت</code> بزن.", parse_mode="html")
             return
@@ -377,6 +380,9 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}حذف سکوت$"))
     async def cmd_unmute(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
+        if not uid:
+            await event.edit("❌ ابتدا اکانت خود را متصل کنید.")
+            return
         if not event.is_reply:
             await event.edit(f"❌ روی پیام کاربر سکوت‌شده ریپلای کن و <code>{p}حذف سکوت</code> بزن.", parse_mode="html")
             return
@@ -405,6 +411,9 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}بازکردن قفل پیوی$"))
     async def cmd_unlock_pv(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
+        if not uid:
+            await event.edit("❌ ابتدا اکانت خود را متصل کنید.")
+            return
         from bot.database import set_setting
         try:
             await set_setting(uid, "lock_pv", 0)
@@ -419,6 +428,9 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}قفل پیوی$"))
     async def cmd_lock_pv(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
+        if not uid:
+            await event.edit("❌ ابتدا اکانت خود را متصل کنید.")
+            return
         from bot.database import toggle_setting
         try:
             new = await toggle_setting(uid, "lock_pv")
@@ -434,6 +446,9 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}منشی\s+(روشن|خاموش)$"))
     async def cmd_secretary(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
+        if not uid:
+            await event.edit("❌ ابتدا اکانت خود را متصل کنید.")
+            return
         state = event.pattern_match.group(1)
         from bot.database import set_setting, get_setting
         on = 1 if state == "روشن" else 0
@@ -451,6 +466,9 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}تنظیم متن منشی (.+)$"))
     async def cmd_set_secretary_text(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
+        if not uid:
+            await event.edit("❌ ابتدا اکانت خود را متصل کنید.")
+            return
         text = event.pattern_match.group(1).strip()
         if not text:
             return

@@ -27,6 +27,10 @@ def register(client) -> None:
             return
 
         await event.edit(f"🔎 Searching: `{query}` ...")
+        try:
+            config.DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
         tmpdir = Path(tempfile.mkdtemp(dir=config.DOWNLOAD_DIR))
         ydl_opts = {
             "format": "bestaudio/best",
@@ -44,8 +48,15 @@ def register(client) -> None:
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(query, download=True)
+                if info is None:
+                    await event.edit("❌ آهنگی برای این جستجو پیدا نشد.")
+                    return
                 if "entries" in info:
-                    info = info["entries"][0]
+                    entries = info.get("entries") or []
+                    if not entries or entries[0] is None:
+                        await event.edit("❌ آهنگی برای این جستجو پیدا نشد.")
+                        return
+                    info = entries[0]
                 title = info.get("title", "audio")
                 mp3 = next(tmpdir.glob("*.mp3"), None)
                 if not mp3:

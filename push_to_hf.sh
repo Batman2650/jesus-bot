@@ -51,6 +51,8 @@ for item in \
   "main.py" \
   "start_all.py" \
   "requirements.txt" \
+  "runtime.txt" \
+  ".python-version" \
   "Dockerfile" \
   ".dockerignore" \
   "README_HF.md" \

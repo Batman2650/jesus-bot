@@ -12,7 +12,12 @@ async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, imme
     try:
         parts = interval_str.strip().split(':')
         # Format is MINUTES:SECONDS (first = minutes, second = seconds)
-        cooldown = (int(parts[0]) * 60) + int(parts[1])
+        if len(parts) == 2:
+            cooldown = (int(parts[0]) * 60) + int(parts[1])
+        elif len(parts) == 1:
+            cooldown = int(parts[0])
+        else:
+            raise ValueError(f"bad format {interval_str!r}")
         if cooldown <= 0:
             raise ValueError()
     except Exception:
@@ -178,12 +183,14 @@ def register(client) -> None:
             return
             
         chat_id = int(target['chat_id'])
-        for cid in list(FISHING_TASKS.keys()):
-            FISHING_TASKS[cid].cancel()
-            del FISHING_TASKS[cid]
-        if chat_id in FISHING_TASKS:
+        # Check BEFORE cancelling, otherwise the "already running" branch is dead code
+        if chat_id in FISHING_TASKS and not FISHING_TASKS[chat_id].done():
             await event.edit("⚠️ ماهیگیری در این چت از قبل روشن است.")
             return
+        for cid in list(FISHING_TASKS.keys()):
+            t = FISHING_TASKS.pop(cid, None)
+            if t and not t.done():
+                t.cancel()
             
         await event.edit(f"✅ شروع ماهیگیری در چت **{target['chat_title']}** با تایم **{interval}**...")
         FISHING_TASKS[chat_id] = asyncio.create_task(fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=True))

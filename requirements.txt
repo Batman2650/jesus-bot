@@ -9,5 +9,5 @@ cryptography==42.0.5
 persiantools==6.2.0
 pytz==2024.1
 aiohttp-socks==0.9.1
-py-tgcalls==1.2.5
+py-tgcalls==1.2.9
 ffmpeg-python==0.2.0

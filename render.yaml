@@ -7,8 +7,9 @@ services:
     startCommand: python start_all.py
     autoDeploy: true
     envVars:
+      # tgcalls C++ extension has NO cp311 wheels → use 3.10.x
       - key: PYTHON_VERSION
-        value: 3.11.8
+        value: 3.10.14
       # Secrets below are entered ONCE in the Render dashboard → Environment.
       # They are intentionally NOT committed to git (sync: false).
       - key: API_ID

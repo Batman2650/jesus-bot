@@ -2,6 +2,8 @@
 from telethon import events
 from telethon.tl.custom import Button
 
+import os
+
 from selfbot.config import config
 from bot.database import get_yaqoot
 
@@ -22,7 +24,8 @@ def register(client) -> None:
             print(f"[PANEL] could not save panel chat id: {_e}")
 
         try:
-            results = await client.inline_query('SelfJesusBot', 'panel')
+            _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
+            results = await client.inline_query(_bot_user, 'panel')
             if not results:
                 await event.edit("❌ پنل خالی برگشت. مطمئن شو Inline Mode ربات در @BotFather فعال است.")
                 return
