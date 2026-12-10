@@ -175,15 +175,6 @@ async def inline_panel(query: InlineQuery):
         minutes = (total_seconds % 3600) // 60
         seconds = total_seconds % 60
         
-        from bot.database import get_tabchi_active, get_tabchi_interval, get_tabchi_target_title
-        try:
-            _tb = await get_tabchi_active(user_id)
-            _tbi = await get_tabchi_interval(user_id) or "تنظیم نشده"
-            _tbt = await get_tabchi_target_title(user_id)
-        except Exception:
-            _tb, _tbi, _tbt = False, "تنظیم نشده", "تنظیم نشده"
-        _tbst = "🟢 روشن" if _tb else "🔴 خاموش"
-
         now_utc = datetime.now(pytz.utc)
         now_tehran = now_utc.astimezone(pytz.timezone('Asia/Tehran'))
         time_str = now_tehran.strftime("%H:%M:%S")
@@ -196,16 +187,13 @@ async def inline_panel(query: InlineQuery):
             f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
             f"⏰ ساعت: `{time_str}`\n"
             f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
-            "✍️ **وضعیت تبچی:**\n"
-            f"وضعیت: {_tbst}\n"
-            f"⏱ زمان: `{_tbi}`\n"
-            f"📍 مقصد: {_tbt}\n\n"
             "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", user_id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", user_id))],
             [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", user_id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", user_id))],
             [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", user_id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", user_id))],
+            [InlineKeyboardButton(text="✍️ تبچی", callback_data=_cb("cat_tabchi", user_id))],
             [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", user_id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))]
         ])
         result = InlineQueryResultArticle(
@@ -243,15 +231,6 @@ async def refresh_inline_panel(callback: CallbackQuery):
     minutes = (total_seconds % 3600) // 60
     seconds = total_seconds % 60
     
-    from bot.database import get_tabchi_active, get_tabchi_interval, get_tabchi_target_title
-    try:
-        _tb = await get_tabchi_active(user_id)
-        _tbi = await get_tabchi_interval(user_id) or "تنظیم نشده"
-        _tbt = await get_tabchi_target_title(user_id)
-    except Exception:
-        _tb, _tbi, _tbt = False, "تنظیم نشده", "تنظیم نشده"
-    _tbst = "🟢 روشن" if _tb else "🔴 خاموش"
-
     now_utc = datetime.now(pytz.utc)
     now_tehran = now_utc.astimezone(pytz.timezone('Asia/Tehran'))
     time_str = now_tehran.strftime("%H:%M:%S")
@@ -264,16 +243,13 @@ async def refresh_inline_panel(callback: CallbackQuery):
         f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
         f"⏰ ساعت: `{time_str}`\n"
         f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
-        "✍️ **وضعیت تبچی:**\n"
-        f"وضعیت: {_tbst}\n"
-        f"⏱ زمان: `{_tbi}`\n"
-        f"📍 مقصد: {_tbt}\n\n"
         "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", user_id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", user_id))],
         [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", user_id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", user_id))],
         [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", user_id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", user_id))],
+        [InlineKeyboardButton(text="✍️ تبچی", callback_data=_cb("cat_tabchi", user_id))],
         [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", user_id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))]
     ])
     try:
@@ -304,6 +280,67 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 pass
             return
         data_str = real_data
+
+    if data_str == "cat_tabchi":
+        from bot.database import get_tabchi_active, get_tabchi_text, get_tabchi_interval, get_tabchi_target_title
+        try:
+            _tb = await get_tabchi_active(callback.from_user.id)
+            _tbi = await get_tabchi_interval(callback.from_user.id) or "تنظیم نشده"
+            _tbt = await get_tabchi_target_title(callback.from_user.id)
+            _tbtx = await get_tabchi_text(callback.from_user.id) or "تنظیم نشده"
+        except Exception:
+            _tb, _tbi, _tbt, _tbtx = False, "تنظیم نشده", "تنظیم نشده", "تنظیم نشده"
+        _tbst = "🟢 روشن" if _tb else "🔴 خاموش"
+        _preview = _tbtx if len(_tbtx) <= 80 else _tbtx[:80] + "..."
+        info_text = (
+            "✍️ <b>تبچی</b>\n"
+            "<i>دستیار پخش خودکار پیام شما</i>\n\n"
+            "<blockquote>تبچی یک متن دلخواه شما را بر اساس زمان‌بندی مشخص، به صورت خودکار در یک چت یا همه گروه‌ها ارسال می‌کند.</blockquote>\n\n"
+            "📊 <b>وضعیت فعلی شما:</b>\n"
+            f"├ وضعیت: {_tbst}\n"
+            f"├ ⏱ بازه زمانی: <code>{_tbi}</code>\n"
+            f"├ 📍 مقصد: {_tbt}\n"
+            f"└ 📝 متن تنظیم‌شده: <i>{_preview}</i>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🎯 <b>مراحل راه‌اندازی (به ترتیب):</b>\n"
+            "1️⃣ متن پیام را با <code>.تنظیم تبچی [متن]</code> تعیین کن\n"
+            "2️⃣ بازه زمانی را با <code>.تنظیم زمان تبچی 5:0</code> مشخص کن (دقیقه:ثانیه)\n"
+            "3️⃣ مقصد را انتخاب کن: داخل چت <code>.تنظیم تبچی در این چت</code> یا همه‌جا <code>.تنظیم مقصد تمام چت ها</code>\n"
+            "4️⃣ در نهایت با <code>.تبچی روشن</code> آن را فعال کن\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "⚙️ <b>همه دستورات:</b>\n\n"
+            "<code>.تبچی روشن</code> — شروع ارسال خودکار\n"
+            "<code>.تبچی خاموش</code> — توقف ارسال خودکار\n"
+            "<code>.تنظیم تبچی [متن]</code> — تعیین متن پیام\n"
+            "<code>.تنظیم زمان تبچی 5:0</code> — تعیین بازه (حداقل ۲۰ ثانیه)\n"
+            "<code>.تنظیم تبچی در این چت</code> — مقصد: همین چت\n"
+            "<code>.تنظیم مقصد تمام چت ها</code> — مقصد: همه گروه‌ها و کانال‌ها\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "💡 <b>نکته:</b> اگر یکی از تنظیمات خالی باشد، تبچی روشن نمی‌شود و پیام خطای راهنما دریافت می‌کنید.\n\n"
+            "👇 روی هر دستور کلیک کنید تا کپی شود:"
+        )
+        try:
+            from aiogram.types import CopyTextButton
+            _copy = lambda t: InlineKeyboardButton(text=f"📋 {t}", copy_text=CopyTextButton(text=t))
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [_copy(".تبچی روشن")],
+                [_copy(".تبچی خاموش")],
+                [_copy(".تنظیم تبچی [متن]")],
+                [_copy(".تنظیم زمان تبچی 5:0")],
+                [_copy(".تنظیم تبچی در این چت")],
+                [_copy(".تنظیم مقصد تمام چت ها")],
+                [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
+            ])
+        except Exception:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
+            ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
 
     if data_str == "cat_security":
         info_text = (
@@ -506,50 +543,6 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
-    if data_str == "cat_fishing":
-        from bot.database import get_meow_target_db, get_fishing_active, get_fishing_interval
-        try:
-            target = await get_meow_target_db(callback.from_user.id)
-            is_active = await get_fishing_active(callback.from_user.id)
-            interval = await get_fishing_interval(callback.from_user.id)
-            
-            target_text = f"📍 مقصد فعلی: <b>{target['chat_title']}</b>" if target else "⚠️ مقصدی تنظیم نشده است."
-            status_text = "🟢 فعال (مشغول)" if is_active else "🔴 غیرفعال (بیکار)"
-            interval_display = interval if interval else "تنظیم نشده"
-        except Exception as e:
-            target_text = f"⚠️ خطا: {e}"
-            status_text = "نامشخص"
-            interval_display = "نامشخص"
-            
-        from bot.database import get_fish_modes
-        from bot.fish_panel import build_fishing_text, build_fishing_keyboard
-        try:
-            modes = await get_fish_modes(callback.from_user.id)
-        except Exception:
-            modes = {}
-        info_text = build_fishing_text(target_text, status_text, interval_display, modes)
-        kb = build_fishing_keyboard(modes)
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer()
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str.startswith("cat_fishmode:"):
-        rarity = data_str.split(":", 1)[1]
-        from bot.database import get_fish_modes, set_fish_mode
-        order = ["sell", "cat", "fridge"]
-        try:
-            modes = await get_fish_modes(callback.from_user.id)
-            cur = modes.get(rarity, "sell")
-            nxt = order[(order.index(cur) + 1) % len(order)]
-            await set_fish_mode(callback.from_user.id, rarity, nxt)
-            await callback.answer(f"{rarity} -> {nxt}")
-        except Exception as exc:
-            await callback.answer(f"خطا: {exc}", show_alert=True)
-        data_str = "cat_fishing"
-
     if data_str == "cat_save_cat":
         from selfbot.plugins.save_cat import SAVE_CAT_STATUS
         status_text = "🟢 فعال (مشغول)" if SAVE_CAT_STATUS["active"] else "🔴 غیرفعال"
@@ -695,19 +688,21 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<blockquote>این قابلیت به شما اجازه می‌دهد آهنگ‌ها و ویدیوهای تلگرام را با کیفیت بالا و بدون نویز در ویس‌چت گروه پخش کنید.</blockquote>\n\n"
             "<b>📖 روش استفاده:</b>\n"
             "1️⃣ روی یک فایل صوتی یا ویدیو در گروه ریپلای کنید.\n"
-            "2️⃣ دستور <code>.پخش اهنگ</code> (برای صوتی) یا <code>.پخش ویدیو</code> (برای تصویری) را بفرستید.\n"
-            "3️⃣ سلف فایل را دانلود کرده و پنل پلی‌لیست را باز می‌کند.\n\n"
+            "2️⃣ دستور <code>.پخش اهنگ</code> یا <code>.پخش آهنگ</code> (برای صوتی) یا <code>.پخش ویدیو</code> (برای تصویری) را بفرستید.\n"
+            "3️⃣ سلف فایل را دانلود کرده و پنل پلی‌لیست را باز می‌کند.\n"
+            "4️⃣ برای افزودن آهنگ بعدی، روی آهنگ دیگر ریپلای کن و دوباره <code>.پخش اهنگ</code> بزن.\n\n"
             "<b>🎛 کنترل‌ها در پنل:</b>\n"
-            "• ⏮ / ⏭ : آهنگ قبلی / بعدی\n"
-            "• ⏸ / ▶️ : توقف / ادامه پخش\n"
-            "• ⏹ : توقف کامل\n"
+            "• ⏮ / ⏭ : پخش آهنگ قبلی / بعدی\n"
+            "• ⏸ / ▶️ : توقف موقت / ادامه پخش\n"
+            "• ⏹ : توقف کامل و خروج از کال\n"
             "• برای ویدیو: 🎬 کیفیت، ⏪ ۱۰ ثانیه عقب، ⏩ ۱۰ ثانیه جلو\n\n"
-            "<b>⛔ توقف کلی:</b>\n"
-            "<code>.پخش توقف</code>\n\n"
-            "<b>💡 نکات:</b>\n"
+            "<b>⛔ توقف کلی (برای صوتی و ویدیو):</b>\n"
+            "<code>.توقف پخش</code>\n\n"
+            "<b>💡 نکات مهم:</b>\n"
             "• کیفیت پیش‌فرض <b>medium</b> است. با دکمه 🎬 می‌توانید بین high/medium/low/min تغییر دهید.\n"
-            "• برای کیفیت بالاتر، سرعت اینترنت و منابع سرور مهم است.\n"
-            "• فایل‌های بزرگ ممکن است با محدودیت حجم مواجه شوند.\n\n"
+            "• برای کیفیت بالا (720p)، سرعت اینترنت و منابع سرور مهم است.\n"
+            "• فایل‌های بزرگ ممکن است با محدودیت حجم مواجه شوند.\n"
+            "• برای پخش، سلف باید در همان ویس‌چت گروه عضو باشد.\n\n"
             "👇 برای کپی، روی هر دستور کلیک کنید."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
