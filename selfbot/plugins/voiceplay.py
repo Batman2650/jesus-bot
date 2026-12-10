@@ -1,17 +1,15 @@
-"""VoicePlay: play audio/video in Telegram voice chats.
-
-Uses py-tgcalls 1.2.9 (the last 1.x Telethon-compatible release; 2.x is a full API rewrite).
+"""VoicePlay: play audio/video in Telegram voice chats using py-tgcalls v2 (PyTgCalls).
 
 Commands:
 - .پخش اهنگ / .پخش آهنگ → reply to audio; queue and play in voice chat
 - .پخش ویدیو            → reply to video; queue and play in voice chat
 - .توقف پخش             → stop playback and leave the call
+- .وضعیت پخش            → diagnostics (py-tgcalls, ffmpeg, playlist state)
 
 Behavior:
 - First track starts immediately. Subsequent tracks are queued.
 - ⏭ (skip) REMOVES the current track from the queue, then plays the next.
 - Quality selector appears only for VIDEO tracks.
-- The user's original .پخش command message is deleted after the panel appears.
 """
 
 import asyncio
@@ -29,26 +27,26 @@ from selfbot.config import config
 log = logging.getLogger("selfbot.voiceplay")
 SIG = "🎧 Jesus Self | پخش مدیا"
 
-# ---- py-tgcalls v1.2.9 import ----
+# ---- py-tgcalls v2 import ----
 HAS_CALLS = False
-GroupCallFactory = None
+PyTgCalls = None
+MediaStream = None
 try:
-    from pytgcalls import GroupCallFactory  # type: ignore
+    from pytgcalls import PyTgCalls
+    from pytgcalls.types import MediaStream
     HAS_CALLS = True
-    log.info("py-tgcalls v1 (Telethon) ready")
+    log.info("py-tgcalls v2 (PyTgCalls) ready")
 except Exception as e:
     log.warning(f"py-tgcalls not available ({e}); voice-call streaming disabled")
-    log.warning("NOTE: py-tgcalls requires the `tgcalls` C++ extension which has NO cp311 wheels; "
-                "use Python 3.10 or the import will keep failing.")
 
-# ---- ffmpeg availability (needed by py-tgcalls v1 legacy GroupCallFile) ----
 FFMPEG_BIN = shutil.which("ffmpeg")
 if FFMPEG_BIN:
     log.info(f"ffmpeg ready: {FFMPEG_BIN}")
 else:
     log.warning("ffmpeg not found on PATH; voice playback will not work")
 
-PLAYLISTS = {}      # uid -> {chat_id, tracks, current, playing, paused, quality, panel_id, group_call}
+CALLS = {}      # uid -> PyTgCalls instance
+PLAYLISTS = {}  # uid -> {chat_id, tracks, current, playing, paused, quality, panel_id, last_error}
 
 _VIDEO_QUALITIES = ("480p", "720p", "1080p", "360p")
 
@@ -61,49 +59,25 @@ def _fmt_dur(sec):
     return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
-async def _get_group_call(client, uid, chat_id, path):
-    """Create a fresh legacy GroupCallFile for the given audio path."""
-    if not HAS_CALLS or GroupCallFactory is None:
+async def _get_calls(client, uid):
+    """Create (and cache) a PyTgCalls instance for the given account."""
+    if not HAS_CALLS or PyTgCalls is None:
         return None
-    pl = PLAYLISTS.setdefault(uid, {})
+    app = CALLS.get(uid)
+    if app is not None:
+        return app
     try:
-        factory = GroupCallFactory(client, GroupCallFactory.MTPROTO_CLIENT_TYPE.TELETHON)
-        gc = factory.get_file_group_call(path)
-        pl["group_call"] = gc
-        return gc
+        app = PyTgCalls(client)
+        try:
+            await app.start()
+        except Exception as e:
+            # Some versions auto-start on first play(); don't fail here.
+            log.debug(f"[voiceplay] PyTgCalls.start() warning: {e}")
+        CALLS[uid] = app
+        log.info(f"[voiceplay] PyTgCalls initialized for uid={uid}")
+        return app
     except Exception as e:
-        log.exception(f"[voiceplay] cannot create GroupCall: {e}")
-        return None
-
-
-async def _ensure_pcm(track):
-    """Convert the downloaded media to raw PCM (s16le, 48kHz, mono) for py-tgcalls v1."""
-    pcm = track.get("pcm_path")
-    if pcm and Path(pcm).exists():
-        return pcm
-    src = track.get("path")
-    if not src or not Path(src).exists():
-        return None
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        log.error("[voiceplay] ffmpeg binary not found on PATH")
-        return None
-    dst = f"{src}.pcm"
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            ffmpeg, "-y", "-i", src,
-            "-f", "s16le", "-acodec", "pcm_s16le",
-            "-ac", "1", "-ar", "48000", dst,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        await proc.wait()
-        if proc.returncode != 0 or not Path(dst).exists():
-            return None
-        track["pcm_path"] = dst
-        return dst
-    except Exception as e:
-        log.exception(f"[voiceplay] ffmpeg convert failed: {e}")
+        log.exception(f"[voiceplay] cannot create PyTgCalls: {e}")
         return None
 
 
@@ -174,17 +148,14 @@ def _build_ui(uid):
 
 async def _safe_send_panel(client, chat_id, text, rows):
     """Send the panel with buttons — never fall back to a button-less message."""
-    # 1) HTML + buttons
     try:
         return await client.send_message(chat_id, text, buttons=rows, parse_mode="html", link_preview=False)
     except Exception as e1:
         log.warning(f"[voiceplay] panel send (html) failed: {e1}")
-    # 2) No parse_mode + buttons (safest with any user-supplied title)
     try:
         return await client.send_message(chat_id, text, buttons=rows, link_preview=False)
     except Exception as e2:
         log.exception(f"[voiceplay] panel send (plain) failed: {e2}")
-    # 3) Last resort: buttons only
     try:
         return await client.send_message(chat_id, "🎧 Jesus Self | پخش مدیا", buttons=rows, link_preview=False)
     except Exception as e3:
@@ -223,7 +194,6 @@ async def _refresh_panel(client, uid, event=None):
     chat_id = pl.get("chat_id")
     if await _safe_edit_panel(client, chat_id, panel_id, text, rows, event=event):
         return
-    # If edit failed (e.g. panel was deleted), send a new one
     msg = await _safe_send_panel(client, chat_id, text, rows)
     if msg is not None:
         pl["panel_id"] = msg.id
@@ -239,34 +209,24 @@ async def _play_current(client, uid, event=None):
     track = pl["tracks"][cur]
     chat_id = pl["chat_id"]
 
-    log.info(f"[voiceplay] play_current uid={uid} track='{track.get('title')}' path={track.get('path')}")
-    pcm_path = await _ensure_pcm(track)
-    if not pcm_path:
-        _ff = shutil.which("ffmpeg") or "missing"
-        log.error(f"[voiceplay] cannot prepare audio (ffmpeg={_ff}, src_exists={Path(track.get('path') or '').exists()})")
+    src = track.get("path")
+    log.info(f"[voiceplay] play_current uid={uid} track='{track.get('title')}' src={src}")
+    if not src or not Path(src).exists():
         pl["playing"] = False
+        pl["last_error"] = f"file not found: {src}"
         await _refresh_panel(client, uid, event)
         return
-    log.info(f"[voiceplay] PCM ready: {pcm_path} ({Path(pcm_path).stat().st_size} bytes)")
 
-    # Stop any previous group call (legacy API ties a GroupCallFile to one file)
-    old_gc = pl.get("group_call")
-    if old_gc is not None:
-        try:
-            await old_gc.stop()
-        except Exception:
-            pass
-        pl["group_call"] = None
-
-    gc = await _get_group_call(client, uid, chat_id, pcm_path)
-    if not gc:
+    app = await _get_calls(client, uid)
+    if not app:
         pl["playing"] = False
+        pl["last_error"] = "PyTgCalls unavailable"
         await _refresh_panel(client, uid, event)
         return
 
     try:
-        log.info(f"[voiceplay] gc.start(chat_id={chat_id}) ...")
-        await gc.start(chat_id)
+        # v2: play() takes a MediaStream built from the file path
+        await app.play(chat_id, MediaStream(src))
         # give the call a moment to establish
         await asyncio.sleep(1.2)
         pl["playing"] = True
@@ -287,13 +247,13 @@ async def _leave_call(client, uid):
     pl = PLAYLISTS.get(uid)
     if not pl:
         return
-    gc = pl.get("group_call")
-    if gc is not None:
+    app = CALLS.get(uid)
+    chat_id = pl.get("chat_id")
+    if app is not None and chat_id:
         try:
-            await gc.stop()
-        except Exception:
-            pass
-        pl["group_call"] = None
+            await app.leave_call(chat_id)
+        except Exception as e:
+            log.debug(f"[voiceplay] leave_call: {e}")
     pl["playing"] = False
     pl["paused"] = False
 
@@ -331,7 +291,6 @@ def register(client) -> None:
 
     async def _prepare(event, kind):
         uid = event.sender_id
-        replied = None
         try:
             if not event.is_reply:
                 await event.edit("❌ روی یک پیام صوتی/ویدیویی ریپلای کن و دوباره بزن.")
@@ -348,8 +307,7 @@ def register(client) -> None:
                 return
 
             await event.edit("⏳ در حال دانلود...")
-            # Use a per-user directory so Telethon preserves the original file extension.
-            # (Passing an exact path with no extension breaks ffmpeg for m4a/opus/etc.)
+            # Download to a per-user directory so Telethon keeps the file extension.
             _tmpbase = Path(tempfile.gettempdir()) / "jesus_vp" / str(uid)
             _tmpbase.mkdir(parents=True, exist_ok=True)
             path = await client.download_media(replied, file=str(_tmpbase))
@@ -387,7 +345,7 @@ def register(client) -> None:
                     "paused": False,
                     "quality": "480p",
                     "panel_id": None,
-                    "group_call": None,
+                    "last_error": None,
                 }
                 PLAYLISTS[uid] = pl
 
@@ -427,11 +385,11 @@ def register(client) -> None:
                         "⚠️ <b>صدا در کال پخش نشد.</b>\n\n"
                         f"🔧 py-tgcalls: <code>{_ptg}</code>\n"
                         f"🔧 ffmpeg: <code>{_ff}</code>\n"
-                        f"🔧 خطای آخر: <code>{_html.escape(_err)[:300]}</code>\n\n"
+                        f"🔧 خطای آخر: <code>{_html.escape(str(_err))[:300]}</code>\n\n"
                         "اگر py-tgcalls و ffmpeg هر دو OK هستند:\n"
                         "• مطمئن شو یک <b>ویس‌چت زنده</b> در همین گروه ساخته شده (نه فقط گروه عادی)\n"
                         "• مطمئن شو حساب سلف ادمین گروه است\n"
-                        "• دستور <code>.وضعیت پخش</code> را بزن تا وضعیت دقیق را ببینی\n\n"
+                        "• دستور <code>.وضعیت پخش</code> را بزن\n\n"
                         "لاگ سرور حاوی خطای دقیق '[voiceplay]' است.",
                         parse_mode="html",
                     )
@@ -457,6 +415,19 @@ def register(client) -> None:
     async def cmd_video(event):
         await _prepare(event, "video")
 
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:توقف پخش|پخش توقف)$"))
+    async def cmd_stop(event):
+        uid = event.sender_id
+        pl = PLAYLISTS.get(uid)
+        if pl:
+            pl["tracks"].clear()
+        await _leave_call(client, uid)
+        await _refresh_panel(client, uid)
+        try:
+            await event.edit("⏹ پخش متوقف شد و از کال خارج شدم.")
+        except Exception:
+            pass
+
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:وضعیت|دیباگ) پخش$"))
     async def cmd_debug(event):
         import shutil as _sh
@@ -467,18 +438,21 @@ def register(client) -> None:
         if pl:
             _state = (f"tracks={len(pl.get('tracks') or [])}, current={pl.get('current')}, "
                       f"playing={pl.get('playing')}, paused={pl.get('paused')}, "
-                      f"gc={'yes' if pl.get('group_call') else 'no'}, "
                       f"chat={pl.get('chat_id')}")
         try:
             import pytgcalls as _ptg
             _ptg_v = getattr(_ptg, "__version__", "?")
         except Exception as _e:
             _ptg_v = f"import failed: {type(_e).__name__}: {_e}"
+        try:
+            import ntgcalls as _ntg
+            _ntg_v = getattr(_ntg, "__version__", "?")
+        except Exception as _e:
+            _ntg_v = f"import failed: {type(_e).__name__}: {_e}"
         _err = (pl.get("last_error") if pl else None) or "—"
         # Check if the current chat actually has an active voice chat
         _vc = "?"
         try:
-            cid = (pl or {}).get("chat_id") or event.chat_id
             from telethon.tl.functions.channels import GetFullChannelRequest
             from telethon.tl.functions.messages import GetFullChatRequest
             from telethon.tl.types import Channel, Chat
@@ -497,6 +471,7 @@ def register(client) -> None:
             "🎧 <b>وضعیت موتور پخش</b>\n\n"
             f"• py-tgcalls: <code>{'OK' if HAS_CALLS else 'FAILED'}</code>\n"
             f"• py-tgcalls version: <code>{_html.escape(str(_ptg_v))}</code>\n"
+            f"• ntgcalls version: <code>{_html.escape(str(_ntg_v))}</code>\n"
             f"• ffmpeg: <code>{_ff}</code>\n"
             f"• ویس‌چت گروه: <code>{_vc}</code>\n"
             f"• پلی‌لیست: <code>{_state}</code>\n"
@@ -509,19 +484,6 @@ def register(client) -> None:
         except Exception:
             await event.edit(txt)
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:توقف پخش|پخش توقف)$"))
-    async def cmd_stop(event):
-        uid = event.sender_id
-        pl = PLAYLISTS.get(uid)
-        if pl:
-            pl["tracks"].clear()
-        await _leave_call(client, uid)
-        await _refresh_panel(client, uid)
-        try:
-            await event.edit("⏹ پخش متوقف شد و از کال خارج شدم.")
-        except Exception:
-            pass
-
     @client.on(events.CallbackQuery(pattern=rb"^vp_"))
     async def on_callback(event):
         uid = event.sender_id
@@ -530,15 +492,16 @@ def register(client) -> None:
         if not pl:
             await event.answer("پلی‌لیستی وجود ندارد.", alert=True)
             return
-        gc = pl.get("group_call")
+        app = CALLS.get(uid)
+        chat_id = pl.get("chat_id")
         try:
             if data == "vp_pause":
                 if not pl.get("playing"):
                     await event.answer("چیزی در حال پخش نیست.", alert=True)
                     return
-                if gc:
+                if app and chat_id:
                     try:
-                        gc.pause_playout()
+                        await app.pause(chat_id)
                     except Exception as e:
                         log.debug(f"[voiceplay] pause err: {e}")
                 pl["paused"] = True
@@ -550,9 +513,9 @@ def register(client) -> None:
                 if not pl.get("playing"):
                     await event.answer("چیزی در حال پخش نیست.", alert=True)
                     return
-                if gc:
+                if app and chat_id:
                     try:
-                        gc.resume_playout()
+                        await app.resume(chat_id)
                     except Exception as e:
                         log.debug(f"[voiceplay] resume err: {e}")
                 pl["paused"] = False

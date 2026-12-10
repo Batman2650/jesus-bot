@@ -15,11 +15,11 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY requirements.txt ./
-RUN pip install --upgrade pip && pip install -r requirements.txt
+RUN pip install --upgrade pip && pip install --no-cache-dir --force-reinstall -r requirements.txt
 
 # Fail the build (not at runtime) if py-tgcalls cannot be imported.
-RUN python -c "import pytgcalls, sys; print('py-tgcalls OK:', pytgcalls.__file__)" \
-    || (echo 'ERROR: py-tgcalls import failed. Voice playback would silently do nothing.' >&2 && exit 1)
+RUN python -c "import pytgcalls, ntgcalls; print('py-tgcalls OK:', pytgcalls.__file__); print('ntgcalls OK:', ntgcalls.__file__)" \
+    || (echo 'ERROR: py-tgcalls/ntgcalls import failed. Voice playback would silently do nothing.' >&2 && exit 1)
 
 COPY . .
 
