@@ -70,8 +70,28 @@ async def billing_loop():
 async def start_web_server():
     async def handle(request):
         return web.Response(text="Jesus Self Bot is alive!")
+
+    async def handle_thumb(request):
+        tok = (request.match_info.get("token") or "").strip()
+        if tok.endswith(".jpg"):
+            tok = tok[:-4]
+        try:
+            from bot.thumb import get_url_thumb
+            data = get_url_thumb(tok)
+        except Exception as e:
+            log.warning(f"thumb lookup failed: {e}")
+            data = None
+        if not data:
+            return web.Response(status=404, text="not found")
+        return web.Response(
+            body=data,
+            content_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
     app = web.Application()
     app.router.add_get('/', handle)
+    app.router.add_get('/thumb/{token}', handle_thumb)
     runner = web.AppRunner(app)
     await runner.setup()
     import os

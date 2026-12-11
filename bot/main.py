@@ -224,59 +224,100 @@ def _schedule_thumb_build(user_id):
     return task
 
 
-async def _ensure_thumb_file_id(user_id) -> str | None:
-    """Return (and lazily build) the file_id of the composed panel thumbnail."""
+async def build_thumb_bytes(user_id) -> bytes | None:
+    """Compose the panel thumbnail and return JPEG bytes (or None on failure).
+
+    Steps are logged individually so failures are easy to diagnose in Render logs.
+    """
+    import base64 as _b64
+    import io as _io
     from bot.thumb import (
-        cached_file_id, set_file_id, get_template, get_avatar,
-        compose_thumb, set_thumb, set_avatar, push_template,
+        get_template, get_avatar, set_avatar, compose_thumb, push_template,
     )
-    fid = cached_file_id(user_id)
-    if fid:
-        return fid
     tmpl = None
     circle = None
-    # Priority 1: operator template stored in the DB (survives restarts/deploys)
+    # 1) Operator template from DB (survives restarts)
     try:
-        import base64 as _b64
         from bot.database import get_panel_global_template
         tb, cir = await get_panel_global_template()
         if tb:
             tmpl = _b64.b64decode(tb)
             circle = cir
             push_template(tmpl, circle)
+            logging.info("[PANEL] template loaded from DB (%d bytes, circle=%s)", len(tmpl), circle)
+        else:
+            logging.info("[PANEL] no operator template in DB; using built-in default")
     except Exception as e:
-        logging.warning(f"[PANEL] db template load error: {e}")
-    # Priority 2: in-memory/env/file template, or the built-in neon default
+        logging.warning("[PANEL] DB template load failed: %s: %s", type(e).__name__, e)
+    # 2) Fallback: memory/env/file/default
     if not tmpl:
         try:
             tmpl, circle = get_template()
+            logging.info("[PANEL] template from fallback (%d bytes, circle=%s)", len(tmpl or b""), circle)
         except Exception as e:
-            logging.warning(f"[PANEL] template build error: {e}")
+            logging.error("[PANEL] template fallback failed: %s: %s", type(e).__name__, e)
+            return None
     if not tmpl:
+        logging.error("[PANEL] no template available; aborting")
         return None
+    # 3) Avatar
     av = get_avatar(user_id)
     if not av:
         try:
             photos = await bot.get_user_profile_photos(user_id, limit=1)
+            logging.info("[PANEL] uid=%s profile photos=%s", user_id, photos.total_count)
             if photos.total_count > 0:
                 pid = photos.photos[0][-1].file_id
                 tgf = await bot.get_file(pid)
-                import io as _io
                 avio = _io.BytesIO()
                 await bot.download_file(tgf.file_path, destination=avio)
                 av = avio.getvalue()
                 set_avatar(user_id, av)
+                logging.info("[PANEL] avatar downloaded for uid=%s (%d bytes)", user_id, len(av))
         except Exception as e:
-            logging.debug(f"[PANEL] avatar fetch error: {e}")
+            logging.warning("[PANEL] avatar fetch failed: %s: %s", type(e).__name__, e)
+    # 4) Compose
     try:
         composed = compose_thumb(tmpl, av, circle)
-        set_thumb(user_id, composed)
+        logging.info("[PANEL] composed thumbnail for uid=%s (%d bytes)", user_id, len(composed))
     except Exception as e:
-        logging.warning(f"[PANEL] compose error: {e}")
+        logging.error("[PANEL] compose failed: %s: %s", type(e).__name__, e)
         return None
+    # 5) Publish over HTTPS (preferred) and/or upload for a file_id (fallback)
+    try:
+        from bot.thumb import register_url_thumb, set_url_for_user
+        url = register_url_thumb(user_id, composed)
+        if url:
+            set_url_for_user(user_id, url)
+            logging.info("[PANEL] thumbnail URL ready: %s", url)
+        else:
+            logging.info("[PANEL] no public URL configured; relying on file_id")
+    except Exception as e:
+        logging.warning("[PANEL] URL registration failed: %s: %s", type(e).__name__, e)
+    return composed
+
+
+async def _ensure_thumb_file_id(user_id) -> str | None:
+    """Build the thumbnail (registering a public HTTPS URL when possible) and,
+    as a fallback, upload it to obtain a Telegram file_id."""
+    from bot.thumb import (
+        cached_file_id, set_file_id, set_thumb, get_url_for_user, public_base_url,
+    )
+    fid = cached_file_id(user_id)
+    if fid:
+        return fid
+    composed = await build_thumb_bytes(user_id)
+    if not composed:
+        logging.warning("[PANEL] thumb build returned no bytes for uid=%s", user_id)
+        return None
+    set_thumb(user_id, composed)
+    # If a public URL is configured, the image is already served there and no
+    # upload is necessary — thumbnail_url will be used by the inline result.
+    if public_base_url() and get_url_for_user(user_id):
+        logging.info("[PANEL] thumb served via URL for uid=%s; skipping upload", user_id)
+        return None
+    # Fallback: upload so we get a reusable file_id.
     from aiogram.types import BufferedInputFile
-    # Try the user's private chat first, then fall back to admin chat so the
-    # thumbnail still gets a file_id even if the user never /start'd the bot.
     targets = [user_id]
     if ADMIN_ID and ADMIN_ID not in targets:
         targets.append(ADMIN_ID)
@@ -290,6 +331,7 @@ async def _ensure_thumb_file_id(user_id) -> str | None:
             )
             fid = sent.photo[-1].file_id
             set_file_id(user_id, fid)
+            logging.info("[PANEL] thumb uploaded to %s (file_id ok)", target)
             try:
                 await sent.delete()
             except Exception:
@@ -297,9 +339,9 @@ async def _ensure_thumb_file_id(user_id) -> str | None:
             return fid
         except Exception as e:
             last_err = e
-            logging.debug(f"[PANEL] thumb upload to {target} failed: {e}")
+            logging.warning("[PANEL] thumb upload to %s failed: %s: %s", target, type(e).__name__, e)
             continue
-    logging.warning(f"[PANEL] thumb upload error: {last_err}")
+    logging.error("[PANEL] thumb upload error: %s", last_err)
     return None
 
 
@@ -355,14 +397,17 @@ async def inline_panel(query: InlineQuery):
             balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=2.0)
         except asyncio.TimeoutError:
             balance = 0
-        # Instant path: serve cached file_id if we have one, otherwise schedule
-        # the build in the background and answer now (no blocking, no cancel).
+        # Instant path: prefer the public HTTPS thumbnail URL, then a file_id.
+        # If neither exists yet, build in the background (never blocks/cancels).
+        thumb_url = None
+        thumb_fid = None
         try:
-            from bot.thumb import cached_file_id as _cached_fid
+            from bot.thumb import cached_file_id as _cached_fid, get_url_for_user
+            thumb_url = get_url_for_user(user_id)
             thumb_fid = _cached_fid(user_id)
-        except Exception:
-            thumb_fid = None
-        if not thumb_fid:
+        except Exception as e:
+            logging.debug(f"[PANEL] thumb cache read: {e}")
+        if not thumb_url and not thumb_fid:
             try:
                 _schedule_thumb_build(user_id)
             except Exception as e:
@@ -372,7 +417,8 @@ async def inline_panel(query: InlineQuery):
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
             description="برای ارسال پنل کلیک کنید",
-            thumbnail_file_id=thumb_fid,
+            thumbnail_url=thumb_url,
+            thumbnail_file_id=(thumb_fid if not thumb_url else None),
             input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
             reply_markup=kb
         )
@@ -383,6 +429,45 @@ async def inline_panel(query: InlineQuery):
     else:
         await query.answer([], cache_time=0)
 
+
+
+@dp.message(Command("thumbdiag"))
+async def cmd_thumbdiag(message: Message):
+    """Admin diagnostic: report each step of the thumbnail pipeline."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    parts = (message.text or "").split()
+    target = message.from_user.id
+    if len(parts) >= 2:
+        try:
+            target = int(parts[1])
+        except ValueError:
+            pass
+    from bot.thumb import cached_file_id
+    lines = [f"🔎 Diagnostic for uid={target}"]
+    try:
+        fid = cached_file_id(target)
+        lines.append(f"1) cached file_id: {fid or 'NONE'}")
+    except Exception as e:
+        lines.append(f"1) cached file_id ERROR: {e}")
+    blob = await build_thumb_bytes(target)
+    lines.append(f"2) composed: {len(blob) if blob else 'NONE'} bytes")
+    if blob:
+        try:
+            from aiogram.types import BufferedInputFile
+            sent = await bot.send_photo(
+                chat_id=message.chat.id,
+                photo=BufferedInputFile(blob, filename="thumb.jpg"),
+                disable_notification=True,
+                caption=f"thumbnail for uid={target}",
+            )
+            lines.append(f"3) uploaded file_id: {sent.photo[-1].file_id[:40]}...")
+            import os as _os2
+            url_base = (_os2.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
+            lines.append(f"4) RENDER_EXTERNAL_URL: {url_base or 'NOT SET'}")
+        except Exception as e:
+            lines.append(f"3) upload ERROR: {type(e).__name__}: {e}")
+    await message.answer("\n".join(lines))
 
 
 @dp.callback_query(F.data.startswith("refresh_panel"))

@@ -16,6 +16,7 @@ _CACHE_TTL = 300
 _THUMB_CACHE = {}     # user_id -> (bytes, ts)
 _FILEID_CACHE = {}    # user_id -> (file_id, ts)
 _AVATAR_CACHE = {}    # user_id -> (bytes, ts)
+_URL_THUMBS = {}      # token -> bytes (served over HTTP for thumbnail_url)
 
 _TEMPLATE = {"data": None, "circle": None, "ts": 0.0}
 _PUSHED = {"data": None, "circle": None}
@@ -76,10 +77,64 @@ def invalidate(user_id=None):
         _THUMB_CACHE.clear()
         _FILEID_CACHE.clear()
         _AVATAR_CACHE.clear()
+        _URL_THUMBS.clear()
     else:
         _THUMB_CACHE.pop(user_id, None)
         _FILEID_CACHE.pop(user_id, None)
         _AVATAR_CACHE.pop(user_id, None)
+        tok = thumb_token(user_id)
+        _URL_THUMBS.pop(tok, None)
+
+
+def thumb_token(user_id):
+    import hashlib
+    return hashlib.sha1(f"thumb:{user_id}".encode()).hexdigest()[:24]
+
+
+def public_base_url():
+    for key in ("PANEL_PUBLIC_URL", "RENDER_EXTERNAL_URL", "SELF_URL"):
+        v = (os.getenv(key) or "").strip()
+        if v.startswith("http"):
+            return v.rstrip("/")
+    return None
+
+
+def register_url_thumb(user_id, data):
+    """Store composed bytes for HTTP serving; returns the URL (or None)."""
+    base = public_base_url()
+    if not base or not data:
+        return None
+    tok = thumb_token(user_id)
+    _URL_THUMBS[tok] = bytes(data)
+    return f"{base}/thumb/{tok}.jpg"
+
+
+def get_url_thumb(tok):
+    return _URL_THUMBS.get(tok)
+
+
+_URL_BY_USER = {}  # user_id -> (url, ts)
+
+
+def set_url_for_user(user_id, url):
+    if url:
+        _URL_BY_USER[user_id] = (url, time.time())
+
+
+def get_url_for_user(user_id):
+    item = _URL_BY_USER.get(user_id)
+    if not item:
+        return None
+    url, ts = item
+    if time.time() - ts > _CACHE_TTL:
+        _URL_BY_USER.pop(user_id, None)
+        return None
+    # only return the URL if the bytes are still being served
+    tok = thumb_token(user_id)
+    if tok not in _URL_THUMBS:
+        _URL_BY_USER.pop(user_id, None)
+        return None
+    return url
 
 
 # ------------------------------------------------------------- template -----
