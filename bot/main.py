@@ -527,6 +527,8 @@ def _panel_main(user_id, balance):
     return text, kb
 
 
+_LIVE_INLINE_CACHE = {}  # user_id -> (timestamp, photo_url)
+
 @dp.inline_query()
 async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
@@ -536,28 +538,40 @@ async def inline_panel(query: InlineQuery):
         try:
             from bot.live_panel import _render
             from bot.thumb import public_base_url, _URL_THUMBS
-            import time
-            import os
-            
-            data = await _render(user_id)
+            import time as _t
+            import os as _os
+
             base = public_base_url()
             photo_url = None
             if base:
-                tok = f"live_{user_id}_{int(time.time())}"
-                _URL_THUMBS[tok] = data
-                photo_url = f"{base}/thumb/{tok}.jpg"
-                logging.info(f"[PANEL] Generated live photo URL: {photo_url}")
+                now = _t.time()
+                # Cache for 55s: prevents re-render and re-download on rapid repeated inline queries
+                cached = _LIVE_INLINE_CACHE.get(user_id)
+                if cached and (now - cached[0]) < 55:
+                    photo_url = cached[1]
+                else:
+                    data = await _render(user_id)
+                    # Minute-aligned token so the URL is shared across all queries in the same minute
+                    tok = f"live_{user_id}_{int(now // 60)}"
+                    _URL_THUMBS[tok] = data
+                    # Trim URL cache (memory leak protection)
+                    if len(_URL_THUMBS) > 500:
+                        for k in list(_URL_THUMBS.keys())[:-200]:
+                            _URL_THUMBS.pop(k, None)
+                    photo_url = f"{base}/thumb/{tok}.jpg"
+                    _LIVE_INLINE_CACHE[user_id] = (now, photo_url)
+                    logging.info(f"[PANEL] Rendered live photo for uid={user_id}: {photo_url}")
             else:
-                logging.warning(f"[PANEL] No public URL available. RENDER_EXTERNAL_URL={os.getenv('RENDER_EXTERNAL_URL')}, PANEL_PUBLIC_URL={os.getenv('PANEL_PUBLIC_URL')}")
-                
+                logging.warning(f"[PANEL] No public URL. RENDER_EXTERNAL_URL={_os.getenv('RENDER_EXTERNAL_URL')}, PANEL_PUBLIC_URL={_os.getenv('PANEL_PUBLIC_URL')}")
+
             kb_live = InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔄 بروزرسانی فوری", callback_data=f"live_refresh:{user_id}", style="primary")],
                 [InlineKeyboardButton(text="❌ بستن پنل زنده", callback_data=f"live_close:{user_id}", style="danger")],
             ])
-            
+
             if photo_url:
                 result = InlineQueryResultPhoto(
-                    id=f"live_panel_{int(time.time())}",
+                    id=f"live_panel_{int(now // 60)}",
                     photo_url=photo_url,
                     thumbnail_url=photo_url,
                     title="پنل زنده Jesus Self",

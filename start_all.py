@@ -86,7 +86,7 @@ async def start_web_server():
         return web.Response(
             body=data,
             content_type="image/jpeg",
-            headers={"Cache-Control": "public, max-age=300"},
+            headers={"Cache-Control": "public, max-age=3600, immutable"},
         )
 
     app = web.Application()

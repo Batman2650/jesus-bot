@@ -45,7 +45,7 @@ async def init_db():
             return
         # Memory-tuned pool: lower footprint for 512MB hosts (Render free / Enzonic free).
         # Override with DB_POOL_MIN / DB_POOL_MAX env if you need more concurrency.
-        _pmin = int(os.getenv("DB_POOL_MIN", "1"))
+        _pmin = int(os.getenv("DB_POOL_MIN", "0"))
         _pmax = int(os.getenv("DB_POOL_MAX", "2")) # Lowered for Neon free tier
         try:
             pool = await asyncpg.create_pool(

@@ -58,31 +58,42 @@ def _font(size):
         return ImageFont.load_default()
 
 
+def _downscale(img, max_side=1024):
+    W, H = img.size
+    if max(W, H) <= max_side:
+        return img
+    ratio = max_side / max(W, H)
+    new_size = (max(1, int(W * ratio)), max(1, int(H * ratio)))
+    return img.resize(new_size, Image.LANCZOS)
+
 async def _load_template_async():
     global _LIVE_TEMPLATE_CACHE
     if _LIVE_TEMPLATE_CACHE:
         return _LIVE_TEMPLATE_CACHE
+    img = None
     from bot.database import get_live_template
     try:
         b64 = await get_live_template()
         if b64:
             import base64
             data = base64.b64decode(b64)
-            _LIVE_TEMPLATE_CACHE = Image.open(io.BytesIO(data)).convert("RGB")
-            return _LIVE_TEMPLATE_CACHE
+            img = Image.open(io.BytesIO(data)).convert("RGB")
     except Exception as e:
         log.warning(f"Failed to load live template from DB: {e}")
-    
-    base = Path(__file__).resolve().parent.parent / "assets"
-    for name in ("panel_live.jpg", "panel_live.jpeg", "panel_live.png"):
-        p = base / name
-        if p.is_file():
-            try:
-                _LIVE_TEMPLATE_CACHE = Image.open(str(p)).convert("RGB")
-                return _LIVE_TEMPLATE_CACHE
-            except Exception:
-                continue
-    _LIVE_TEMPLATE_CACHE = _draw_default_template()
+    if img is None:
+        base = Path(__file__).resolve().parent.parent / "assets"
+        for name in ("panel_live.jpg", "panel_live.jpeg", "panel_live.png"):
+            p = base / name
+            if p.is_file():
+                try:
+                    img = Image.open(str(p)).convert("RGB")
+                    break
+                except Exception:
+                    continue
+    if img is None:
+        img = _draw_default_template()
+    img = _downscale(img, max_side=1024)
+    _LIVE_TEMPLATE_CACHE = img
     return _LIVE_TEMPLATE_CACHE
 
 
@@ -158,7 +169,7 @@ async def _render(user_id):
         except TypeError:
             d.text((x, y), str(txt), font=font, fill=z["color"])
     out = io.BytesIO()
-    tmpl.save(out, format="JPEG", quality=88)
+    tmpl.save(out, format="JPEG", quality=75, optimize=True)
     return out.getvalue()
 
 
