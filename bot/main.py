@@ -33,10 +33,21 @@ NL = "\n"
 from aiogram.client.session.aiohttp import AiohttpSession as _AioSession
 from aiogram.client.telegram import TelegramAPIServer as _TAS
 _tg_proxy = _os.getenv("TG_PROXY", "").strip() or None
+if _tg_proxy and "t.me/proxy" in _tg_proxy:
+    logging.warning("[BOT] MTProxy link detected in TG_PROXY. aiohttp doesn't support MTProxy, ignoring for management bot.")
+    _tg_proxy = None
+elif _tg_proxy and not any(_tg_proxy.startswith(s) for s in ["http://", "https://", "socks5://", "socks4://"]):
+    logging.warning(f"[BOT] Unsupported proxy scheme in TG_PROXY: {_tg_proxy}. Ignoring.")
+    _tg_proxy = None
+
 if _tg_proxy:
-    _ai_session = _AioSession(proxy=_tg_proxy, timeout=60)
-    bot = Bot(token=BOT_TOKEN, session=_ai_session)
-    logging.info(f"Management bot using proxy: {_tg_proxy}")
+    try:
+        _ai_session = _AioSession(proxy=_tg_proxy, timeout=60)
+        bot = Bot(token=BOT_TOKEN, session=_ai_session)
+        logging.info(f"Management bot using proxy: {_tg_proxy}")
+    except Exception as e:
+        logging.error(f"[BOT] Failed to init proxy session: {e}. Falling back to direct.")
+        bot = Bot(token=BOT_TOKEN)
 else:
     bot = Bot(token=BOT_TOKEN)
 
