@@ -32,3 +32,5 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: PANEL_PUBLIC_URL
+        sync: false
