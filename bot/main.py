@@ -2156,7 +2156,11 @@ async def cb_toggle_on(callback: CallbackQuery):
         from bot.database import get_decrypted_session as _gds
         from selfbot.config import config as _cfg
         if user_id not in _AC:
-            _sess = _cfg.SESSION_STRING if user_id == _AID else await _gds(user_id)
+            # Prefer the freshly-saved DB session; fall back to env SESSION_STRING
+            # only for the admin when nothing was saved via the bot login flow.
+            _sess = await _gds(user_id)
+            if not _sess and user_id == _AID:
+                _sess = _cfg.SESSION_STRING
             if not _sess:
                 await callback.answer(
                     "❌ سشن شما پیدا نشد. یک‌بار دیگر «✨ ساخت سلف» را انجام دهید تا سشن بازسازی شود.",
