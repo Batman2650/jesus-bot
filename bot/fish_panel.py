@@ -45,14 +45,16 @@ def build_fishing_keyboard(modes: dict, uid: int = 0) -> InlineKeyboardMarkup:
     for rarity, (emoji, name) in RARITY_LABELS.items():
         mode = modes.get(rarity, "sell")
         memoji, mname = MODE_LABELS[mode]
+        _style = {"sell": "success", "cat": "primary", "fridge": "danger"}.get(mode, "primary")
         rows.append([
             InlineKeyboardButton(
                 text=f"{emoji} {name}: {memoji} {mname}",
                 callback_data=_d(f"cat_fishmode:{rarity}"),
+                style=_style,
             )
         ])
     rows.append([
-        InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_d("cat_fishing")),
-        InlineKeyboardButton(text="🔙 بازگشت", callback_data=_d("cat_meowie_info")),
+        InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_d("cat_fishing"), style="success"),
+        InlineKeyboardButton(text="🔙 بازگشت", callback_data=_d("cat_meowie_info"), style="danger"),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)

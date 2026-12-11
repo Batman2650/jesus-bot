@@ -45,6 +45,7 @@ dp = Dispatcher()
 
 async def _edit_panel(callback, text, kb=None, parse_mode="HTML"):
     """Edit an inline-query panel message safely. Inline messages MUST use inline_message_id."""
+    kb = _apply_glass_styles(kb)
     try:
         if getattr(callback, "inline_message_id", None):
             await callback.bot.edit_message_text(
@@ -345,14 +346,119 @@ async def _ensure_thumb_file_id(user_id) -> str | None:
     return None
 
 
+def _btn(label, data, user_id, style="normal", color=None):
+    """Build an inline button with Telegram native button colors (Bot API 9.4+).
+
+    Native colors supported by Telegram:
+    - 'primary' (or 'blue'): Blue glass button (آبی)
+    - 'success' (or 'green'): Green glass button (سبز)
+    - 'danger'  (or 'red'):   Red glass button (قرمز)
+    """
+    styles = {
+        "primary": "◤▬ {label} ▬◥",
+        "accent":  "✦ ▸ {label} ◂ ✦",
+        "danger":  "▬▬ ❖ {label} ❖ ▬▬",
+        "tab":     "◈ {label} ◈",
+        "normal":  "▸ {label} ◂",
+    }
+    fmt = styles.get(style, styles["normal"]).format(label=label)
+
+    color_aliases = {
+        "primary": "primary",
+        "blue": "primary",
+        "abi": "primary",
+        "آبی": "primary",
+        "success": "success",
+        "green": "success",
+        "sabz": "success",
+        "سبز": "success",
+        "danger": "danger",
+        "red": "danger",
+        "ghermez": "danger",
+        "قرمز": "danger",
+    }
+    chosen_color = None
+    if color:
+        chosen_color = color_aliases.get(str(color).lower().strip())
+    elif style in ("primary", "danger", "success"):
+        chosen_color = style
+
+    kwargs = {"text": fmt, "callback_data": _cb(data, user_id)}
+    if chosen_color:
+        kwargs["style"] = chosen_color
+
+    return InlineKeyboardButton(**kwargs)
+
+
+# ── Glass button coloring (Bot API 9.4+ native styles) ──────────────────
+# Token-based matching (never substring) so words like «personalize» or
+# «guardian» do not accidentally match «on».
+_GLASS_DANGER = {"close", "del", "delete", "stop", "off", "cancel", "exit", "kill",
+                 "خاموش", "حذف", "بستن", "انصراف", "لغو", "توقف"}
+_GLASS_SUCCESS = {"refresh", "update", "on", "save", "start", "enable", "add", "ok",
+                  "روشن", "بروزرسانی", "ذخیره", "تایید", "فعال", "افزودن"}
+_GLASS_PRIMARY = {"back", "home", "panel", "info", "بازگشت", "پنل"}
+
+
+def _pick_glass_style(cb: str) -> str:
+    """Pick a glass color (blue/green/red) from a callback_data token."""
+    low = (cb or "").lower()
+    tokens = {t for t in low.replace(":", "_").replace("-", "_").split("_") if t}
+    if tokens & _GLASS_DANGER:
+        return "danger"
+    if tokens & _GLASS_SUCCESS:
+        return "success"
+    return "primary"
+
+
+def _apply_glass_styles(kb):
+    """Rebuild callback buttons so every one gets a native glass color."""
+    if kb is None:
+        return kb
+    try:
+        rows = getattr(kb, "inline_keyboard", None)
+        if not rows:
+            return kb
+        new_rows = []
+        changed = False
+        for row in rows:
+            new_row = []
+            for b in row:
+                cb = getattr(b, "callback_data", None)
+                if cb and not getattr(b, "style", None):
+                    try:
+                        new_row.append(InlineKeyboardButton(
+                            text=b.text,
+                            callback_data=cb,
+                            style=_pick_glass_style(cb),
+                        ))
+                        changed = True
+                        continue
+                    except Exception:
+                        pass
+                new_row.append(b)
+            new_rows.append(new_row)
+        if changed:
+            try:
+                return InlineKeyboardMarkup(inline_keyboard=new_rows)
+            except Exception:
+                return kb
+    except Exception:
+        pass
+    return kb
+
+
 def _panel_landing(user_id):
     text = (
-        "✨ **𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
-        "برای ورود به پنل کنترل، روی دکمهٔ زیر بزن."
+        "╔════════════════════╗\n"
+        "     ✨ **𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭** ✨\n"
+        "╚════════════════════╝\n\n"
+        "🌟 به پنل کنترل خوش آمدی\n"
+        "🎯 روی دکمهٔ زیر بزن تا وارد شوی."
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🚀 وارد شدن به پنل", callback_data=_cb("cat_home", user_id))],
-        [InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))],
+        [_btn("🚀 ورود به پنل", "cat_home", user_id, style="primary", color="primary")],
+        [_btn("❌ بستن پنل", "feat_close", user_id, style="danger", color="danger")],
     ])
     return text, kb
 
@@ -380,11 +486,11 @@ def _panel_main(user_id, balance):
         "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", user_id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", user_id))],
-        [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", user_id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", user_id))],
-        [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", user_id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", user_id))],
-        [InlineKeyboardButton(text="✍️ تبچی", callback_data=_cb("cat_tabchi", user_id))],
-        [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", user_id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))]
+        [_btn("🎮 بازی ها", "cat_games", user_id, style="tab", color="primary"), _btn("🛠 ابزار ها", "cat_tools", user_id, style="tab", color="success")],
+        [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success")],
+        [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success")],
+        [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary")],
+        [_btn("🔄 بروزرسانی", "refresh_panel", user_id, style="primary", color="success"), _btn("❌ بستن", "feat_close", user_id, style="danger", color="danger")]
     ])
     return text, kb
 
@@ -420,7 +526,7 @@ async def inline_panel(query: InlineQuery):
             thumbnail_url=thumb_url,
             thumbnail_file_id=(thumb_fid if not thumb_url else None),
             input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
-            reply_markup=kb
+            reply_markup=_apply_glass_styles(kb)
         )
         await query.answer([result], cache_time=0)
         
