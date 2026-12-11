@@ -20,6 +20,11 @@ log = logging.getLogger("live_panel")
 
 LIVE_TASKS = {}     # user_id -> asyncio.Task
 LIVE_MESSAGES = {}  # user_id -> (chat_id, message_id)
+_LIVE_TEMPLATE_CACHE = None
+
+def invalidate_live_template():
+    global _LIVE_TEMPLATE_CACHE
+    _LIVE_TEMPLATE_CACHE = None
 
 # Zones are fractions (0..1) of image width/height.
 # name -> {x, y, size, color, anchor, label}
@@ -53,19 +58,32 @@ def _font(size):
         return ImageFont.load_default()
 
 
-def _load_template():
+async def _load_template_async():
+    global _LIVE_TEMPLATE_CACHE
+    if _LIVE_TEMPLATE_CACHE:
+        return _LIVE_TEMPLATE_CACHE
+    from bot.database import get_live_template
+    try:
+        b64 = await get_live_template()
+        if b64:
+            import base64
+            data = base64.b64decode(b64)
+            _LIVE_TEMPLATE_CACHE = Image.open(io.BytesIO(data)).convert("RGB")
+            return _LIVE_TEMPLATE_CACHE
+    except Exception as e:
+        log.warning(f"Failed to load live template from DB: {e}")
+    
     base = Path(__file__).resolve().parent.parent / "assets"
-    for name in (
-        "panel_live.jpg", "panel_live.jpeg", "panel_live.png",
-        "panel_template.jpg", "panel_template.jpeg", "panel_template.png",
-    ):
+    for name in ("panel_live.jpg", "panel_live.jpeg", "panel_live.png"):
         p = base / name
         if p.is_file():
             try:
-                return Image.open(str(p)).convert("RGB")
+                _LIVE_TEMPLATE_CACHE = Image.open(str(p)).convert("RGB")
+                return _LIVE_TEMPLATE_CACHE
             except Exception:
                 continue
-    return _draw_default_template()
+    _LIVE_TEMPLATE_CACHE = _draw_default_template()
+    return _LIVE_TEMPLATE_CACHE
 
 
 def _draw_default_template(w=1280, h=720):
@@ -124,7 +142,7 @@ async def _render(user_id):
         "remain": remain,
     }
 
-    tmpl = _load_template()
+    tmpl = await _load_template_async()
     W, H = tmpl.size
     d = ImageDraw.Draw(tmpl)
     for name, z in DEFAULT_ZONES.items():

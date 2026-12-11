@@ -570,6 +570,17 @@ async def deactivate_user(user_id):
 
 
 
+async def save_live_template(b64_data):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO global_settings (key, value) VALUES ('live_template', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", b64_data)
+
+async def get_live_template():
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT value FROM global_settings WHERE key = 'live_template'")
+        return row['value'] if row else None
+
 async def set_panel_chat_id(user_id, chat_id):
     await init_db()
     async with pool.acquire() as conn:
