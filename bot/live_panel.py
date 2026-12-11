@@ -218,14 +218,18 @@ async def start_live(user_id, chat_id=None, inline_message_id=None):
 
 async def _loop_inline(user_id, inline_message_id):
     from bot.main import bot
-    from aiogram.types import InputMediaPhoto, BufferedInputFile
+    from aiogram.types import InputMediaPhoto, BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton
     log.info(f"live panel inline loop start uid={user_id} msg={inline_message_id}")
     while True:
         try:
             await asyncio.sleep(60)
             data = await _render(user_id)
             media = InputMediaPhoto(media=BufferedInputFile(data, filename="panel.jpg"))
-            await bot.edit_message_media(inline_message_id=inline_message_id, media=media)
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 بروزرسانی فوری", callback_data=f"live_refresh:{user_id}", style="primary")],
+                [InlineKeyboardButton(text="❌ بستن پنل زنده", callback_data=f"live_close:{user_id}", style="danger")],
+            ])
+            await bot.edit_message_media(inline_message_id=inline_message_id, media=media, reply_markup=kb)
         except asyncio.CancelledError:
             log.info(f"live panel inline loop cancelled uid={user_id}")
             return
@@ -244,15 +248,19 @@ def stop_live(user_id):
 async def refresh_once(user_id, inline_message_id=None):
     """Render once and push to the current live message (if any)."""
     from bot.main import bot
-    from aiogram.types import InputMediaPhoto, BufferedInputFile
+    from aiogram.types import InputMediaPhoto, BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton
     data = await _render(user_id)
     media = InputMediaPhoto(media=BufferedInputFile(data, filename="panel.jpg"))
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 بروزرسانی فوری", callback_data=f"live_refresh:{user_id}", style="primary")],
+        [InlineKeyboardButton(text="❌ بستن پنل زنده", callback_data=f"live_close:{user_id}", style="danger")],
+    ])
     if inline_message_id:
-        await bot.edit_message_media(inline_message_id=inline_message_id, media=media)
+        await bot.edit_message_media(inline_message_id=inline_message_id, media=media, reply_markup=kb)
         return True
     loc = LIVE_MESSAGES.get(user_id)
     if not loc:
         return False
     chat_id, message_id = loc
-    await bot.edit_message_media(chat_id=chat_id, message_id=message_id, media=media)
+    await bot.edit_message_media(chat_id=chat_id, message_id=message_id, media=media, reply_markup=kb)
     return True
