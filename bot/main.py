@@ -552,7 +552,15 @@ async def inline_panel(query: InlineQuery):
                 _schedule_thumb_build(user_id)
             except Exception as e:
                 logging.debug(f"[PANEL] could not schedule thumb build: {e}")
+
+        # CRITICAL FIX for cURL error: Telegram rejects inline results if the thumbnail URL
+        # is unreachable, not HTTPS, or times out. Only use it if it's a valid HTTPS link.
+        safe_thumb_url = None
+        if thumb_url and thumb_url.startswith("https://"):
+            safe_thumb_url = thumb_url
+        
         text, kb = _panel_landing(user_id)
+        
         # Strip style from buttons for inline compatibility
         clean_rows = []
         for row in kb.inline_keyboard:
@@ -565,12 +573,13 @@ async def inline_panel(query: InlineQuery):
                 ))
             clean_rows.append(clean_row)
         clean_kb = InlineKeyboardMarkup(inline_keyboard=clean_rows)
+
         result = InlineQueryResultArticle(
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
             description="برای ارسال پنل کلیک کنید",
-            thumbnail_url=thumb_url,
-            thumbnail_file_id=(thumb_fid if not thumb_url else None),
+            thumbnail_url=safe_thumb_url,
+            thumbnail_file_id=(thumb_fid if not safe_thumb_url else None),
             input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
             reply_markup=clean_kb
         )
