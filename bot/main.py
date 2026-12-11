@@ -2268,6 +2268,89 @@ async def cb_login(message: Message):
     )
     await message.answer(text, reply_markup=PHONE_KEYBOARD, parse_mode="Markdown")
 
+@dp.message(Command("diag"))
+async def cmd_diag(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    import os
+    lines = ["🔍 <b>گزارش تشخیصی سیستم</b>\n"]
+    
+    # 1. API credentials
+    api_id = os.getenv("API_ID", "")
+    api_hash = os.getenv("API_HASH", "")
+    lines.append(f"1️⃣ API_ID: {'✅ Set' if api_id else '❌ MISSING'}")
+    lines.append(f"2️⃣ API_HASH: {'✅ Set' if api_hash else '❌ MISSING'}")
+    lines.append(f"3️⃣ BOT_TOKEN: {'✅ Set' if os.getenv('BOT_TOKEN') else '❌ MISSING'}")
+    lines.append(f"4️⃣ ADMIN_ID: `{ADMIN_ID}`")
+    
+    # 2. Proxy
+    proxy = os.getenv("TG_PROXY", "").strip()
+    lines.append(f"5️⃣ TG_PROXY: {'✅ Set' if proxy else '⚠️ Not set (may fail in Iran)'}")
+    
+    # 3. Database
+    try:
+        from bot.database import pool, get_yaqoot
+        if pool is None:
+            lines.append("6️⃣ Database: ❌ Pool not initialized")
+        else:
+            await get_yaqoot(message.from_user.id)
+            lines.append("6️⃣ Database: ✅ Connected")
+    except Exception as e:
+        lines.append(f"6️⃣ Database: ❌ {type(e).__name__}: {str(e)[:80]}")
+    
+    # 4. Test Telegram connection
+    lines.append("\n7️⃣ <b>تست اتصال مستقیم به تلگرام:</b>")
+    try:
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+        from bot.login import _get_proxy
+        kwargs = {"timeout": 15, "connection_retries": 1}
+        px = _get_proxy()
+        if px:
+            kwargs["proxy"] = px
+            lines.append("   🌐 با پروکسی")
+        else:
+            lines.append("   🌐 بدون پروکسی (مستقیم)")
+        
+        test_client = TelegramClient(StringSession(), int(api_id or "0"), api_hash, **kwargs)
+        await asyncio.wait_for(test_client.connect(), timeout=12.0)
+        me = await test_client.get_me()
+        lines.append(f"   ✅ اتصال موفق! (authorized={me is not None})")
+        await test_client.disconnect()
+    except asyncio.TimeoutError:
+        lines.append("   ❌ Timeout (تلگرام پاسخ نداد)")
+    except Exception as e:
+        lines.append(f"   ❌ {type(e).__name__}: {str(e)[:100]}")
+    
+    await message.answer("\n".join(lines), parse_mode="HTML")
+
+
+@dp.message(Command("testlogin"))
+async def cmd_testlogin(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("استفاده: `/testlogin +989123456789`", parse_mode="Markdown")
+        return
+    phone = _normalize_phone(parts[1])
+    if not phone:
+        await message.answer("❌ شماره نامعتبر")
+        return
+    await message.answer(f"🧪 تست ارسال کد به `{phone}`...")
+    from bot.login import send_code
+    client, code_hash, error = await send_code(phone)
+    if client:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+    if error:
+        await message.answer(f"❌ خطا:\n`{error}`", parse_mode="Markdown")
+    else:
+        await message.answer(f"✅ کد با موفقیت درخواست شد!\nHash: `{code_hash[:8]}...`\n\nاگر کد در تلگرام نیامد، یعنی شماره با این API_ID مجاز نیست یا تلگرام IP سرور را بلاک کرده.", parse_mode="Markdown")
+
+
 @dp.message(F.text == "❌ انصراف")
 async def cb_cancel(message: Message):
     uid = message.from_user.id

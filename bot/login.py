@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import traceback
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.errors import SessionPasswordNeededError
@@ -74,6 +76,7 @@ async def send_code(phone):
                 pass
         return None, None, "Timeout: سرورهای تلگرام پاسخ ندادند. لطفاً چند دقیقه صبر کنید و دوباره تلاش کنید."
     except Exception as e:
+        logging.error(f"[LOGIN] send_code exception: {type(e).__name__}: {e}\n{traceback.format_exc()}")
         if client is not None:
             try:
                 await client.disconnect()
