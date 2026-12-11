@@ -7,6 +7,19 @@ import os
 from dotenv import load_dotenv
 load_dotenv()
 
+def _get_proxy():
+    p = (os.getenv("TG_PROXY", "") or "").strip()
+    if not p:
+        return None
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(p)
+        if not u.hostname or not u.port:
+            return None
+        return (u.scheme, u.hostname, u.port, True, u.username, u.password)
+    except Exception:
+        return None
+
 # Read API credentials from environment (never hardcode secrets)
 API_ID = int(os.getenv("API_ID", "0"))
 API_HASH = os.getenv("API_HASH", "")
@@ -37,10 +50,21 @@ def _friendly_error(e):
 
 async def send_code(phone):
     client = None
+    if not API_ID or not API_HASH:
+        return None, None, "خطای پیکربندی: API_ID یا API_HASH در تنظیمات سرور (Render) وجود ندارد."
     try:
-        client = TelegramClient(StringSession(), API_ID, API_HASH, timeout=15, connection_retries=2)
-        await asyncio.wait_for(client.connect(), timeout=10.0)
-        sent_code = await asyncio.wait_for(client.send_code_request(phone), timeout=15.0)
+        import logging
+        logging.info(f"[LOGIN] Attempting to send code to {phone} (API_ID={API_ID})")
+        kwargs = {"timeout": 20, "connection_retries": 3}
+        proxy = _get_proxy()
+        if proxy:
+            kwargs["proxy"] = proxy
+            logging.info(f"[LOGIN] Using proxy: {proxy[0]}://{proxy[1]}:{proxy[2]}")
+        client = TelegramClient(StringSession(), API_ID, API_HASH, **kwargs)
+        await asyncio.wait_for(client.connect(), timeout=15.0)
+        logging.info(f"[LOGIN] Connected to Telegram successfully.")
+        sent_code = await asyncio.wait_for(client.send_code_request(phone), timeout=20.0)
+        logging.info(f"[LOGIN] Code requested. Hash: {sent_code.phone_code_hash[:8]}...")
         return client, sent_code.phone_code_hash, None
     except asyncio.TimeoutError:
         if client is not None:

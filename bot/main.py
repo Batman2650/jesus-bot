@@ -2289,9 +2289,11 @@ async def _do_send_code(message: Message, phone: str):
     await message.answer("⏳ در حال ارسال کد...")
     client, code_hash, error = await send_code(phone)
     if error:
-        await message.answer(f"❌ خطا در ارسال کد:\n`{error}`", reply_markup=MAIN_KEYBOARD)
+        logging.error(f"[LOGIN] send_code error: {error}")
+        await message.answer(f"❌ خطا در ارسال کد:\n`{error}`\n\nلطفاً مطمئن شوید شماره با فرمت صحیح وارد شده و از VPN استفاده نمی‌کنید.", reply_markup=MAIN_KEYBOARD)
         USER_STATES.pop(message.from_user.id, None)
         return
+    logging.info(f"[LOGIN] Code sent to {phone}. Waiting for user input.")
     CLIENTS[message.from_user.id] = {
         "client": client,
         "phone": phone,
