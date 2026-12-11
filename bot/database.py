@@ -47,21 +47,26 @@ async def init_db():
         # Override with DB_POOL_MIN / DB_POOL_MAX env if you need more concurrency.
         _pmin = int(os.getenv("DB_POOL_MIN", "0"))
         _pmax = int(os.getenv("DB_POOL_MAX", "2")) # Lowered for Neon free tier
-        try:
-            pool = await asyncpg.create_pool(
-                DB_URL,
-                min_size=_pmin,
-                max_size=_pmax,
-                statement_cache_size=0,
-                command_timeout=15,
-            )
-        except Exception as e:
-            if "exceeded the quota" in str(e).lower() or "InsufficientResources" in str(type(e)):
-                print("\n\n" + "="*60)
-                print("🚨 خطای دیتابیس (Neon): سهمیه یا منابع پروژه شما در Neon تمام شده است!")
-                print("لطفاً به داشبورد Neon بروید و سهمیه (Compute/Data) پروژه را بررسی کنید یا پلن را ارتقا دهید.")
-                print("="*60 + "\n\n")
-            raise e
+        while True:
+            try:
+                pool = await asyncpg.create_pool(
+                    DB_URL,
+                    min_size=_pmin,
+                    max_size=_pmax,
+                    statement_cache_size=0,
+                    command_timeout=15,
+                )
+                break
+            except Exception as e:
+                if "exceeded the quota" in str(e).lower() or "InsufficientResources" in str(type(e)):
+                    print("\n\n" + "="*60)
+                    print("🚨 خطای دیتابیس (Neon): سهمیه یا منابع پروژه شما در Neon تمام شده است!")
+                    print("داده‌های شما در دیتابیس سالم هستند. ربات هر ۱۰ دقیقه تلاش می‌کند تا دوباره وصل شود.")
+                    print("="*60 + "\n\n")
+                    import asyncio
+                    await asyncio.sleep(600)
+                else:
+                    raise e
         async with pool.acquire() as conn:
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS users (
