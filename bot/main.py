@@ -1560,10 +1560,12 @@ async def process_inline_panel_callback(callback: CallbackQuery):
     if data_str == "cat_live_open":
         from bot.live_panel import start_live
         try:
-            from bot.database import pool as _dbpool
-            chat_id = callback.message.chat.id if callback.message else None
-            if chat_id is None:
-                await callback.answer("⚠️ این دکمه فقط در پیوی کار می‌کند.", show_alert=True)
+            from bot.database import get_panel_chat_id
+            chat_id = await get_panel_chat_id(callback.from_user.id)
+            if not chat_id and callback.message:
+                chat_id = callback.message.chat.id
+            if not chat_id:
+                await callback.answer("⚠️ چت پنل پیدا نشد. لطفاً دستور .پنل را در چت مورد نظر بفرستید.", show_alert=True)
                 return
             await start_live(callback.from_user.id, chat_id)
             await callback.answer("📸 پنل زنده ارسال شد و هر ۶۰ ثانیه بروزرسانی می‌شود.")

@@ -31,7 +31,7 @@ def register(client) -> None:
     async def help_cmd(event: events.NewMessage.Event) -> None:
         await event.edit(HELP_TEXT)
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}ping$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(ping|پینگ)$"))
     async def ping_cmd(event: events.NewMessage.Event) -> None:
         start = time.perf_counter()
         msg = await event.edit("🏓 در حال اندازه‌گیری...")
