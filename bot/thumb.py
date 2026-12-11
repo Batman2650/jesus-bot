@@ -103,13 +103,22 @@ def _read_template_file():
 
 
 def push_template(data, circle=None):
-    """Install a template at runtime (e.g. pushed from a selfbot)."""
+    """Install a template at runtime (e.g. pushed from a selfbot).
+
+    Only invalidates thumbnail/file_id caches. The avatar cache is kept so we
+    don't re-download every user's profile photo on every inline query."""
     if not data:
         return
-    _PUSHED["data"] = bytes(data)
-    _PUSHED["circle"] = circle or DEFAULT_CIRCLE
+    data = bytes(data)
+    circle = circle or DEFAULT_CIRCLE
+    same = (_PUSHED.get("data") == data and _PUSHED.get("circle") == circle)
+    _PUSHED["data"] = data
+    _PUSHED["circle"] = circle
+    if same and _TEMPLATE.get("data") is not None:
+        return
     _TEMPLATE["ts"] = 0.0  # force reload on next read
-    invalidate()
+    _THUMB_CACHE.clear()
+    _FILEID_CACHE.clear()
 
 
 def get_template():

@@ -198,6 +198,32 @@ async def on_panel_template_photo(message: Message):
     logging.info(f"[PANEL] global template updated (pushed by {uid})")
 
 
+_THUMB_BUILDING = {}  # user_id -> asyncio.Task
+
+
+def _schedule_thumb_build(user_id):
+    """Kick off thumbnail generation in the background if not already running.
+
+    Inline queries must return within a second or two, so we never block on the
+    upload. The first `.پنل` after a change triggers the build; subsequent ones
+    read the cached file_id and show the image instantly."""
+    existing = _THUMB_BUILDING.get(user_id)
+    if existing and not existing.done():
+        return existing
+
+    async def _runner():
+        try:
+            await _ensure_thumb_file_id(user_id)
+        except Exception as e:
+            logging.warning(f"[PANEL] background thumb build failed: {e}")
+        finally:
+            _THUMB_BUILDING.pop(user_id, None)
+
+    task = asyncio.create_task(_runner())
+    _THUMB_BUILDING[user_id] = task
+    return task
+
+
 async def _ensure_thumb_file_id(user_id) -> str | None:
     """Return (and lazily build) the file_id of the composed panel thumbnail."""
     from bot.thumb import (
@@ -329,12 +355,18 @@ async def inline_panel(query: InlineQuery):
             balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=2.0)
         except asyncio.TimeoutError:
             balance = 0
+        # Instant path: serve cached file_id if we have one, otherwise schedule
+        # the build in the background and answer now (no blocking, no cancel).
         try:
-            thumb_fid = await asyncio.wait_for(_ensure_thumb_file_id(user_id), timeout=3.0)
-        except asyncio.TimeoutError:
-            thumb_fid = None
+            from bot.thumb import cached_file_id as _cached_fid
+            thumb_fid = _cached_fid(user_id)
         except Exception:
             thumb_fid = None
+        if not thumb_fid:
+            try:
+                _schedule_thumb_build(user_id)
+            except Exception as e:
+                logging.debug(f"[PANEL] could not schedule thumb build: {e}")
         text, kb = _panel_landing(user_id)
         result = InlineQueryResultArticle(
             id=hashlib.md5(text.encode()).hexdigest(),
