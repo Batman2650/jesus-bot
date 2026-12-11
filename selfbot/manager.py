@@ -15,6 +15,12 @@ log = logging.getLogger("selfbot.manager")
 # where bot.main cannot import (BOT_TOKEN may not be set there).
 ADMIN_ID = int(_os.getenv("ADMIN_ID", "0"))
 
+# Unique id for THIS process/host. Two replicas must never run the same
+# user's Telethon session simultaneously — Telegram revokes the auth key
+# (AuthKeyDuplicatedError) which looks like 'session invalid' to the user.
+HOST_ID = (_os.getenv("INSTANCE_ID") or _os.getenv("RENDER_INSTANCE_ID")
+           or _os.getenv("HOSTNAME") or "host-unknown")[:64]
+
 ACTIVE_CLIENTS = {}
 LAST_START_ERRORS = {}  # user_id -> human-readable reason of the last failed start
 
@@ -71,7 +77,20 @@ async def osint_processor():
 WATCHDOG_TASKS = {}
 
 async def _watch_client(user_id, client):
-    """Wait for disconnect, then drop the client so manager_loop reconnects it."""
+    """Wait for disconnect, then drop the client so manager_loop reconnects it.
+    While running, renew the DB ownership heartbeat every 30s."""
+    async def _heartbeat():
+        try:
+            from bot.database import renew_selfbot as _renew
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    await _renew(user_id, HOST_ID)
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            return
+    hb_task = asyncio.create_task(_heartbeat())
     try:
         await client.run_until_disconnected()
     except asyncio.CancelledError:
@@ -79,6 +98,8 @@ async def _watch_client(user_id, client):
     except Exception as e:
         log.warning(f"Client {user_id} disconnected with error: {type(e).__name__} - {e}")
     finally:
+        if not hb_task.done():
+            hb_task.cancel()
         # Ensure a dead client is removed so manager_loop can restart it
         try:
             await client.disconnect()
@@ -86,6 +107,11 @@ async def _watch_client(user_id, client):
             pass
         ACTIVE_CLIENTS.pop(user_id, None)
         WATCHDOG_TASKS.pop(user_id, None)
+        try:
+            from bot.database import release_selfbot as _rel
+            await _rel(user_id, HOST_ID)
+        except Exception:
+            pass
         log.warning(f"Selfbot for user {user_id} dropped; will be auto-restarted by manager_loop")
 
 async def start_user_client(user_id, session_string):
@@ -111,6 +137,22 @@ async def start_user_client(user_id, session_string):
         LAST_START_ERRORS[user_id] = f"ساخت کلاینت ناموفق: {type(build_err).__name__}: {str(build_err)[:120]}"
         log.error(f"build_client failed for {user_id}: {build_err}")
         return
+    # Claim ownership in DB before connecting — refuse if another live host owns it.
+    try:
+        from bot.database import claim_selfbot as _claim
+        if not await _claim(user_id, HOST_ID):
+            LAST_START_ERRORS[user_id] = (
+                "این سلف همین حالا روی نمونهٔ دیگری از سرور در حال اجراست. "
+                "چند لحظه صبر کن و دوباره تلاش کن."
+            )
+            log.warning(f"Skip starting selfbot for {user_id}: owned by another host")
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            return
+    except Exception as _ce:
+        log.warning(f"claim_selfbot failed for {user_id}: {_ce}")
     try:
         me = await client.start()
     except EOFError:
@@ -118,7 +160,8 @@ async def start_user_client(user_id, session_string):
         LAST_START_ERRORS[user_id] = "سشن منقضی یا نامعتبر است — دوباره «✨ ساخت سلف» را انجام دهید"
         log.error(f"Session for {user_id} requires interactive login; deactivating")
         try:
-            from bot.database import deactivate_user
+            from bot.database import deactivate_user, release_selfbot as _rel
+            await _rel(user_id, HOST_ID)
             await deactivate_user(user_id)
         except Exception:
             pass
@@ -131,6 +174,11 @@ async def start_user_client(user_id, session_string):
         LAST_START_ERRORS[user_id] = f"اتصال/ورود ناموفق: {type(start_err).__name__}: {str(start_err)[:140]}"
         log.error(f"Failed to start selfbot for user {user_id}: {type(start_err).__name__}: {start_err}")
         try:
+            from bot.database import release_selfbot as _rel
+            await _rel(user_id, HOST_ID)
+        except Exception:
+            pass
+        try:
             await client.disconnect()
         except Exception:
             pass
@@ -138,6 +186,11 @@ async def start_user_client(user_id, session_string):
     if me is None:
         LAST_START_ERRORS[user_id] = "سشن معتبر نیست (get_me خالی برگشت)"
         log.error(f"Client started for {user_id} but get_me() returned None")
+        try:
+            from bot.database import release_selfbot as _rel
+            await _rel(user_id, HOST_ID)
+        except Exception:
+            pass
         try:
             await client.disconnect()
         except Exception:
@@ -152,6 +205,11 @@ async def start_user_client(user_id, session_string):
         LAST_START_ERRORS[user_id] = f"بارگذاری افزونه‌ها ناموفق: {type(e).__name__}: {str(e)[:140]}"
         log.error(f"Failed to start selfbot for user {user_id}: {type(e).__name__}: {e}")
         ACTIVE_CLIENTS.pop(user_id, None)
+        try:
+            from bot.database import release_selfbot as _rel
+            await _rel(user_id, HOST_ID)
+        except Exception:
+            pass
         try:
             await client.disconnect()
         except Exception:
@@ -213,6 +271,11 @@ async def stop_user_client(user_id):
                     mt = _MEOW.pop(cid, None)
                     if mt and not mt.done():
                         mt.cancel()
+        except Exception:
+            pass
+        try:
+            from bot.database import release_selfbot as _rel
+            await _rel(user_id, HOST_ID)
         except Exception:
             pass
         log.info(f"Stopped selfbot for user {user_id}")
@@ -294,6 +357,13 @@ async def manager_loop():
                     continue
                 existing = ACTIVE_CLIENTS.get(uid)
                 if existing is None or not existing.is_connected():
+                    # Do not fight another live host for the same session.
+                    try:
+                        from bot.database import selfbot_is_owned_elsewhere as _owned
+                        if await _owned(uid, HOST_ID):
+                            continue
+                    except Exception:
+                        pass
                     decrypted_session = await get_decrypted_session(uid)
                     if decrypted_session:
                         await start_user_client(uid, decrypted_session)

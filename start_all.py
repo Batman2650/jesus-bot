@@ -170,10 +170,22 @@ async def run_all():
                 await asyncio.sleep(5)
                 
     async def polling_forever():
-        """Auto-restart aiogram polling. Handles TelegramConflictError gracefully (another instance
-        still terminating after deploy)."""
+        """Auto-restart aiogram polling. ONLY the instance holding the DB advisory
+        lock may poll — this prevents the TelegramConflictError storm (and the
+        session-invalidation that two pollers cause)."""
+        from bot.database import try_acquire_poll_lock, release_poll_lock
         conflict_attempts = 0
         while True:
+            # Become the single poller (or wait until the current one dies).
+            got_lock = False
+            try:
+                got_lock = await try_acquire_poll_lock()
+            except Exception as _le:
+                log.warning(f"poll lock check failed: {_le}")
+            if not got_lock:
+                log.warning("Another instance holds the polling lock; this replica will NOT poll.")
+                await asyncio.sleep(15)
+                continue
             try:
                 await bot.delete_webhook(drop_pending_updates=True)
             except Exception:
@@ -193,6 +205,11 @@ async def run_all():
                     conflict_attempts += 1
                     wait = min(30, 3 * conflict_attempts)
                     log.warning(f"TelegramConflictError: another instance is polling the same bot. Retry in {wait}s (attempt {conflict_attempts}). Only one instance should run.")
+                    # Drop the lock so another replica can take over cleanly.
+                    try:
+                        await release_poll_lock()
+                    except Exception:
+                        pass
                     await asyncio.sleep(wait)
                     continue
                 log.error(f"Polling crashed: {e}. Restarting in 10s...", exc_info=True)

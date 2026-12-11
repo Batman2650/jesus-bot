@@ -894,4 +894,119 @@ async def get_panel_chat_id(user_id):
         return int(row['panel_chat_id']) if row and row['panel_chat_id'] else None
 
 
+# ── Single-instance guards ─────────────────────────────────────────
+# 1) Advisory lock so only ONE process polls the management bot.
+POLL_LOCK_KEY = 913_570_001
+POLL_LOCK_CONN = None
+
+
+async def try_acquire_poll_lock():
+    """Try to become the single management-bot poller. Returns True if we own it.
+    Uses a dedicated connection because the lock is session-scoped."""
+    global POLL_LOCK_CONN
+    await init_db()
+    if POLL_LOCK_CONN is not None and not POLL_LOCK_CONN.is_closed():
+        try:
+            return await POLL_LOCK_CONN.fetchval(
+                "SELECT pg_try_advisory_lock($1)", POLL_LOCK_KEY
+            )
+        except Exception:
+            try:
+                await POLL_LOCK_CONN.close()
+            except Exception:
+                pass
+            POLL_LOCK_CONN = None
+    try:
+        conn = await asyncpg.connect(DB_URL)
+        ok = await conn.fetchval("SELECT pg_try_advisory_lock($1)", POLL_LOCK_KEY)
+        if ok:
+            POLL_LOCK_CONN = conn
+            return True
+        await conn.close()
+        return False
+    except Exception as e:
+        print(f"[LOCK] poll lock acquire failed: {type(e).__name__}: {e}")
+        return False
+
+
+async def release_poll_lock():
+    global POLL_LOCK_CONN
+    if POLL_LOCK_CONN is None:
+        return
+    try:
+        await POLL_LOCK_CONN.execute("SELECT pg_advisory_unlock($1)", POLL_LOCK_KEY)
+    except Exception:
+        pass
+    try:
+        await POLL_LOCK_CONN.close()
+    except Exception:
+        pass
+    POLL_LOCK_CONN = None
+
+
+# 2) Selfbot ownership: only one host may run each user's session at a time.
+# A row is 'owned' if the heartbeat is fresh (< STALE_AFTER seconds).
+SELFBOT_OWNER_STALE = 90
+
+
+async def claim_selfbot(user_id, host_id):
+    """Claim (or renew) this user's selfbot. Returns True if we now own it."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner TEXT')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner_ts TIMESTAMPTZ')
+        row = await conn.fetchrow(
+            'SELECT selfbot_owner, selfbot_owner_ts, EXTRACT(EPOCH FROM (NOW() - selfbot_owner_ts)) AS age '
+            'FROM users WHERE user_id = $1',
+            user_id,
+        )
+        if row and row['selfbot_owner'] and row['selfbot_owner'] != host_id:
+            age = row['age'] if row['age'] is not None else 999999
+            if age < SELFBOT_OWNER_STALE:
+                return False
+        await conn.execute(
+            'UPDATE users SET selfbot_owner = $1, selfbot_owner_ts = NOW() WHERE user_id = $2',
+            host_id, user_id,
+        )
+        return True
+
+
+async def renew_selfbot(user_id, host_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            'UPDATE users SET selfbot_owner_ts = NOW() '
+            'WHERE user_id = $1 AND selfbot_owner = $2',
+            user_id, host_id,
+        )
+
+
+async def release_selfbot(user_id, host_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            'UPDATE users SET selfbot_owner = NULL, selfbot_owner_ts = NULL '
+            'WHERE user_id = $1 AND selfbot_owner = $2',
+            user_id, host_id,
+        )
+
+
+async def selfbot_is_owned_elsewhere(user_id, host_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner TEXT')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner_ts TIMESTAMPTZ')
+        row = await conn.fetchrow(
+            'SELECT selfbot_owner, EXTRACT(EPOCH FROM (NOW() - selfbot_owner_ts)) AS age '
+            'FROM users WHERE user_id = $1',
+            user_id,
+        )
+        if not row or not row['selfbot_owner']:
+            return False
+        if row['selfbot_owner'] == host_id:
+            return False
+        age = row['age'] if row['age'] is not None else 999999
+        return age < SELFBOT_OWNER_STALE
+
+
 
