@@ -1376,6 +1376,18 @@ async def cb_toggle_on(callback: CallbackQuery):
     try:
         await deduct_yaqoot(user_id, 10)
         await set_user_active(user_id, 1)
+        # Try immediate start when the manager loop lives in this same process.
+        try:
+            from selfbot.manager import ACTIVE_CLIENTS as _AC, start_user_client as _start, ADMIN_ID as _AID
+            from bot.database import get_decrypted_session as _gds
+            from selfbot.config import config as _cfg
+            import asyncio as _asyncio
+            if user_id not in _AC:
+                _sess = _cfg.SESSION_STRING if user_id == _AID else await _gds(user_id)
+                if _sess:
+                    _asyncio.create_task(_start(user_id, _sess))
+        except Exception:
+            pass
         text, kb = await build_manage_text(user_id)
         try:
             await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
@@ -1390,6 +1402,13 @@ async def cb_toggle_off(callback: CallbackQuery):
     user_id = callback.from_user.id
     try:
         await set_user_active(user_id, 0)
+        # Immediately drop this user's selfbot if it is running in THIS process.
+        try:
+            from selfbot.manager import ACTIVE_CLIENTS as _AC, stop_user_client as _stop
+            if user_id in _AC:
+                await _stop(user_id)
+        except Exception:
+            pass
         text, kb = await build_manage_text(user_id)
         try:
             await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")

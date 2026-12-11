@@ -138,6 +138,53 @@ async def stop_user_client(user_id):
                 await client.disconnect()
         except Exception:
             pass
+        # Cancel plugin background loops so the account truly goes idle
+        # (personalization loops, tabchi, save_cat scanner, fishing/meow tasks).
+        try:
+            from selfbot.plugins.personalization import _RUNNING_TASKS as _PERSON_TASKS
+            for t in _PERSON_TASKS.pop(user_id, []) or []:
+                if t and not t.done():
+                    t.cancel()
+        except Exception:
+            pass
+        try:
+            from selfbot.plugins.tabchi import _RUNNING as _TABCHI
+            # tabchi keys are id(client), so we cancel those whose client matches
+            for key in list(_TABCHI.keys()):
+                if client is not None and key == id(client):
+                    t = _TABCHI.pop(key, None)
+                    if t and not t.done():
+                        t.cancel()
+        except Exception:
+            pass
+        try:
+            from selfbot.plugins.fishing import FISHING_TASKS as _FISH
+            from bot.database import get_all_fishing_active_users as _gf
+            for fu in await _gf():
+                if fu['user_id'] == user_id:
+                    try:
+                        cid = int(fu['meow_chat_id'])
+                    except (TypeError, ValueError):
+                        continue
+                    ft = _FISH.pop(cid, None)
+                    if ft and not ft.done():
+                        ft.cancel()
+        except Exception:
+            pass
+        try:
+            from selfbot.plugins.meow import MEOW_TASKS as _MEOW
+            from bot.database import get_all_meow_active_users as _gm
+            for mu in await _gm():
+                if mu['user_id'] == user_id:
+                    try:
+                        cid = int(mu['meow_chat_id'])
+                    except (TypeError, ValueError):
+                        continue
+                    mt = _MEOW.pop(cid, None)
+                    if mt and not mt.done():
+                        mt.cancel()
+        except Exception:
+            pass
         log.info(f"Stopped selfbot for user {user_id}")
 
 async def manager_loop():
@@ -172,12 +219,31 @@ async def manager_loop():
                     log.error("SESSION_STRING is missing → admin selfbot cannot start (will retry silently)")
                     manager_loop._admin_warned = True  # type: ignore[attr-defined]
             else:
+                # CRITICAL: only run the admin client if the DB row says is_active=1,
+                # otherwise turning the admin self OFF in the panel would never stop it.
+                # ADMIN_ALWAYS_ON=1 overrides (for setups that need the admin self always up).
+                _admin_force = (_os.getenv("ADMIN_ALWAYS_ON", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
+                _admin_active = True
+                if not _admin_force:
+                    try:
+                        from bot.database import get_user as _get_user
+                        _arow = await _get_user(ADMIN_ID)
+                        # Fail-open if the row is missing (first boot before login).
+                        _admin_active = True if _arow is None else bool(_arow['is_active'])
+                    except Exception as _e:
+                        log.warning(f"Could not read admin is_active: {_e}; assuming active")
+                        _admin_active = True
                 admin_client = ACTIVE_CLIENTS.get(ADMIN_ID)
-                if not admin_client or not admin_client.is_connected():
+                if not _admin_active:
                     if admin_client:
+                        log.info("Admin self is OFF in DB → stopping admin client")
                         await stop_user_client(ADMIN_ID)
-                    log.info("Starting admin client...")
-                    await start_user_client(ADMIN_ID, config.SESSION_STRING)
+                else:
+                    if not admin_client or not admin_client.is_connected():
+                        if admin_client:
+                            await stop_user_client(ADMIN_ID)
+                        log.info("Starting admin client...")
+                        await start_user_client(ADMIN_ID, config.SESSION_STRING)
                     
             # 2. Only selfonly/all hosts may launch customer selfbots.
             # The manage host keeps the admin client but never starts user sessions.
