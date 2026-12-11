@@ -275,6 +275,69 @@ async def get_fishing_interval(user_id):
         row = await conn.fetchrow('SELECT fishing_interval FROM users WHERE user_id = $1', user_id)
         return row['fishing_interval'] if row and row['fishing_interval'] else None
 
+# ── Ocean auto-player settings ────────────────────────────────────
+async def set_ocean_active(user_id, is_active):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_active INTEGER DEFAULT 0')
+        await conn.execute('UPDATE users SET ocean_active = $1 WHERE user_id = $2', is_active, user_id)
+
+async def get_ocean_active(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_active INTEGER DEFAULT 0')
+        row = await conn.fetchrow('SELECT ocean_active FROM users WHERE user_id = $1', user_id)
+        return bool(row['ocean_active']) if row and row['ocean_active'] else False
+
+async def set_ocean_enabled(user_id, tasks_list):
+    import json as _json
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_enabled TEXT')
+        await conn.execute('UPDATE users SET ocean_enabled = $1 WHERE user_id = $2',
+                           _json.dumps(sorted(set(tasks_list))), user_id)
+
+async def get_ocean_enabled(user_id):
+    import json as _json
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_enabled TEXT')
+        row = await conn.fetchrow('SELECT ocean_enabled FROM users WHERE user_id = $1', user_id)
+        if not row or not row['ocean_enabled']:
+            return []
+        try:
+            data = _json.loads(row['ocean_enabled'])
+            return list(data) if isinstance(data, list) else []
+        except Exception:
+            return []
+
+async def set_ocean_target(user_id, chat_id, chat_title):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_target_chat_id TEXT')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_target_chat_title TEXT')
+        await conn.execute('''INSERT INTO users (user_id, ocean_target_chat_id, ocean_target_chat_title)
+                              VALUES ($1, $2, $3)
+                              ON CONFLICT (user_id) DO UPDATE
+                              SET ocean_target_chat_id = $2, ocean_target_chat_title = $3''',
+                           user_id, str(chat_id), chat_title)
+
+async def get_ocean_target(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_target_chat_id TEXT')
+        row = await conn.fetchrow('SELECT ocean_target_chat_id, ocean_target_chat_title FROM users WHERE user_id = $1', user_id)
+        if row and row['ocean_target_chat_id']:
+            return {"chat_id": row['ocean_target_chat_id'], "chat_title": row['ocean_target_chat_title'] or ''}
+        return None
+
+async def get_all_ocean_active_users():
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_active INTEGER DEFAULT 0')
+        return await conn.fetch('SELECT user_id FROM users WHERE ocean_active = 1')
+
+
 async def set_save_cat_active(user_id, is_active):
     await init_db()
     async with pool.acquire() as conn:
