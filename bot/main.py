@@ -847,31 +847,59 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         # Sub-routes
         if data_str.startswith("cat_ocean_toggle:"):
             key = data_str.split(":", 1)[1]
-            cur = set(await get_ocean_enabled(callback.from_user.id))
-            if key in cur:
-                cur.discard(key)
-            else:
-                cur.add(key)
-            await set_ocean_enabled(callback.from_user.id, list(cur))
-            await callback.answer("✅ تغییر کرد")
+            try:
+                cur = set(await get_ocean_enabled(callback.from_user.id))
+                if key in cur:
+                    cur.discard(key)
+                else:
+                    cur.add(key)
+                await set_ocean_enabled(callback.from_user.id, list(cur))
+                await callback.answer("✅ تغییر کرد")
+            except Exception as _e:
+                logging.exception("[OCEAN] toggle failed")
+                try:
+                    await callback.answer(f"خطا: {str(_e)[:120]}", show_alert=True)
+                except Exception:
+                    pass
             data_str = "cat_ocean"
         elif data_str == "cat_ocean_master":
-            cur = await get_ocean_active(callback.from_user.id)
-            await set_ocean_active(callback.from_user.id, 0 if cur else 1)
-            await callback.answer("🟢 روشن" if not cur else "🔴 خاموش")
+            try:
+                cur = await get_ocean_active(callback.from_user.id)
+                await set_ocean_active(callback.from_user.id, 0 if cur else 1)
+                await callback.answer("🟢 روشن" if not cur else "🔴 خاموش")
+            except Exception as _e:
+                logging.exception("[OCEAN] master toggle failed")
+                try:
+                    await callback.answer(f"خطا: {str(_e)[:120]}", show_alert=True)
+                except Exception:
+                    pass
             data_str = "cat_ocean"
         elif data_str == "cat_ocean_all_on":
-            await set_ocean_enabled(callback.from_user.id, TASK_ORDER)
-            await callback.answer("✅ همهٔ تسک‌ها فعال شد")
+            try:
+                await set_ocean_enabled(callback.from_user.id, TASK_ORDER)
+                await callback.answer("✅ همهٔ تسک‌ها فعال شد")
+            except Exception as _e:
+                logging.exception("[OCEAN] all_on failed")
+                try:
+                    await callback.answer(f"خطا: {str(_e)[:120]}", show_alert=True)
+                except Exception:
+                    pass
             data_str = "cat_ocean"
         elif data_str == "cat_ocean_all_off":
-            await set_ocean_enabled(callback.from_user.id, [])
-            await callback.answer("🔴 همهٔ تسک‌ها خاموش شد")
+            try:
+                await set_ocean_enabled(callback.from_user.id, [])
+                await callback.answer("🔴 همهٔ تسک‌ها خاموش شد")
+            except Exception as _e:
+                logging.exception("[OCEAN] all_off failed")
+                try:
+                    await callback.answer(f"خطا: {str(_e)[:120]}", show_alert=True)
+                except Exception:
+                    pass
             data_str = "cat_ocean"
 
-        # Guide sub-page (kept as a secondary tab)
+        # ── Guide hub: list of sections ──
         if data_str == "cat_ocean_guide":
-            from bot.ocean_guide import SECTIONS
+            from bot.ocean_guide import SECTIONS as _GSECS, GUIDE_INTRO as _GINTRO
             _guide_style = {
                 "ocean_start": "primary", "ocean_income": "success", "ocean_bank": "success",
                 "ocean_tax": "danger", "ocean_property": "primary", "ocean_city": "primary",
@@ -879,89 +907,120 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 "ocean_family": "danger", "ocean_heist": "danger", "ocean_rockets": "danger",
                 "ocean_military": "primary", "ocean_pets": "success",
             }
-            rows = [[InlineKeyboardButton(
-                text=_title,
-                callback_data=_cb(f"cat_ocean_{_key}", callback.from_user.id),
-                style=_guide_style.get(_key, "primary"),
-            )] for _key, _title, _body in SECTIONS]
-            rows.append([InlineKeyboardButton(
-                text="🔙 بازگشت به پنل اوشن",
-                callback_data=_cb("cat_ocean", callback.from_user.id),
-                style="primary",
-            )])
-            _gtext = (
-                "📖 <b>راهنمای بازی اوشن</b>\n\n"
-                "<blockquote>مرجع کامل قواعد بازی. برای استفاده از اتوماسیون به «پنل اوشن» برگرد.</blockquote>"
-            )
+            _grows = []
+            for _gkey, _glabel, _gtitle, _gbody in _GSECS:
+                _grows.append([InlineKeyboardButton(
+                    text=_glabel,
+                    callback_data=_cb(f"cat_ocean_{_gkey}", callback.from_user.id),
+                    style=_guide_style.get(_gkey, "primary"),
+                )])
+            _grows.append([
+                InlineKeyboardButton(text="⚙️ پنل خودکار", callback_data=_cb("cat_ocean", callback.from_user.id), style="success"),
+                InlineKeyboardButton(text="🔙 بازگشت به بازی‌ها", callback_data=_cb("cat_games", callback.from_user.id), style="primary"),
+            ])
             try:
-                await _edit_panel(callback, _gtext, InlineKeyboardMarkup(inline_keyboard=rows))
+                await _edit_panel(callback, _GINTRO, InlineKeyboardMarkup(inline_keyboard=_grows))
                 await callback.answer()
             except Exception as e:
-                await callback.answer(f"خطا: {e}", show_alert=True)
+                logging.exception("[OCEAN] guide hub failed")
+                try:
+                    await callback.answer(f"خطا: {str(e)[:150]}", show_alert=True)
+                except Exception:
+                    pass
             return
 
+        # ── Guide section detail ──
         if data_str.startswith("cat_ocean_ocean_"):
-            from bot.ocean_guide import SECTION_MAP
+            from bot.ocean_guide import SECTION_MAP as _GSMAP
             _sec_key = data_str[len("cat_ocean_"):]
-            _entry = SECTION_MAP.get(_sec_key)
+            _entry = _GSMAP.get(_sec_key)
             if not _entry:
                 await callback.answer("بخش نامعتبر", show_alert=True)
                 return
-            _title, _body = _entry
+            _label, _title, _body = _entry
             sec_text = f"{_title}\n\n{_body}"
             kb = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔙 بازگشت به راهنما", callback_data=_cb("cat_ocean_guide", callback.from_user.id), style="primary")],
+                [InlineKeyboardButton(text="🔙 بازگشت به فهرست راهنما", callback_data=_cb("cat_ocean_guide", callback.from_user.id), style="primary")],
             ])
             try:
                 await _edit_panel(callback, sec_text, kb)
                 await callback.answer()
             except Exception as e:
-                await callback.answer(f"خطا: {e}", show_alert=True)
+                logging.exception("[OCEAN] guide section failed")
+                try:
+                    await callback.answer(f"خطا: {str(e)[:150]}", show_alert=True)
+                except Exception:
+                    pass
             return
 
         # ── Main Ocean control page ──
-        active = await get_ocean_active(callback.from_user.id)
-        enabled = set(await get_ocean_enabled(callback.from_user.id))
-        target = await get_ocean_target(callback.from_user.id)
-        tgt_disp = target["chat_title"] if target and target.get("chat_title") else "تنظیم نشده"
+        try:
+            active = await get_ocean_active(callback.from_user.id)
+        except Exception:
+            logging.exception("[OCEAN] get_ocean_active failed")
+            active = False
+        try:
+            enabled = set(await get_ocean_enabled(callback.from_user.id))
+        except Exception:
+            logging.exception("[OCEAN] get_ocean_enabled failed")
+            enabled = set()
+        try:
+            target = await get_ocean_target(callback.from_user.id)
+        except Exception:
+            logging.exception("[OCEAN] get_ocean_target failed")
+            target = None
+        tgt_disp = target["chat_title"] if target and target.get("chat_title") else "⚠️ تنظیم نشده"
+        _on = [n for n in TASK_ORDER if n in enabled]
+        _off = [n for n in TASK_ORDER if n not in enabled]
 
         info = (
             "🌊 <b>پنل خودکار اوشن</b>\n"
-            "<i>سلف‌بات به‌جای تو بازی می‌کند</i>\n\n"
+            "<i>سلف‌بات به‌جای تو در بازی اوشن فعالیت می‌کند</i>\n\n"
             f"🔌 وضعیت کلی: <b>{'🟢 روشن' if active else '🔴 خاموش'}</b>\n"
-            f"📍 چت مقصد: <b>{tgt_disp}</b>\n\n"
-            "<blockquote>برای تعیین چت مقصد، داخل همان گروه دستور <code>.تنظیم مقصد اوشن</code> را بزن. سپس اینجا روشنش کن.</blockquote>\n\n"
-            "<b>⚙️ تسک‌های خودکار:</b>"
+            f"📍 چت مقصد: <b>{tgt_disp}</b>\n"
+            f"✅ تسک‌های فعال ({len(_on)}): <b>{len(_on)}</b> | ❌ غیرفعال: <b>{len(_off)}</b>\n\n"
+            "<b>🚀 چطور روشن کنم؟</b>\n"
+            "۱) داخل گروهی که ربات اوشن توش هست، دستور <code>.تنظیم مقصد اوشن</code> را بفرست.\n"
+            "۲) اینجا مقصد را ببین (اگر «تنظیم نشده» بود یعنی مرحله ۱ انجام نشده).\n"
+            "۳) روی تسک‌های موردنظر بزن تا 🟢 شوند.\n"
+            "۴) دکمهٔ «🟢 روشن کن» را بزن.\n"
+            "برای توقف هم «🔴 خاموش کن» را بزن."
         )
         rows = []
         # Master on/off
         rows.append([InlineKeyboardButton(
-            text="🔴 خاموش کن" if active else "🟢 روشن کن",
+            text="🔴 خاموش کردن سلف‌بات" if active else "🟢 روشن کردن سلف‌بات",
             callback_data=_cb("cat_ocean_master", callback.from_user.id),
             style="danger" if active else "success",
         )])
         # Task toggles in 2-col grid
         grid = []
-        for i, name in enumerate(TASK_ORDER):
+        for name in TASK_ORDER:
             cfg = TASKS.get(name)
             if not cfg:
                 continue
-            mark = "🟢" if name in enabled else "🔴"
+            is_on = name in enabled
             grid.append(InlineKeyboardButton(
-                text=f"{mark} {cfg['emoji']} {cfg['label']}",
+                text=f"{'🟢' if is_on else '🔴'} {cfg['emoji']} {cfg['label']}",
                 callback_data=_cb(f"cat_ocean_toggle:{name}", callback.from_user.id),
-                style="success" if name in enabled else "primary",
+                style="success" if is_on else "danger",
             ))
         for i in range(0, len(grid), 2):
             rows.append(grid[i:i + 2])
+        if not grid:
+            rows.append([InlineKeyboardButton(
+                text="⚠️ لیست تسک‌ها بارگذاری نشد",
+                callback_data=_cb("cat_ocean", callback.from_user.id),
+                style="danger",
+            )])
         # Bulk actions
         rows.append([
-            InlineKeyboardButton(text="✅ همه روشن", callback_data=_cb("cat_ocean_all_on", callback.from_user.id), style="success"),
-            InlineKeyboardButton(text="❌ همه خاموش", callback_data=_cb("cat_ocean_all_off", callback.from_user.id), style="danger"),
+            InlineKeyboardButton(text="✅ همهٔ تسک‌ها روشن", callback_data=_cb("cat_ocean_all_on", callback.from_user.id), style="success"),
+            InlineKeyboardButton(text="❌ همهٔ تسک‌ها خاموش", callback_data=_cb("cat_ocean_all_off", callback.from_user.id), style="danger"),
         ])
         # Nav
         rows.append([
-            InlineKeyboardButton(text="📖 راهنما", callback_data=_cb("cat_ocean_guide", callback.from_user.id), style="primary"),
+            InlineKeyboardButton(text="📖 راهنمای کامل", callback_data=_cb("cat_ocean_guide", callback.from_user.id), style="primary"),
             InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_ocean", callback.from_user.id), style="success"),
         ])
         rows.append([InlineKeyboardButton(text="🔙 بازگشت به بازی‌ها", callback_data=_cb("cat_games", callback.from_user.id), style="primary")])
@@ -969,7 +1028,11 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await _edit_panel(callback, info, InlineKeyboardMarkup(inline_keyboard=rows))
             await callback.answer()
         except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
+            logging.exception("[OCEAN] main panel failed")
+            try:
+                await callback.answer(f"خطا: {str(e)[:150]}", show_alert=True)
+            except Exception:
+                pass
         return
 
     cat = data_str.split("_")[1]
