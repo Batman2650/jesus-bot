@@ -288,11 +288,14 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             _tbi = await get_tabchi_interval(callback.from_user.id) or "تنظیم نشده"
             _tbt = await get_tabchi_target_title(callback.from_user.id)
             _tbtx = await get_tabchi_text(callback.from_user.id) or "تنظیم نشده"
-            from bot.database import get_tabchi_banner as _gtb
+            from bot.database import get_tabchi_banner as _gtb, get_tabchi_targets as _gtt
             _has_banner = await _gtb(callback.from_user.id) is not None
+            _targets_list = await _gtt(callback.from_user.id)
+            _n_targets = len(_targets_list)
         except Exception:
             _tb, _tbi, _tbt, _tbtx = False, "تنظیم نشده", "تنظیم نشده", "تنظیم نشده"
             _has_banner = False
+            _n_targets = 0
         _tbst = "🟢 روشن" if _tb else "🔴 خاموش"
         _preview = _tbtx if len(_tbtx) <= 80 else _tbtx[:80] + "..."
         info_text = (
@@ -302,16 +305,21 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "📊 <b>وضعیت فعلی شما:</b>\n"
             f"├ وضعیت: {_tbst}\n"
             f"├ ⏱ بازه زمانی: <code>{_tbi}</code>\n"
-            f"├ 📍 مقصد: {_tbt}\n"
+            f"├ 📍 مقصد اصلی: {_tbt}\n"
+            f"├ 🎯 تعداد مقصدهای کدگذاری‌شده: <b>{_n_targets}</b>\n"
             f"├ 📝 متن تنظیم‌شده: <i>{_preview}</i>\n"
             f"└ 🖼 بنر: {'ثبت شده' if _has_banner else 'تنظیم نشده'}\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "🎯 <b>مراحل راه‌اندازی (به ترتیب):</b>\n"
             "1️⃣ متن پیام را با <code>.تنظیم تبچی [متن]</code> تعیین کن\n"
             "2️⃣ بازه زمانی را با <code>.تنظیم زمان تبچی 5:0</code> مشخص کن (دقیقه:ثانیه)\n"
-            "3️⃣ مقصد را انتخاب کن: داخل چت <code>.تنظیم تبچی در این چت</code> یا همه‌جا <code>.تنظیم مقصد تمام چت ها</code>\n"
+            "3️⃣ مقصدها را اضافه کن: داخل هر گروه بزن <code>.تنظیم تبچی در این چت</code> — هر مقصد یک <b>کد</b> می‌گیرد\n"
             "🔖 برای ارسال بنر (عکس/فایل + متن)، روی آن ریپلای کن و <code>.تنظیم بنر</code> بزن.\n"
             "4️⃣ در نهایت با <code>.تبچی روشن</code> آن را فعال کن\n\n"
+            "🗂 <b>مدیریت مقصدها:</b>\n"
+            "<code>.لیست مقصدها</code> — نمایش همه مقصدها با کد\n"
+            "<code>.حذف مقصد [کد]</code> — حذف یک مقصد (مثال: <code>.حذف مقصد AB12CD</code>)\n"
+            "<code>.حذف همه مقصدها</code> — پاک کردن کامل لیست\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "⚙️ <b>همه دستورات:</b>\n\n"
             "<code>.تبچی روشن</code> — شروع ارسال خودکار\n"
@@ -320,10 +328,13 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<code>.تنظیم بنر</code> — (ریپلای روی عکس/فایل/پیام) ثبت بنر\n"
             "<code>.حذف بنر</code> — حذف بنر ثبت‌شده\n"
             "<code>.تنظیم زمان تبچی 5:0</code> — تعیین بازه (حداقل ۲۰ ثانیه)\n"
-            "<code>.تنظیم تبچی در این چت</code> — مقصد: همین چت\n"
-            "<code>.تنظیم مقصد تمام چت ها</code> — مقصد: همه گروه‌ها و کانال‌ها\n\n"
+            "<code>.تنظیم تبچی در این چت</code> — افزودن این چت به لیست مقصدها\n"
+            "<code>.تنظیم مقصد تمام چت ها</code> — (حالت قدیمی) مقصد: همه گروه‌ها\n"
+            "<code>.لیست مقصدها</code> — نمایش لیست با کد\n"
+            "<code>.حذف مقصد [کد]</code> — حذف یک مقصد\n"
+            "<code>.حذف همه مقصدها</code> — حذف کل لیست\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "💡 <b>نکته:</b> اگر یکی از تنظیمات خالی باشد، تبچی روشن نمی‌شود و پیام خطای راهنما دریافت می‌کنید.\n\n"
+            "💡 <b>نکته:</b> هر مقصدی که با <code>.تنظیم تبچی در این چت</code> اضافه کنی، یک کد یکتا می‌گیرد که با <code>.حذف مقصد [کد]</code> قابل حذف است.\n\n"
             "👇 روی هر دستور کلیک کنید تا کپی شود:"
         )
         try:
@@ -337,7 +348,9 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 [_copy(".حذف بنر")],
                 [_copy(".تنظیم زمان تبچی 5:0")],
                 [_copy(".تنظیم تبچی در این چت")],
-                [_copy(".تنظیم مقصد تمام چت ها")],
+                [_copy(".لیست مقصدها")],
+                [_copy(".حذف مقصد CODE")],
+                [_copy(".حذف همه مقصدها")],
                 [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
             ])
         except Exception:

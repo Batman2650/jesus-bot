@@ -101,6 +101,7 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_kind TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_name TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_text TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_targets TEXT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
@@ -584,6 +585,76 @@ async def get_tabchi_banner(user_id):
             'name': row['tabchi_banner_name'],
             'text': row['tabchi_banner_text'],
         }
+
+
+def _gen_target_code(chat_id: str) -> str:
+    import hashlib as _h
+    return _h.sha1(str(chat_id).encode()).hexdigest()[:6].upper()
+
+
+async def get_tabchi_targets(user_id):
+    import json as _json
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT tabchi_targets FROM users WHERE user_id = $1', user_id)
+        if not row or not row['tabchi_targets']:
+            return []
+        try:
+            data = _json.loads(row['tabchi_targets'])
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+        return []
+
+
+async def set_tabchi_targets(user_id, targets):
+    import json as _json
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute(
+            'UPDATE users SET tabchi_targets = $1 WHERE user_id = $2',
+            _json.dumps(targets, ensure_ascii=False), user_id,
+        )
+
+
+async def add_tabchi_target(user_id, chat_id, title):
+    targets = await get_tabchi_targets(user_id)
+    cid = str(chat_id)
+    for t in targets:
+        if str(t.get('id')) == cid:
+            return t
+    base = _gen_target_code(cid)
+    code = base
+    existing = {str(t.get('code', '')).upper() for t in targets}
+    suffix = 0
+    while code.upper() in existing:
+        suffix += 1
+        code = f"{base}{suffix}"
+    t = {'id': cid, 'title': title, 'code': code}
+    targets.append(t)
+    await set_tabchi_targets(user_id, targets)
+    return t
+
+
+async def remove_tabchi_target(user_id, key):
+    targets = await get_tabchi_targets(user_id)
+    k = str(key).strip().upper()
+    removed = None
+    kept = []
+    for t in targets:
+        if str(t.get('code', '')).upper() == k or str(t.get('id')) == k:
+            removed = t
+            continue
+        kept.append(t)
+    if removed:
+        await set_tabchi_targets(user_id, kept)
+    return removed
+
+
+async def clear_tabchi_targets(user_id):
+    await set_tabchi_targets(user_id, [])
 
 async def get_panel_chat_id(user_id):
     await init_db()

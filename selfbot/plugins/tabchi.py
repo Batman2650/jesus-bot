@@ -1,12 +1,15 @@
-"""Tabchi plugin: repeatedly send a user-provided message/banner to a chat or all chats.
+"""Tabchi plugin: repeatedly send a user-provided message/banner to one or more targets.
 
 Commands (prefix from config):
 - .تبچی روشن              → turn on
 - .تبچی خاموش             → turn off
 - .تنظیم تبچی <text>      → set the text to send
 - .تنظیم زمان تبچی <m:ss> → set interval (minutes:seconds)
-- .تنظیم تبچی در این چت   → target = current chat
-- .تنظیم مقصد تمام چت ها  → target = all groups/channels
+- .تنظیم تبچی در این چت   → add the current chat to the target list
+- .تنظیم مقصد تمام چت ها  → target = all groups/channels (legacy mode)
+- .لیست مقصدها            → show coded target list
+- .حذف مقصد <code|id>     → remove a target by its code (or chat id)
+- .حذف همه مقصدها         → clear the whole target list
 - .تنظیم بنر              → reply to a photo/file/message → save as banner
 - .حذف بنر                → delete banner
 
@@ -61,7 +64,6 @@ async def _send_payload(client, peer, text, banner):
     caption = text or (banner.get('text') if banner else None) or ""
     # Telegram limits photo captions to 1024 chars and document captions to 4096.
     if banner and banner.get('b64'):
-        # sniff once to know the limit
         try:
             _raw = base64.b64decode(banner['b64'])
             _img_ext, _ = _sniff_image_ext(_raw)
@@ -105,7 +107,7 @@ async def _send_payload(client, peer, text, banner):
 async def _loop(client, me_id):
     from bot.database import (
         get_tabchi_active, get_tabchi_text, get_tabchi_interval, get_tabchi_target,
-        get_tabchi_banner,
+        get_tabchi_banner, get_tabchi_targets,
     )
     while True:
         try:
@@ -124,20 +126,34 @@ async def _loop(client, me_id):
             try:
                 text = await get_tabchi_text(me_id)
                 interval_str = await get_tabchi_interval(me_id)
-                target = await get_tabchi_target(me_id)
+                legacy_target = await get_tabchi_target(me_id)
                 banner = await get_tabchi_banner(me_id)
+                targets = await get_tabchi_targets(me_id)
             except Exception as e:
                 log.debug(f"[tabchi] DB settings read: {e}")
                 await asyncio.sleep(10)
                 continue
 
-            # Validate: need target + interval + (text OR banner)
-            if not interval_str or not target:
+            if not interval_str:
                 await asyncio.sleep(5)
                 continue
             if not text and not banner:
                 await asyncio.sleep(5)
                 continue
+
+            # Build the list of resolved target ids
+            resolved = []
+            if targets:
+                for t in targets:
+                    try:
+                        resolved.append(int(t['id']))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+            elif legacy_target and legacy_target != "all":
+                try:
+                    resolved.append(int(legacy_target))
+                except (TypeError, ValueError):
+                    pass
 
             try:
                 parts = interval_str.strip().split(":")
@@ -147,7 +163,16 @@ async def _loop(client, me_id):
             except Exception:
                 cooldown = 60
 
-            if target == "all":
+            # Priority: coded targets list > legacy single target > legacy broadcast.
+            if resolved:
+                for cid in resolved:
+                    try:
+                        await _send_payload(client, cid, text, banner)
+                        log.info(f"[tabchi] sent to {cid}")
+                    except Exception as e:
+                        log.debug(f"[tabchi] send to {cid}: {type(e).__name__} {e}")
+                    await asyncio.sleep(0.8)
+            elif legacy_target == "all":
                 sent_count = 0
                 try:
                     async for dialog in client.iter_dialogs(limit=50):
@@ -164,12 +189,8 @@ async def _loop(client, me_id):
                 except Exception as e:
                     log.debug(f"[tabchi] broadcast: {e}")
             else:
-                try:
-                    peer = int(target)
-                    await _send_payload(client, peer, text, banner)
-                    log.info(f"[tabchi] sent to {target}")
-                except Exception as e:
-                    log.debug(f"[tabchi] send to {target}: {type(e).__name__} {e}")
+                await asyncio.sleep(5)
+                continue
 
             await asyncio.sleep(cooldown)
         except asyncio.CancelledError:
@@ -202,6 +223,23 @@ async def _bootstrap(client):
 _MAX_BANNER_BYTES = 5 * 1024 * 1024  # 5 MB cap
 
 
+def _fmt_targets_list(targets):
+    if not targets:
+        return "📭 <b>هیچ مقصدی ثبت نشده است.</b>\n\n" + (
+            "برای افزودن: داخل گروه/کانال برو و <code>.تنظیم تبچی در این چت</code> را بزن."
+        )
+    lines = ["📋 <b>لیست مقصدهای ثبت‌شده:</b>\n"]
+    for i, t in enumerate(targets, 1):
+        code = str(t.get('code', '?')).upper()
+        title = t.get('title', 'بدون نام')
+        cid = t.get('id', '?')
+        lines.append(f"{i}. <b>{title}</b>\n   کد: <code>{code}</code> — ID: <code>{cid}</code>")
+    lines.append("")
+    lines.append("🗑 <b>حذف:</b> <code>.حذف مقصد CODE</code>")
+    lines.append("🧹 <b>حذف همه:</b> <code>.حذف همه مقصدها</code>")
+    return "\n".join(lines)
+
+
 def register(client) -> None:
     import re as _re
     p = config.PREFIX
@@ -221,7 +259,7 @@ def register(client) -> None:
 
     @client.on(events.NewMessage(
         outgoing=True,
-        pattern=rf"^{_ep}(?:تبچی|تنظیم تبچی|تنظیم زمان تبچی|تنظیم مقصد|تنظیم بنر|حذف بنر).*",
+        pattern=rf"^{_ep}(?:تبچی|تنظیم تبچی|تنظیم زمان تبچی|تنظیم مقصد|تنظیم بنر|حذف بنر|حذف مقصد|حذف همه مقصدها|لیست مقصدها).*",
     ))
     async def tabchi_cmd(event: events.NewMessage.Event) -> None:
         uid = await _uid()
@@ -232,9 +270,43 @@ def register(client) -> None:
             set_tabchi_active, set_tabchi_text, set_tabchi_interval,
             set_tabchi_target, get_tabchi_text, get_tabchi_interval, get_tabchi_target,
             set_tabchi_banner, clear_tabchi_banner, get_tabchi_banner,
+            get_tabchi_targets, add_tabchi_target, remove_tabchi_target, clear_tabchi_targets,
         )
 
         try:
+            # ---------- .لیست مقصدها ----------
+            if raw == f"{p}لیست مقصدها":
+                targets = await get_tabchi_targets(uid)
+                await event.edit(_fmt_targets_list(targets) + f"\n\n{SIG}", parse_mode="html")
+                return
+
+            # ---------- .حذف همه مقصدها ----------
+            if raw == f"{p}حذف همه مقصدها":
+                await clear_tabchi_targets(uid)
+                await event.edit(f"🧹 <b>همهٔ مقصدها حذف شدند.</b>\n\n{SIG}", parse_mode="html")
+                return
+
+            # ---------- .حذف مقصد <code|id> ----------
+            if raw.startswith(f"{p}حذف مقصد "):
+                key = raw[len(f"{p}حذف مقصد "):].strip()
+                if not key:
+                    await event.edit(f"⚠️ کد مقصد را وارد کن. مثال: <code>{p}حذف مقصد AB12CD</code>", parse_mode="html")
+                    return
+                removed = await remove_tabchi_target(uid, key)
+                if removed:
+                    await event.edit(
+                        f"🗑 <b>مقصد حذف شد:</b> {removed.get('title', '')}\n"
+                        f"کد: <code>{str(removed.get('code','')).upper()}</code>\n\n{SIG}",
+                        parse_mode="html",
+                    )
+                else:
+                    await event.edit(
+                        f"❌ مقصدی با کد/شناسهٔ <code>{key}</code> پیدا نشد.\n"
+                        f"برای دیدن لیست: <code>{p}لیست مقصدها</code>",
+                        parse_mode="html",
+                    )
+                return
+
             # ---------- .تنظیم بنر (reply to a media/text) ----------
             if raw == f"{p}تنظیم بنر":
                 reply = await event.get_reply_message()
@@ -247,7 +319,6 @@ def register(client) -> None:
                 banner_text = (reply.raw_text or "").strip() or None
                 media = getattr(reply, "media", None) or getattr(reply, "document", None) or getattr(reply, "photo", None)
                 if media is None:
-                    # text-only banner
                     if not banner_text:
                         await event.edit("⚠️ پیام ریپلای‌شده نه متن دارد و نه مدیا.", parse_mode="html")
                         return
@@ -304,6 +375,7 @@ def register(client) -> None:
                 txt = await get_tabchi_text(uid)
                 iv = await get_tabchi_interval(uid)
                 tg = await get_tabchi_target(uid)
+                targets = await get_tabchi_targets(uid)
                 bn = await get_tabchi_banner(uid)
                 if not txt and not bn:
                     await event.edit(
@@ -316,15 +388,20 @@ def register(client) -> None:
                 if not iv:
                     await event.edit(f"⚠️ ابتدا زمان را تنظیم کن: <code>{p}تنظیم زمان تبچی 5:0</code>", parse_mode="html")
                     return
-                if not tg:
+                if not targets and not tg:
                     await event.edit(
-                        f"⚠️ ابتدا مقصد را تنظیم کن: <code>{p}تنظیم تبچی در این چت</code> یا "
-                        f"<code>{p}تنظیم مقصد تمام چت ها</code>",
+                        f"⚠️ ابتدا مقصد را تنظیم کن: داخل چت بزن <code>{p}تنظیم تبچی در این چت</code> "
+                        f"یا <code>{p}تنظیم مقصد تمام چت ها</code>",
                         parse_mode="html",
                     )
                     return
                 await set_tabchi_active(uid, True)
-                await event.edit(f"✅ <b>تبچی روشن شد.</b>\n\n{SIG}", parse_mode="html")
+                cnt = len(targets) if targets else 1
+                await event.edit(
+                    f"✅ <b>تبچی روشن شد.</b>\n"
+                    f"🎯 تعداد مقصدهای فعال: <b>{cnt}</b>\n\n{SIG}",
+                    parse_mode="html",
+                )
                 return
 
             if raw == f"{p}تبچی خاموش":
@@ -342,8 +419,15 @@ def register(client) -> None:
                     title = getattr(chat, "title", None) or getattr(chat, "username", None) or "چت"
                 except Exception:
                     title = "چت"
+                t = await add_tabchi_target(uid, str(event.chat_id), title)
+                # Also keep legacy target in sync so single-target logic doesn't break
                 await set_tabchi_target(uid, str(event.chat_id), title)
-                await event.edit(f"✅ <b>مقصد تبچی:</b> همین چت ({title})\n\n{SIG}", parse_mode="html")
+                await event.edit(
+                    f"✅ <b>مقصد اضافه شد:</b> {title}\n"
+                    f"🔑 کد مقصد: <code>{t['code']}</code>\n\n"
+                    f"برای دیدن لیست: <code>{p}لیست مقصدها</code>\n\n{SIG}",
+                    parse_mode="html",
+                )
                 return
 
             if raw == f"{p}تنظیم مقصد تمام چت ها":
@@ -389,8 +473,11 @@ def register(client) -> None:
                 f"<code>{p}تنظیم بنر</code> — (ریپلای) ثبت عکس/فایل/متن به‌عنوان بنر\n"
                 f"<code>{p}حذف بنر</code> — حذف بنر\n"
                 f"<code>{p}تنظیم زمان تبچی 5:0</code> — تعیین زمان\n"
-                f"<code>{p}تنظیم تبچی در این چت</code> — مقصد: همین چت\n"
-                f"<code>{p}تنظیم مقصد تمام چت ها</code> — مقصد: همه جا\n\n{SIG}",
+                f"<code>{p}تنظیم تبچی در این چت</code> — افزودن این چت به مقصدها\n"
+                f"<code>{p}تنظیم مقصد تمام چت ها</code> — مقصد: همه جا\n"
+                f"<code>{p}لیست مقصدها</code> — نمایش لیست مقصدها با کد\n"
+                f"<code>{p}حذف مقصد CODE</code> — حذف یک مقصد با کد\n"
+                f"<code>{p}حذف همه مقصدها</code> — پاک کردن کل لیست\n\n{SIG}",
                 parse_mode="html",
             )
         except Exception as e:
