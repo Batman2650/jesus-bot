@@ -1657,9 +1657,15 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         from bot.live_panel import stop_live
         stop_live(callback.from_user.id)
         try:
-            await callback.message.delete()
-        except Exception:
-            pass
+            if getattr(callback, "inline_message_id", None):
+                await callback.bot.edit_message_reply_markup(
+                    inline_message_id=callback.inline_message_id,
+                    reply_markup=None,
+                )
+            elif callback.message:
+                await callback.message.delete()
+        except Exception as _e:
+            logging.warning(f"[LIVE] close cleanup failed: {_e}")
         await callback.answer("❌ پنل زنده بسته شد")
         return
 
