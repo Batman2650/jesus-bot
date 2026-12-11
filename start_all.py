@@ -177,15 +177,20 @@ async def run_all():
         conflict_attempts = 0
         while True:
             # Become the single poller (or wait until the current one dies).
-            got_lock = False
+            # On ANY lock-check error (DB hiccup) fall back to polling so the
+            # bot never goes fully dark because of the guard itself.
+            got_lock = True
             try:
                 got_lock = await try_acquire_poll_lock()
             except Exception as _le:
-                log.warning(f"poll lock check failed: {_le}")
+                log.warning(f"poll lock check failed ({_le}); falling back to polling")
+                got_lock = True
             if not got_lock:
                 log.warning("Another instance holds the polling lock; this replica will NOT poll.")
                 await asyncio.sleep(15)
                 continue
+            else:
+                log.warning("Polling lock acquired — this replica is the active poller.")
             try:
                 await bot.delete_webhook(drop_pending_updates=True)
             except Exception:
