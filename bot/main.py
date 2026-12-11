@@ -198,13 +198,24 @@ async def on_panel_template_photo(message: Message):
         logging.warning(f"[PANEL] persist template failed: {e}")
     logging.info(f"[PANEL] global template updated (pushed by {uid})")
 
-@dp.message(F.photo, F.caption.startswith("LIVE_TEMPLATE"))
+@dp.message(F.photo | F.document)
 async def on_live_template_photo(message: Message):
-    if message.from_user.id != ADMIN_ID:
+    caption = (message.caption or message.text or "").strip().lower()
+    if "live_template" not in caption:
         return
+
+    if ADMIN_ID != 0 and message.from_user.id != ADMIN_ID:
+        await message.reply("⚠️ فقط ادمین (ADMIN_ID) می‌تواند قالب پنل زنده را تغییر دهد.")
+        return
+
     import io as _io, base64 as _b64
     try:
-        file_id = message.photo[-1].file_id
+        if message.photo:
+            file_id = message.photo[-1].file_id
+        elif message.document:
+            file_id = message.document.file_id
+        else:
+            return
         tg_file = await bot.get_file(file_id)
         bio = _io.BytesIO()
         await bot.download_file(tg_file.file_path, destination=bio)
