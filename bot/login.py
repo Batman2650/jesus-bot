@@ -38,10 +38,17 @@ def _friendly_error(e):
 async def send_code(phone):
     client = None
     try:
-        client = TelegramClient(StringSession(), API_ID, API_HASH)
-        await client.connect()
-        sent_code = await client.send_code_request(phone)
+        client = TelegramClient(StringSession(), API_ID, API_HASH, timeout=15, connection_retries=2)
+        await asyncio.wait_for(client.connect(), timeout=10.0)
+        sent_code = await asyncio.wait_for(client.send_code_request(phone), timeout=15.0)
         return client, sent_code.phone_code_hash, None
+    except asyncio.TimeoutError:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        return None, None, "Timeout: سرورهای تلگرام پاسخ ندادند. لطفاً چند دقیقه صبر کنید و دوباره تلاش کنید."
     except Exception as e:
         if client is not None:
             try:
