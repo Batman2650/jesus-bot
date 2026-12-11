@@ -288,8 +288,11 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             _tbi = await get_tabchi_interval(callback.from_user.id) or "تنظیم نشده"
             _tbt = await get_tabchi_target_title(callback.from_user.id)
             _tbtx = await get_tabchi_text(callback.from_user.id) or "تنظیم نشده"
+            from bot.database import get_tabchi_banner as _gtb
+            _has_banner = await _gtb(callback.from_user.id) is not None
         except Exception:
             _tb, _tbi, _tbt, _tbtx = False, "تنظیم نشده", "تنظیم نشده", "تنظیم نشده"
+            _has_banner = False
         _tbst = "🟢 روشن" if _tb else "🔴 خاموش"
         _preview = _tbtx if len(_tbtx) <= 80 else _tbtx[:80] + "..."
         info_text = (
@@ -300,18 +303,22 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             f"├ وضعیت: {_tbst}\n"
             f"├ ⏱ بازه زمانی: <code>{_tbi}</code>\n"
             f"├ 📍 مقصد: {_tbt}\n"
-            f"└ 📝 متن تنظیم‌شده: <i>{_preview}</i>\n\n"
+            f"├ 📝 متن تنظیم‌شده: <i>{_preview}</i>\n"
+            f"└ 🖼 بنر: {'ثبت شده' if _has_banner else 'تنظیم نشده'}\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "🎯 <b>مراحل راه‌اندازی (به ترتیب):</b>\n"
             "1️⃣ متن پیام را با <code>.تنظیم تبچی [متن]</code> تعیین کن\n"
             "2️⃣ بازه زمانی را با <code>.تنظیم زمان تبچی 5:0</code> مشخص کن (دقیقه:ثانیه)\n"
             "3️⃣ مقصد را انتخاب کن: داخل چت <code>.تنظیم تبچی در این چت</code> یا همه‌جا <code>.تنظیم مقصد تمام چت ها</code>\n"
+            "🔖 برای ارسال بنر (عکس/فایل + متن)، روی آن ریپلای کن و <code>.تنظیم بنر</code> بزن.\n"
             "4️⃣ در نهایت با <code>.تبچی روشن</code> آن را فعال کن\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "⚙️ <b>همه دستورات:</b>\n\n"
             "<code>.تبچی روشن</code> — شروع ارسال خودکار\n"
             "<code>.تبچی خاموش</code> — توقف ارسال خودکار\n"
             "<code>.تنظیم تبچی [متن]</code> — تعیین متن پیام\n"
+            "<code>.تنظیم بنر</code> — (ریپلای روی عکس/فایل/پیام) ثبت بنر\n"
+            "<code>.حذف بنر</code> — حذف بنر ثبت‌شده\n"
             "<code>.تنظیم زمان تبچی 5:0</code> — تعیین بازه (حداقل ۲۰ ثانیه)\n"
             "<code>.تنظیم تبچی در این چت</code> — مقصد: همین چت\n"
             "<code>.تنظیم مقصد تمام چت ها</code> — مقصد: همه گروه‌ها و کانال‌ها\n\n"
@@ -326,6 +333,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 [_copy(".تبچی روشن")],
                 [_copy(".تبچی خاموش")],
                 [_copy(".تنظیم تبچی [متن]")],
+                [_copy(".تنظیم بنر")],
+                [_copy(".حذف بنر")],
                 [_copy(".تنظیم زمان تبچی 5:0")],
                 [_copy(".تنظیم تبچی در این چت")],
                 [_copy(".تنظیم مقصد تمام چت ها")],

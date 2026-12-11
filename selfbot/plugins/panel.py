@@ -1,41 +1,81 @@
-"""Panel plugin: `.پنل` opens an inline menu of features."""
-from telethon import events
-from telethon.tl.custom import Button
+"""Panel plugin: `.پنل` opens an inline menu of features.
 
+Speed optimizations:
+- delete the `.پنل` command in PARALLEL with the inline query (not after)
+- record panel_chat_id fire-and-forget (do not block on DB)
+"""
+import asyncio
 import os
 
+from telethon import events
+
 from selfbot.config import config
-from bot.database import get_yaqoot
+
 
 def register(client) -> None:
     import re as _re
     _ep = _re.escape(config.PREFIX)
-    p = config.PREFIX
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}پنل"))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
-        me = await event.client.get_me()
-        
-        # Remember which chat the panel was opened in, so all notifications go there.
-        try:
-            from bot.database import set_panel_chat_id
-            await set_panel_chat_id(me.id, event.chat_id)
-        except Exception as _e:
-            print(f"[PANEL] could not save panel chat id: {_e}")
+        _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
+
+        # Fire-and-forget: record the chat id without blocking the panel
+        async def _record():
+            try:
+                me = await client.get_me()
+                from bot.database import set_panel_chat_id
+                await set_panel_chat_id(me.id, event.chat_id)
+            except Exception as _e:
+                print(f"[PANEL] could not save panel chat id: {_e}")
+        asyncio.create_task(_record())
+
+        # Delete the `.پنل` command in parallel with the inline query
+        async def _del():
+            try:
+                await event.delete()
+            except Exception:
+                pass
+        delete_task = asyncio.create_task(_del())
 
         try:
-            _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
             results = await client.inline_query(_bot_user, 'panel')
-            if not results:
-                await event.edit("❌ پنل خالی برگشت. مطمئن شو Inline Mode ربات در @BotFather فعال است.")
-                return
-            await results[0].click(event.chat_id)
-            await event.delete()
         except Exception as e:
+            await delete_task
             msg = str(e)
             hint = ""
             if "inline" in msg.lower() or "bot" in msg.lower():
                 hint = "\n\n💡 نکته: Inline Mode ربات باید در @BotFather → /setinline فعال باشد."
-            await event.edit(f"❌ خطا در باز کردن پنل: `{msg}`{hint}")
+            try:
+                await event.edit(f"❌ خطا در باز کردن پنل: `{msg}`{hint}")
+            except Exception:
+                try:
+                    await client.send_message(event.chat_id, f"❌ خطا: {msg}{hint}")
+                except Exception:
+                    pass
+            return
 
+        if not results:
+            await delete_task
+            try:
+                await event.edit("❌ پنل خالی برگشت. مطمئن شو Inline Mode ربات در @BotFather فعال است.")
+            except Exception:
+                try:
+                    await client.send_message(event.chat_id, "❌ پنل خالی برگشت.")
+                except Exception:
+                    pass
+            return
 
+        try:
+            await results[0].click(event.chat_id)
+        except Exception as e:
+            await delete_task
+            try:
+                await event.edit(f"❌ ارسال پنل ناموفق: `{e}`")
+            except Exception:
+                try:
+                    await client.send_message(event.chat_id, f"❌ ارسال پنل ناموفق: {e}")
+                except Exception:
+                    pass
+            return
+        await delete_task

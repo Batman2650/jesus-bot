@@ -97,6 +97,10 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_interval TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_target TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_target_title TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_b64 TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_kind TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_name TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_text TEXT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
@@ -547,6 +551,39 @@ async def get_tabchi_target_title(user_id):
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT tabchi_target_title FROM users WHERE user_id = $1', user_id)
         return row['tabchi_target_title'] if row and row['tabchi_target_title'] else "تنظیم نشده"
+
+async def set_tabchi_banner(user_id, b64, kind, name, text):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute(
+            'UPDATE users SET tabchi_banner_b64 = $1, tabchi_banner_kind = $2, tabchi_banner_name = $3, tabchi_banner_text = $4 WHERE user_id = $5',
+            b64, kind, name, text, user_id,
+        )
+
+async def clear_tabchi_banner(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            'UPDATE users SET tabchi_banner_b64 = NULL, tabchi_banner_kind = NULL, tabchi_banner_name = NULL, tabchi_banner_text = NULL WHERE user_id = $1',
+            user_id,
+        )
+
+async def get_tabchi_banner(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT tabchi_banner_b64, tabchi_banner_kind, tabchi_banner_name, tabchi_banner_text FROM users WHERE user_id = $1',
+            user_id,
+        )
+        if not row or not row['tabchi_banner_b64']:
+            return None
+        return {
+            'b64': row['tabchi_banner_b64'],
+            'kind': row['tabchi_banner_kind'] or 'photo',
+            'name': row['tabchi_banner_name'],
+            'text': row['tabchi_banner_text'],
+        }
 
 async def get_panel_chat_id(user_id):
     await init_db()
