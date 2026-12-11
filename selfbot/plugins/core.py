@@ -34,9 +34,28 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}ping$"))
     async def ping_cmd(event: events.NewMessage.Event) -> None:
         start = time.perf_counter()
-        await event.edit("🏓 Pong...")
+        msg = await event.edit("🏓 در حال اندازه‌گیری...")
         ms = (time.perf_counter() - start) * 1000
-        await event.edit(f"🏓 **Pong!** `{ms:.0f} ms`")
+        
+        if ms < 150:
+            status = "عالی ⚡️"
+            color = "🟢"
+        elif ms < 350:
+            status = "خوب ✅"
+            color = "🟡"
+        elif ms < 700:
+            status = "متوسط ⚠️"
+            color = "🟠"
+        else:
+            status = "ضعیف 🐢"
+            color = "🔴"
+            
+        text = (
+            "🏓 <b>پونگ!</b>\n\n"
+            f"⏱ <b>تاخیر سلف‌بات:</b> <code>{ms:.0f} ms</code>\n"
+            f"{color} <b>وضعیت سرعت:</b> {status}"
+        )
+        await msg.edit(text, parse_mode="HTML")
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}info$"))
     async def info_cmd(event: events.NewMessage.Event) -> None:

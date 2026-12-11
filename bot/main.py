@@ -1204,10 +1204,34 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="📡 پینگ", callback_data=_cb("tool_ping_info", callback.from_user.id), style="primary")],
             [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
         ])
         try:
             await _edit_panel(callback, tools_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "tool_ping_info":
+        info_text = (
+            "📡 <b>ابزار پینگ (تست سرعت سلف‌بات)</b>\n\n"
+            "<blockquote>با این ابزار می‌توانید میزان تاخیر (Latency) و سرعت پاسخ‌دهی سلف‌بات خود را بسنجید. عدد کمتر به معنای سرعت بالاتر است.</blockquote>\n\n"
+            "<b>💡 نحوه استفاده:</b>\n"
+            "در گروه یا چت خصوصی دستور زیر را ارسال کنید:\n"
+            "<code>.پینگ</code> یا <code>.ping</code>\n\n"
+            "<b>📊 راهنمای وضعیت:</b>\n"
+            "🟢 زیر ۱۵۰ms: عالی\n"
+            "🟡 ۱۵۰ تا ۳۵۰ms: خوب\n"
+            "🟠 ۳۵۰ تا ۷۰۰ms: متوسط\n"
+            "🔴 بالای ۷۰۰ms: ضعیف (احتمال مشکل شبکه)"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")]
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)

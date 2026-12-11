@@ -25,14 +25,12 @@ LIVE_MESSAGES = {}  # user_id -> (chat_id, message_id)
 # name -> {x, y, size, color, anchor, label}
 # anchor follows PIL semantics: "mm" = middle/middle.
 DEFAULT_ZONES = {
-    "clock":     {"x": 0.74, "y": 0.12, "size": 0.090, "color": (130, 220, 255), "anchor": "mm"},
-    "date_sh":   {"x": 0.74, "y": 0.23, "size": 0.042, "color": (185, 205, 255), "anchor": "mm"},
-    "date_mi":   {"x": 0.74, "y": 0.29, "size": 0.032, "color": (170, 180, 220), "anchor": "mm"},
-    "yaqoot":    {"x": 0.20, "y": 0.58, "size": 0.060, "color": (255, 215, 120), "anchor": "mm"},
-    "diamonds":  {"x": 0.20, "y": 0.70, "size": 0.045, "color": (170, 255, 240), "anchor": "mm"},
-    "selfstate": {"x": 0.78, "y": 0.55, "size": 0.045, "color": (140, 255, 140), "anchor": "mm"},
-    "remain":    {"x": 0.78, "y": 0.65, "size": 0.036, "color": (255, 180, 120), "anchor": "mm"},
-    "ocean":     {"x": 0.50, "y": 0.92, "size": 0.040, "color": (160, 200, 255), "anchor": "mm"},
+    "clock":     {"x": 0.77, "y": 0.15, "size": 0.080, "color": (255, 230, 150), "anchor": "mm"},
+    "date_sh":   {"x": 0.77, "y": 0.26, "size": 0.050, "color": (255, 230, 150), "anchor": "mm"},
+    "date_mi":   {"x": 0.77, "y": 0.37, "size": 0.050, "color": (255, 230, 150), "anchor": "mm"},
+    "selfstate": {"x": 0.79, "y": 0.55, "size": 0.060, "color": (100, 255, 100), "anchor": "mm"},
+    "remain":    {"x": 0.77, "y": 0.65, "size": 0.050, "color": (255, 230, 150), "anchor": "mm"},
+    "yaqoot":    {"x": 0.77, "y": 0.78, "size": 0.080, "color": (255, 230, 150), "anchor": "mm"},
 }
 
 _FONT_CANDIDATES = [
@@ -122,10 +120,8 @@ async def _render(user_id):
         "date_sh": date_sh,
         "date_mi": date_mi,
         "yaqoot": f"{bal:,}",
-        "diamonds": "—",
         "selfstate": ("ONLINE" if is_active else "OFFLINE"),
         "remain": remain,
-        "ocean": ("OCEAN: " + ("ON" if ocean_on else "OFF")),
     }
 
     tmpl = _load_template()
