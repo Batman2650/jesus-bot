@@ -26,30 +26,76 @@ SIG = "✍️ Jesus Self | تبچی"
 _RUNNING = {}
 
 
+def _sniff_image_ext(data: bytes):
+    """Return (extension, mime) if data is a supported image, else (None, None).
+    Telegram accepts JPEG/PNG as inline photos; WEBP is supported too."""
+    if not data:
+        return None, None
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg", "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png", "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    return None, None
+
+
 def _decode_banner(banner):
     try:
-        return io.BytesIO(base64.b64decode(banner['b64']))
+        data = base64.b64decode(banner['b64'])
+        ext, mime = _sniff_image_ext(data)
+        bio = io.BytesIO(data)
+        # Name the buffer so Telethon treats it as an image (photo), not a document.
+        if ext:
+            bio.name = f"banner.{ext}"
+        else:
+            bio.name = banner.get('name') or "banner.bin"
+        return bio, ext is not None
     except Exception as e:
         log.debug(f"[tabchi] banner decode: {e}")
-        return None
+        return None, False
 
 
 async def _send_payload(client, peer, text, banner):
-    """Send either plain text or a banner (photo/file) with optional caption."""
+    """Send either plain text or a banner (image photo / file) with optional caption."""
     caption = text or (banner.get('text') if banner else None) or ""
+    # Telegram limits photo captions to 1024 chars and document captions to 4096.
     if banner and banner.get('b64'):
-        bio = _decode_banner(banner)
+        # sniff once to know the limit
+        try:
+            _raw = base64.b64decode(banner['b64'])
+            _img_ext, _ = _sniff_image_ext(_raw)
+        except Exception:
+            _img_ext = None
+        _limit = 1024 if _img_ext else 4096
+        if caption and len(caption) > _limit:
+            caption = caption[:_limit - 3] + "..."
+    if banner and banner.get('b64'):
+        bio, is_image = _decode_banner(banner)
         if bio is not None:
-            kind = banner.get('kind') or 'photo'
-            try:
-                if kind == 'photo':
-                    await client.send_message(peer, file=bio, message=caption, force_document=False)
-                else:
-                    await client.send_message(peer, file=bio, message=caption, force_document=True,
-                                             attributes=[])
-                return True
-            except Exception as e:
-                log.debug(f"[tabchi] banner send failed ({kind}): {e}")
+            if is_image:
+                # Always send images as inline photo (JPG/PNG/WEBP), never as a file.
+                try:
+                    await client.send_file(
+                        peer, bio, caption=caption, force_document=False,
+                    )
+                    return True
+                except Exception as e:
+                    log.warning(f"[tabchi] photo send failed, retrying once: {type(e).__name__}: {e}")
+                    try:
+                        bio.seek(0)
+                        await client.send_file(peer, bio, caption=caption, force_document=False)
+                        return True
+                    except Exception as e2:
+                        log.warning(f"[tabchi] photo retry failed: {type(e2).__name__}: {e2}")
+            else:
+                # Non-image (pdf/zip/...) → send as document
+                try:
+                    bio.seek(0)
+                    await client.send_file(peer, bio, caption=caption, force_document=True, attributes=[])
+                    return True
+                except Exception as e:
+                    log.debug(f"[tabchi] document send failed: {e}")
     if caption:
         await client.send_message(peer, caption)
         return True
