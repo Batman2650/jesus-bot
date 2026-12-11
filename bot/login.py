@@ -55,43 +55,21 @@ async def send_code(phone):
     if not API_ID or not API_HASH:
         return None, None, "خطای پیکربندی: API_ID یا API_HASH در تنظیمات سرور (Render) وجود ندارد."
     try:
-        import logging
-        logging.info(f"[LOGIN] Attempting to send code to {phone} (API_ID={API_ID})")
-        kwargs = {"timeout": 10, "connection_retries": 1}
-        proxy = _get_proxy()
-        if proxy:
-            kwargs["proxy"] = proxy
-            logging.info(f"[LOGIN] Using proxy: {proxy[0]}://{proxy[1]}:{proxy[2]}")
-        else:
-            logging.warning("[LOGIN] No proxy configured. Telegram may block auth requests.")
-            
-        client = TelegramClient(StringSession(), API_ID, API_HASH, **kwargs)
-        await asyncio.wait_for(client.connect(), timeout=12.0)
-        logging.info(f"[LOGIN] Connected to Telegram successfully.")
-        
-        try:
-            # force=True helps Telegram bypass some rate-limiting on DC IPs
-            sent_code = await asyncio.wait_for(client.send_code_request(phone, force=True), timeout=15.0)
-        except asyncio.TimeoutError:
-            logging.error("[LOGIN] send_code_request timed out!")
+        logging.info(f"[LOGIN] Attempting to send code to {phone}")
+        client = TelegramClient(StringSession(), API_ID, API_HASH)
+        await client.connect()
+        logging.info(f"[LOGIN] Connected to Telegram.")
+        sent_code = await client.send_code_request(phone)
+        logging.info(f"[LOGIN] Code requested successfully.")
+        return client, sent_code.phone_code_hash, None
+    except Exception as e:
+        logging.error(f"[LOGIN] send_code exception: {type(e).__name__}: {e}")
+        if client is not None:
             try:
-                await asyncio.wait_for(client.disconnect(), timeout=3.0)
+                await client.disconnect()
             except Exception:
                 pass
-            return None, None, "⏱ Timeout: تلگرام به درخواست ارسال کد پاسخ نداد.\n\n⚠️ علت: IP سرور رندر توسط تلگرام برای ارسال کد مسدود شده است.\n💡 راه‌حل: یک پروکسی (TG_PROXY) در تنظیمات Render اضافه کنید."
-            
-        logging.info(f"[LOGIN] Code requested. Hash: {sent_code.phone_code_hash[:8]}...")
-        return client, sent_code.phone_code_hash, None
-    except asyncio.TimeoutError:
-        logging.error("[LOGIN] Connection timeout!")
-        return None, None, "⏱ Timeout: اتصال به تلگرام برقرار نشد. لطفاً چند دقیقه صبر کنید و دوباره تلاش کنید."
-    except Exception as e:
-        logging.error(f"[LOGIN] send_code exception: {type(e).__name__}: {e}\n{traceback.format_exc()}")
         return None, None, _friendly_error(e)
-    finally:
-        # Always ensure client is disconnected when returning an error
-        # (The caller keeps the client on success, so we only disconnect on error paths)
-        pass
 
 
 async def verify_code(client, phone, code, phone_code_hash):

@@ -15,6 +15,14 @@ log = logging.getLogger("selfbot.auto_proxy")
 TG_HOST = "api.telegram.org"
 TG_PORT = 443
 
+def _is_valid_proxy_url(url: str) -> bool:
+    """Reject MTProxy links (t.me/proxy?...) and other non-HTTP/SOCKS URLs."""
+    if not url:
+        return False
+    if "t.me/proxy" in url or "tg://proxy" in url:
+        return False
+    return url.startswith(("http://", "https://", "socks5://", "socks4://"))
+
 CANDIDATE_PROXIES = [
     os.getenv("TG_PROXY", "").strip(),
     "http://127.0.0.1:10809",
@@ -25,7 +33,7 @@ CANDIDATE_PROXIES = [
     "socks5://127.0.0.1:10808",
     "socks5://127.0.0.1:12335",
 ]
-CANDIDATE_PROXIES = [p for p in CANDIDATE_PROXIES if p]
+CANDIDATE_PROXIES = [p for p in CANDIDATE_PROXIES if p and _is_valid_proxy_url(p)]
 
 
 def _tcp_reachable(host: str, port: int, timeout: float = 6.0) -> bool:
@@ -67,6 +75,9 @@ async def detect_best_proxy() -> str | None:
 
 async def ensure_proxy_env(force: bool = False) -> str | None:
     current = os.getenv("TG_PROXY", "").strip()
+    if current and not _is_valid_proxy_url(current):
+        log.warning("[auto_proxy] TG_PROXY is not a valid HTTP/SOCKS proxy (MTProxy is unsupported). Ignoring.")
+        current = ""
     if current and not force:
         return current or None
     best = await detect_best_proxy()
