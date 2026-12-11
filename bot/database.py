@@ -46,14 +46,22 @@ async def init_db():
         # Memory-tuned pool: lower footprint for 512MB hosts (Render free / Enzonic free).
         # Override with DB_POOL_MIN / DB_POOL_MAX env if you need more concurrency.
         _pmin = int(os.getenv("DB_POOL_MIN", "1"))
-        _pmax = int(os.getenv("DB_POOL_MAX", "6"))
-        pool = await asyncpg.create_pool(
-            DB_URL,
-            min_size=_pmin,
-            max_size=_pmax,
-            statement_cache_size=0,
-            command_timeout=15,
-        )
+        _pmax = int(os.getenv("DB_POOL_MAX", "2")) # Lowered for Neon free tier
+        try:
+            pool = await asyncpg.create_pool(
+                DB_URL,
+                min_size=_pmin,
+                max_size=_pmax,
+                statement_cache_size=0,
+                command_timeout=15,
+            )
+        except Exception as e:
+            if "exceeded the quota" in str(e).lower() or "InsufficientResources" in str(type(e)):
+                print("\n\n" + "="*60)
+                print("🚨 خطای دیتابیس (Neon): سهمیه یا منابع پروژه شما در Neon تمام شده است!")
+                print("لطفاً به داشبورد Neon بروید و سهمیه (Compute/Data) پروژه را بررسی کنید یا پلن را ارتقا دهید.")
+                print("="*60 + "\n\n")
+            raise e
         async with pool.acquire() as conn:
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS users (
