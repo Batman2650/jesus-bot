@@ -167,6 +167,7 @@ async def add_user(user_id, username, first_name):
             INSERT INTO users (user_id, username, first_name) VALUES ($1, $2, $3)
             ON CONFLICT (user_id) DO UPDATE SET username = $2, first_name = $3
         ''', user_id, username, first_name)
+    _invalidate_cache(user_id)
 
 async def get_user(user_id):
     import time
@@ -196,6 +197,7 @@ async def get_decrypted_session(user_id):
                         await c2.execute('UPDATE users SET is_active = 0 WHERE user_id = $1', user_id)
                 except Exception:
                     pass
+                _invalidate_cache(user_id)
                 return None
         return None
 
@@ -203,6 +205,7 @@ async def set_user_phone(user_id, phone):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('UPDATE users SET phone_number = $1 WHERE user_id = $2', phone, user_id)
+    _invalidate_cache(user_id)
 
 async def get_yaqoot(user_id):
     import time
@@ -238,11 +241,15 @@ async def save_session(user_id, session_string):
                 is_active = 1,
                 last_deduction = COALESCE(users.last_deduction, CURRENT_TIMESTAMP)
         ''', user_id, encrypted_session)
+    # CRITICAL: bust the 15s user cache so the panel immediately sees the new
+    # session + is_active=1 instead of the stale pre-login row.
+    _invalidate_cache(user_id)
 
 async def set_user_active(user_id, is_active):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('UPDATE users SET is_active = $1 WHERE user_id = $2', is_active, user_id)
+    _invalidate_cache(user_id)
 
 async def set_meow_active(user_id, is_active):
     await init_db()
@@ -634,6 +641,7 @@ async def deactivate_user(user_id):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('UPDATE users SET is_active = 0 WHERE user_id = $1', user_id)
+    _invalidate_cache(user_id)
 
 
 

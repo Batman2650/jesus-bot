@@ -56,12 +56,29 @@ async def send_code(phone):
         return None, None, "خطای پیکربندی: API_ID یا API_HASH در تنظیمات سرور (Render) وجود ندارد."
     try:
         logging.info(f"[LOGIN] Attempting to send code to {phone}")
-        client = TelegramClient(StringSession(), API_ID, API_HASH)
-        await client.connect()
+        proxy = _get_proxy()
+        kwargs = {"connection_retries": 5, "request_retries": 5, "timeout": 20}
+        if proxy:
+            kwargs["proxy"] = proxy
+            logging.info(f"[LOGIN] Using proxy {proxy[0]}://{proxy[1]}:{proxy[2]}")
+        else:
+            logging.info("[LOGIN] No proxy configured (direct connection)")
+        client = TelegramClient(StringSession(), API_ID, API_HASH, **kwargs)
+        await asyncio.wait_for(client.connect(), timeout=25.0)
+        if not client.is_connected():
+            raise RuntimeError("connect returned without an active connection")
         logging.info(f"[LOGIN] Connected to Telegram.")
-        sent_code = await client.send_code_request(phone)
+        sent_code = await asyncio.wait_for(client.send_code_request(phone), timeout=25.0)
         logging.info(f"[LOGIN] Code requested successfully.")
         return client, sent_code.phone_code_hash, None
+    except asyncio.TimeoutError:
+        logging.error("[LOGIN] send_code timeout (Telegram unreachable — set TG_PROXY on Render)")
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        return None, None, "Timeout: اتصال به تلگرام برقرار نشد. اگر سرور خارج از ایران نیست، مقدار TG_PROXY را تنظیم کنید."
     except Exception as e:
         logging.error(f"[LOGIN] send_code exception: {type(e).__name__}: {e}")
         if client is not None:
