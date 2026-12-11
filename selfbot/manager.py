@@ -16,6 +16,7 @@ log = logging.getLogger("selfbot.manager")
 ADMIN_ID = int(_os.getenv("ADMIN_ID", "0"))
 
 ACTIVE_CLIENTS = {}
+LAST_START_ERRORS = {}  # user_id -> human-readable reason of the last failed start
 
 async def process_osint_request(req):
     from selfbot.config import config
@@ -88,6 +89,7 @@ async def _watch_client(user_id, client):
         log.warning(f"Selfbot for user {user_id} dropped; will be auto-restarted by manager_loop")
 
 async def start_user_client(user_id, session_string):
+    LAST_START_ERRORS.pop(user_id, None)
     if user_id in ACTIVE_CLIENTS:
         client = ACTIVE_CLIENTS[user_id]
         if client.is_connected():
@@ -95,6 +97,7 @@ async def start_user_client(user_id, session_string):
         # Exists but disconnected -> force reconnect
         await stop_user_client(user_id)
     if not session_string:
+        LAST_START_ERRORS[user_id] = "سشن خالی است (دوباره «✨ ساخت سلف» را انجام دهید)"
         log.warning(f"Skip starting selfbot for user {user_id}: empty session (user must re-login)")
         try:
             from bot.database import deactivate_user
@@ -104,28 +107,55 @@ async def start_user_client(user_id, session_string):
         return
     try:
         client = build_client(session_string)
+    except Exception as build_err:
+        LAST_START_ERRORS[user_id] = f"ساخت کلاینت ناموفق: {type(build_err).__name__}: {str(build_err)[:120]}"
+        log.error(f"build_client failed for {user_id}: {build_err}")
+        return
+    try:
+        me = await client.start()
+    except EOFError:
+        # SESSION_STRING was invalid or empty-ish -> deactivate so we don't loop forever
+        LAST_START_ERRORS[user_id] = "سشن منقضی یا نامعتبر است — دوباره «✨ ساخت سلف» را انجام دهید"
+        log.error(f"Session for {user_id} requires interactive login; deactivating")
         try:
-            await client.start()
-        except EOFError:
-            # SESSION_STRING was invalid or empty-ish -> deactivate so we don't loop forever
-            log.error(f"Session for {user_id} requires interactive login; deactivating")
-            try:
-                from bot.database import deactivate_user
-                await deactivate_user(user_id)
-            except Exception:
-                pass
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
-            return
+            from bot.database import deactivate_user
+            await deactivate_user(user_id)
+        except Exception:
+            pass
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        return
+    except Exception as start_err:
+        LAST_START_ERRORS[user_id] = f"اتصال/ورود ناموفق: {type(start_err).__name__}: {str(start_err)[:140]}"
+        log.error(f"Failed to start selfbot for user {user_id}: {type(start_err).__name__}: {start_err}")
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        return
+    if me is None:
+        LAST_START_ERRORS[user_id] = "سشن معتبر نیست (get_me خالی برگشت)"
+        log.error(f"Client started for {user_id} but get_me() returned None")
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        return
+    try:
         load_plugins(client)
         ACTIVE_CLIENTS[user_id] = client
         log.info(f"Started selfbot for user {user_id}")
         WATCHDOG_TASKS[user_id] = asyncio.create_task(_watch_client(user_id, client))
     except Exception as e:
+        LAST_START_ERRORS[user_id] = f"بارگذاری افزونه‌ها ناموفق: {type(e).__name__}: {str(e)[:140]}"
         log.error(f"Failed to start selfbot for user {user_id}: {type(e).__name__}: {e}")
         ACTIVE_CLIENTS.pop(user_id, None)
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
 
 async def stop_user_client(user_id):
     if user_id in ACTIVE_CLIENTS:

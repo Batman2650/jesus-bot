@@ -2177,9 +2177,11 @@ async def cb_toggle_on(callback: CallbackQuery):
                 )
                 return
             if user_id not in _AC:
+                from selfbot.manager import LAST_START_ERRORS as _ERRS
+                _err = _ERRS.get(user_id) or "خطای نامشخص — لاگ‌های Render را ببینید"
                 await set_user_active(user_id, 0)
                 await callback.answer(
-                    "❌ سلف روشن نشد (سشن نامعتبر). یک‌بار دیگر «✨ ساخت سلف» را انجام دهید.",
+                    f"❌ سلف روشن نشد:\n{_err}",
                     show_alert=True,
                 )
                 return
