@@ -161,21 +161,19 @@ def _normalize_code(raw: str) -> str:
     s = "".join(ch for ch in s if ch.isdigit())
     return s
 
-@dp.message(F.photo)
+@dp.message(F.photo, F.caption.startswith("PANEL_TEMPLATE"))
 async def on_panel_template_photo(message: Message):
-    """Receive a template photo from a selfbot. Caption format:
+    """Receive a template photo pushed by a selfbot with caption:
        PANEL_TEMPLATE uid=<id> circle=<x,y,r>
     """
     text = (message.caption or "").strip()
-    if not text.startswith("PANEL_TEMPLATE"):
-        return
     import re as _r, io as _io
     m = _r.search(r"uid=(\d+)", text)
     if not m:
         return
     uid = int(m.group(1))
     cm = _r.search(r"circle=([\d.,]+)", text)
-    circle = cm.group(1) if cm else "0.5,0.5,0.28"
+    circle = cm.group(1) if cm else None
     try:
         file_id = message.photo[-1].file_id
         tg_file = await bot.get_file(file_id)
@@ -185,44 +183,25 @@ async def on_panel_template_photo(message: Message):
     except Exception as e:
         logging.warning(f"[PANEL] download template failed: {e}")
         return
-    from bot.thumb import set_template, set_avatar
-    set_template(uid, data, circle)
-    try:
-        photos = await bot.get_user_profile_photos(uid, limit=1)
-        if photos.total_count > 0:
-            pid = photos.photos[0][-1].file_id
-            tgf = await bot.get_file(pid)
-            avio = _io.BytesIO()
-            await bot.download_file(tgf.file_path, destination=avio)
-            set_avatar(uid, avio.getvalue())
-    except Exception as e:
-        logging.debug(f"[PANEL] avatar prefetch error: {e}")
+    from bot.thumb import push_template, invalidate
+    push_template(data, circle)
+    invalidate()  # force fresh thumbnails for every user
+    logging.info(f"[PANEL] global template updated (pushed by {uid})")
 
 
 async def _ensure_thumb_file_id(user_id) -> str | None:
     """Return (and lazily build) the file_id of the composed panel thumbnail."""
     from bot.thumb import (
-        cached_file_id, set_file_id, get_template, get_avatar,
-        compose_thumb, set_template, set_avatar,
+        cached_file_id, get_template, get_avatar, compose_thumb, set_thumb, set_avatar,
     )
     fid = cached_file_id(user_id)
     if fid:
         return fid
-    tmpl, circle = get_template(user_id)
-    if not tmpl:
-        try:
-            from bot.database import get_panel_thumb_template, get_panel_thumb_circle
-            import base64 as _b64
-            tb = await get_panel_thumb_template(user_id)
-            if tb:
-                tmpl = _b64.b64decode(tb)
-                try:
-                    circle = await get_panel_thumb_circle(user_id)
-                except Exception:
-                    circle = "0.5,0.5,0.28"
-                set_template(user_id, tmpl, circle)
-        except Exception as e:
-            logging.debug(f"[PANEL] db template read error: {e}")
+    try:
+        tmpl, circle = get_template()
+    except Exception as e:
+        logging.warning(f"[PANEL] template build error: {e}")
+        return None
     if not tmpl:
         return None
     av = get_avatar(user_id)
@@ -241,6 +220,7 @@ async def _ensure_thumb_file_id(user_id) -> str | None:
             logging.debug(f"[PANEL] avatar fetch error: {e}")
     try:
         composed = compose_thumb(tmpl, av, circle)
+        set_thumb(user_id, composed)
     except Exception as e:
         logging.warning(f"[PANEL] compose error: {e}")
         return None
@@ -263,6 +243,50 @@ async def _ensure_thumb_file_id(user_id) -> str | None:
         return None
 
 
+def _panel_landing(user_id):
+    text = (
+        "✨ **𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
+        "برای ورود به پنل کنترل، روی دکمهٔ زیر بزن."
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🚀 وارد شدن به پنل", callback_data=_cb("cat_home", user_id))],
+        [InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))],
+    ])
+    return text, kb
+
+
+def _panel_main(user_id, balance):
+    total_seconds = balance * 1800
+    days = total_seconds // 86400
+    hours = (total_seconds % 86400) // 3600
+    minutes = (total_seconds % 3600) // 60
+    seconds = total_seconds % 60
+    now_utc = datetime.now(pytz.utc)
+    now_tehran = now_utc.astimezone(pytz.timezone('Asia/Tehran'))
+    time_str = now_tehran.strftime("%H:%M:%S")
+    date_miladi = now_tehran.strftime("%Y/%m/%d")
+    try:
+        date_shamsi = JalaliDate(now_tehran).strftime("%Y/%m/%d")
+    except Exception:
+        date_shamsi = date_miladi
+    text = (
+        "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
+        f"💎 موجودی: **{balance}** یاقوت\n"
+        f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
+        f"⏰ ساعت: `{time_str}`\n"
+        f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
+        "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", user_id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", user_id))],
+        [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", user_id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", user_id))],
+        [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", user_id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", user_id))],
+        [InlineKeyboardButton(text="✍️ تبچی", callback_data=_cb("cat_tabchi", user_id))],
+        [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", user_id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))]
+    ])
+    return text, kb
+
+
 @dp.inline_query()
 async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
@@ -277,33 +301,7 @@ async def inline_panel(query: InlineQuery):
             thumb_fid = None
         except Exception:
             thumb_fid = None
-        total_seconds = balance * 1800
-        days = total_seconds // 86400
-        hours = (total_seconds % 86400) // 3600
-        minutes = (total_seconds % 3600) // 60
-        seconds = total_seconds % 60
-        
-        now_utc = datetime.now(pytz.utc)
-        now_tehran = now_utc.astimezone(pytz.timezone('Asia/Tehran'))
-        time_str = now_tehran.strftime("%H:%M:%S")
-        date_miladi = now_tehran.strftime("%Y/%m/%d")
-        date_shamsi = JalaliDate(now_tehran).strftime("%Y/%m/%d")
-        
-        text = (
-            "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
-            f"💎 موجودی: **{balance}** یاقوت\n"
-            f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
-            f"⏰ ساعت: `{time_str}`\n"
-            f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
-            "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", user_id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", user_id))],
-            [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", user_id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", user_id))],
-            [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", user_id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", user_id))],
-            [InlineKeyboardButton(text="✍️ تبچی", callback_data=_cb("cat_tabchi", user_id))],
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", user_id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))]
-        ])
+        text, kb = _panel_landing(user_id)
         result = InlineQueryResultArticle(
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
@@ -334,33 +332,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
             pass
     user_id = callback.from_user.id
     balance = await get_yaqoot(user_id)
-    total_seconds = balance * 1800
-    days = total_seconds // 86400
-    hours = (total_seconds % 86400) // 3600
-    minutes = (total_seconds % 3600) // 60
-    seconds = total_seconds % 60
-    
-    now_utc = datetime.now(pytz.utc)
-    now_tehran = now_utc.astimezone(pytz.timezone('Asia/Tehran'))
-    time_str = now_tehran.strftime("%H:%M:%S")
-    date_miladi = now_tehran.strftime("%Y/%m/%d")
-    date_shamsi = JalaliDate(now_tehran).strftime("%Y/%m/%d")
-
-    text = (
-        "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
-        f"💎 موجودی: **{balance}** یاقوت\n"
-        f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
-        f"⏰ ساعت: `{time_str}`\n"
-        f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
-        "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
-    )
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", user_id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", user_id))],
-        [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", user_id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", user_id))],
-        [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", user_id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", user_id))],
-        [InlineKeyboardButton(text="✍️ تبچی", callback_data=_cb("cat_tabchi", user_id))],
-        [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", user_id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id))]
-    ])
+    text, kb = _panel_main(user_id, balance)
     try:
         await _edit_panel(callback, text, kb, parse_mode="Markdown")
         await callback.answer("✅ پنل بروزرسانی شد!")
@@ -370,7 +342,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
         else:
             await callback.answer(f"❌ خطا در بروزرسانی: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("back_to_panel") | F.data.startswith("feat_close") | F.data.startswith("feat_status"))
+@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
     # ---- Panel ownership guard (extract owner from callback_data) ----
@@ -389,6 +361,17 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 pass
             return
         data_str = real_data
+
+    if data_str == "cat_home":
+        from bot.database import get_yaqoot as _gy
+        balance = await _gy(callback.from_user.id)
+        text, kb = _panel_main(callback.from_user.id, balance)
+        try:
+            await _edit_panel(callback, text, kb, parse_mode="Markdown")
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
 
     if data_str == "cat_tabchi":
         from bot.database import get_tabchi_active, get_tabchi_text, get_tabchi_interval, get_tabchi_target_title
@@ -1105,33 +1088,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
     if data_str == "back_to_panel":
         from bot.database import get_yaqoot as _gy
         balance = await _gy(callback.from_user.id)
-        total_seconds = balance * 1800
-        _days = total_seconds // 86400
-        _hours = (total_seconds % 86400) // 3600
-        _mins = (total_seconds % 3600) // 60
-        _secs = total_seconds % 60
-        _now_utc = datetime.now(pytz.utc)
-        _now_t = _now_utc.astimezone(pytz.timezone('Asia/Tehran'))
-        _tstr = _now_t.strftime("%H:%M:%S")
-        _dm = _now_t.strftime("%Y/%m/%d")
-        try:
-            _ds = JalaliDate(_now_t).strftime("%Y/%m/%d")
-        except Exception:
-            _ds = _dm
-        text = (
-            "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
-            f"💎 موجودی: **{balance}** یاقوت\n"
-            f"⏳ معادل: **{_days}** روز، **{_hours}** ساعت، **{_mins}** دقیقه، **{_secs}** ثانیه\n"
-            f"⏰ ساعت: `{_tstr}`\n"
-            f"📅 تاریخ شمسی: `{_ds}` | میلادی: `{_dm}`\n\n"
-            "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🎮 بازی ها", callback_data=_cb("cat_games", callback.from_user.id)), InlineKeyboardButton(text="🛠 ابزار ها", callback_data=_cb("cat_tools", callback.from_user.id))],
-            [InlineKeyboardButton(text="⚙️ مدیریت", callback_data=_cb("cat_manage", callback.from_user.id)), InlineKeyboardButton(text="🎨 شخصی‌ساز اکانت", callback_data=_cb("cat_personalize", callback.from_user.id))],
-            [InlineKeyboardButton(text="🛡 استاک و امنیت", callback_data=_cb("cat_security", callback.from_user.id)), InlineKeyboardButton(text="🎭 تقلب", callback_data=_cb("cat_cheat", callback.from_user.id))],
-            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("refresh_panel", callback.from_user.id)), InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", callback.from_user.id))]
-        ])
+        text, kb = _panel_main(callback.from_user.id, balance)
         try:
             await _edit_panel(callback, text, kb, parse_mode="Markdown")
             await callback.answer()
@@ -1467,6 +1424,33 @@ async def cmd_charge(message: Message):
         await bot.send_message(target_id, msg, parse_mode="Markdown")
     except Exception:
         pass
+
+@dp.message(F.photo, F.from_user.id == ADMIN_ID, ~F.caption.startswith("PANEL_TEMPLATE"))
+async def admin_set_panel_template(message: Message):
+    """Admin sends a photo (optionally with caption `circle=x,y,r`) to install the
+    global panel template. No user-side setup required."""
+    import io as _io, re as _r
+    caption = (message.caption or "").strip()
+    m = _r.search(r"circle=([\d.,]+)", caption)
+    circle = m.group(1) if m else None
+    try:
+        file_id = message.photo[-1].file_id
+        tg_file = await bot.get_file(file_id)
+        bio = _io.BytesIO()
+        await bot.download_file(tg_file.file_path, destination=bio)
+        data = bio.getvalue()
+    except Exception as e:
+        await message.answer(f"❌ دانلود قالب ناموفق: {e}")
+        return
+    from bot.thumb import push_template, invalidate
+    push_template(data, circle)
+    invalidate()
+    await message.answer(
+        "✅ قالب پنل ذخیره شد.\n"
+        f"دایره: {circle or 'پیش‌فرض'}\n\n"
+        "برای تغییر جای دایره روی عکس با کپشن بنویس: circle=0.17,0.5,0.37",
+    )
+
 
 @dp.message(F.text == "⚙️ مدیریت سلف")
 async def cb_manage_self(message: Message):
