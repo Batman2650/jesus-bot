@@ -833,6 +833,57 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
+    if data_str == "cat_ocean" or data_str.startswith("cat_ocean_"):
+        from bot.ocean_guide import SECTIONS, SECTION_MAP
+        if data_str == "cat_ocean":
+            ocean_text = (
+                "🌊 <b>اوشن — راهنمای کامل بازی</b>\n\n"
+                "<blockquote>در این بخش همهٔ قابلیت‌های بازی اوشن دسته‌بندی شده‌اند. روی هر عنوان بزن تا توضیح کاملش باز شود.</blockquote>\n\n"
+                "👇 یک بخش را انتخاب کن:"
+            )
+            _icon_style = {
+                "ocean_start": "primary", "ocean_income": "success", "ocean_bank": "success",
+                "ocean_tax": "danger", "ocean_property": "primary", "ocean_city": "primary",
+                "ocean_gamble": "danger", "ocean_cards": "danger", "ocean_football": "success",
+                "ocean_family": "danger", "ocean_heist": "danger", "ocean_rockets": "danger",
+                "ocean_military": "primary", "ocean_pets": "success",
+            }
+            rows = []
+            for _key, _title, _body in SECTIONS:
+                rows.append([InlineKeyboardButton(
+                    text=_title,
+                    callback_data=_cb(f"cat_ocean_{_key}", callback.from_user.id),
+                    style=_icon_style.get(_key, "primary"),
+                )])
+            rows.append([InlineKeyboardButton(
+                text="🔙 بازگشت به بازی‌ها",
+                callback_data=_cb("cat_games", callback.from_user.id),
+                style="primary",
+            )])
+            kb = InlineKeyboardMarkup(inline_keyboard=rows)
+            try:
+                await _edit_panel(callback, ocean_text, kb)
+                await callback.answer()
+            except Exception as e:
+                await callback.answer(f"خطا: {e}", show_alert=True)
+            return
+        _sec_key = data_str[len("cat_ocean_"):]
+        _entry = SECTION_MAP.get(_sec_key)
+        if not _entry:
+            await callback.answer("بخش نامعتبر", show_alert=True)
+            return
+        _title, _body = _entry
+        sec_text = f"{_title}\n\n{_body}"
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت به اوشن", callback_data=_cb("cat_ocean", callback.from_user.id), style="primary")],
+        ])
+        try:
+            await _edit_panel(callback, sec_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
     cat = data_str.split("_")[1]
     if cat == "games":
         games_text = (
@@ -841,7 +892,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🐱 میویی", callback_data=_cb("cat_meowie_info", callback.from_user.id))],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
+            [InlineKeyboardButton(text="🌊 اوشن", callback_data=_cb("cat_ocean", callback.from_user.id), style="primary")],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id), style="primary")]
         ])
         try:
             await _edit_panel(callback, games_text, kb)
