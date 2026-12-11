@@ -102,6 +102,8 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_name TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_text TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_targets TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_thumb_template TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_thumb_circle TEXT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
@@ -655,6 +657,40 @@ async def remove_tabchi_target(user_id, key):
 
 async def clear_tabchi_targets(user_id):
     await set_tabchi_targets(user_id, [])
+
+
+async def set_panel_thumb_template(user_id, b64):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute('UPDATE users SET panel_thumb_template = $1 WHERE user_id = $2', b64, user_id)
+
+
+async def get_panel_thumb_template(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT panel_thumb_template FROM users WHERE user_id = $1', user_id)
+        return row['panel_thumb_template'] if row and row['panel_thumb_template'] else None
+
+
+async def clear_panel_thumb_template(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('UPDATE users SET panel_thumb_template = NULL WHERE user_id = $1', user_id)
+
+
+async def set_panel_thumb_circle(user_id, circle):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute('UPDATE users SET panel_thumb_circle = $1 WHERE user_id = $2', circle, user_id)
+
+
+async def get_panel_thumb_circle(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT panel_thumb_circle FROM users WHERE user_id = $1', user_id)
+        return row['panel_thumb_circle'] if row and row['panel_thumb_circle'] else '0.5,0.5,0.28'
 
 async def get_panel_chat_id(user_id):
     await init_db()

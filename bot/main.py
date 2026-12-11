@@ -161,6 +161,108 @@ def _normalize_code(raw: str) -> str:
     s = "".join(ch for ch in s if ch.isdigit())
     return s
 
+@dp.message(F.photo)
+async def on_panel_template_photo(message: Message):
+    """Receive a template photo from a selfbot. Caption format:
+       PANEL_TEMPLATE uid=<id> circle=<x,y,r>
+    """
+    text = (message.caption or "").strip()
+    if not text.startswith("PANEL_TEMPLATE"):
+        return
+    import re as _r, io as _io
+    m = _r.search(r"uid=(\d+)", text)
+    if not m:
+        return
+    uid = int(m.group(1))
+    cm = _r.search(r"circle=([\d.,]+)", text)
+    circle = cm.group(1) if cm else "0.5,0.5,0.28"
+    try:
+        file_id = message.photo[-1].file_id
+        tg_file = await bot.get_file(file_id)
+        bio = _io.BytesIO()
+        await bot.download_file(tg_file.file_path, destination=bio)
+        data = bio.getvalue()
+    except Exception as e:
+        logging.warning(f"[PANEL] download template failed: {e}")
+        return
+    from bot.thumb import set_template, set_avatar
+    set_template(uid, data, circle)
+    try:
+        photos = await bot.get_user_profile_photos(uid, limit=1)
+        if photos.total_count > 0:
+            pid = photos.photos[0][-1].file_id
+            tgf = await bot.get_file(pid)
+            avio = _io.BytesIO()
+            await bot.download_file(tgf.file_path, destination=avio)
+            set_avatar(uid, avio.getvalue())
+    except Exception as e:
+        logging.debug(f"[PANEL] avatar prefetch error: {e}")
+
+
+async def _ensure_thumb_file_id(user_id) -> str | None:
+    """Return (and lazily build) the file_id of the composed panel thumbnail."""
+    from bot.thumb import (
+        cached_file_id, set_file_id, get_template, get_avatar,
+        compose_thumb, set_template, set_avatar,
+    )
+    fid = cached_file_id(user_id)
+    if fid:
+        return fid
+    tmpl, circle = get_template(user_id)
+    if not tmpl:
+        try:
+            from bot.database import get_panel_thumb_template, get_panel_thumb_circle
+            import base64 as _b64
+            tb = await get_panel_thumb_template(user_id)
+            if tb:
+                tmpl = _b64.b64decode(tb)
+                try:
+                    circle = await get_panel_thumb_circle(user_id)
+                except Exception:
+                    circle = "0.5,0.5,0.28"
+                set_template(user_id, tmpl, circle)
+        except Exception as e:
+            logging.debug(f"[PANEL] db template read error: {e}")
+    if not tmpl:
+        return None
+    av = get_avatar(user_id)
+    if not av:
+        try:
+            photos = await bot.get_user_profile_photos(user_id, limit=1)
+            if photos.total_count > 0:
+                pid = photos.photos[0][-1].file_id
+                tgf = await bot.get_file(pid)
+                import io as _io
+                avio = _io.BytesIO()
+                await bot.download_file(tgf.file_path, destination=avio)
+                av = avio.getvalue()
+                set_avatar(user_id, av)
+        except Exception as e:
+            logging.debug(f"[PANEL] avatar fetch error: {e}")
+    try:
+        composed = compose_thumb(tmpl, av, circle)
+    except Exception as e:
+        logging.warning(f"[PANEL] compose error: {e}")
+        return None
+    try:
+        from aiogram.types import BufferedInputFile
+        sent = await bot.send_photo(
+            chat_id=user_id,
+            photo=BufferedInputFile(composed, filename="thumb.jpg"),
+            disable_notification=True,
+        )
+        fid = sent.photo[-1].file_id
+        set_file_id(user_id, fid)
+        try:
+            await sent.delete()
+        except Exception:
+            pass
+        return fid
+    except Exception as e:
+        logging.warning(f"[PANEL] thumb upload error: {e}")
+        return None
+
+
 @dp.inline_query()
 async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
@@ -169,6 +271,12 @@ async def inline_panel(query: InlineQuery):
             balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=2.0)
         except asyncio.TimeoutError:
             balance = 0
+        try:
+            thumb_fid = await asyncio.wait_for(_ensure_thumb_file_id(user_id), timeout=3.0)
+        except asyncio.TimeoutError:
+            thumb_fid = None
+        except Exception:
+            thumb_fid = None
         total_seconds = balance * 1800
         days = total_seconds // 86400
         hours = (total_seconds % 86400) // 3600
@@ -200,6 +308,7 @@ async def inline_panel(query: InlineQuery):
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
             description="برای ارسال پنل کلیک کنید",
+            thumbnail_file_id=thumb_fid,
             input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
             reply_markup=kb
         )
