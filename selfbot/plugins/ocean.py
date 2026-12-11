@@ -17,6 +17,7 @@ Commands (from the userbot side):
 import asyncio
 import random
 import re
+import time
 
 from telethon import events
 
@@ -28,6 +29,7 @@ def log(*a):
 
 
 OCEAN_TASKS = {}   # (uid, task_name) -> asyncio.Task
+OCEAN_LAST_SENT = {}  # (uid, task_name) -> wall-clock time of last successful send
 
 # Task registry: name -> {cmd, cd (seconds), label, emoji}
 TASKS = {
@@ -55,8 +57,17 @@ async def _task_loop(client, uid, task_name, chat_id, start_immediate):
     cfg = TASKS[task_name]
     cd = int(cfg["cd"])
     loop = asyncio.get_event_loop()
-    next_time = loop.time() if start_immediate else loop.time() + cd
-    log(f"start uid={uid} task={task_name} chat={chat_id} cd={cd}s")
+    key = (uid, task_name)
+    if start_immediate:
+        next_time = loop.time()
+    else:
+        last = OCEAN_LAST_SENT.get(key)
+        if last is not None:
+            remaining = max(0.0, cd - (time.time() - last))
+            next_time = loop.time() + remaining
+        else:
+            next_time = loop.time() + cd
+    log(f"start uid={uid} task={task_name} chat={chat_id} cd={cd}s immediate={start_immediate}")
     while True:
         try:
             delay = next_time - loop.time()
@@ -77,6 +88,7 @@ async def _task_loop(client, uid, task_name, chat_id, start_immediate):
             await asyncio.sleep(random.uniform(0.8, 2.2))
             try:
                 await client.send_message(int(chat_id), cfg["cmd"])
+                OCEAN_LAST_SENT[key] = time.time()
                 log(f"sent {cfg['cmd']!r} → {chat_id}")
             except Exception as e:
                 log(f"send failed: {type(e).__name__}: {e}")
@@ -127,7 +139,8 @@ async def _state_sync_loop(client):
                     for name in TASK_ORDER:
                         if name in enabled and name in TASKS:
                             if (me.id, name) not in OCEAN_TASKS or OCEAN_TASKS[(me.id, name)].done():
-                                await _start_task(client, me.id, name, chat_id, immediate=False)
+                                log(f"sync: start task {name} uid={me.id} chat={chat_id}")
+                                await _start_task(client, me.id, name, chat_id, immediate=True)
                     # Stop tasks no longer enabled
                     for key in list(OCEAN_TASKS.keys()):
                         u, t = key
@@ -249,11 +262,52 @@ def register(client) -> None:
             "",
             "**تسک‌ها:**",
         ]
+        now = time.time()
         for name in TASK_ORDER:
             cfg = TASKS[name]
             mark = "🟢" if name in enabled else "🔴"
-            lines.append(f"{cfg['emoji']} {cfg['label']}: {mark}")
+            last = OCEAN_LAST_SENT.get((me.id, name))
+            if last is not None:
+                ago = int(now - last)
+                if ago < 60:
+                    laststr = f" • {ago}s پیش"
+                elif ago < 3600:
+                    laststr = f" • {ago//60}m پیش"
+                else:
+                    laststr = f" • {ago//3600}h پیش"
+            else:
+                laststr = " • هنوز ارسال نشده"
+            lines.append(f"{cfg['emoji']} {cfg['label']}: {mark}{laststr}")
         await event.edit("\n".join(lines))
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}اوشن تست$"))
+    async def _test(event):
+        me = await client.get_me()
+        from bot.database import get_ocean_target, get_ocean_enabled
+        target = await get_ocean_target(me.id)
+        if not target or not target.get("chat_id"):
+            await event.edit("⚠️ اول دستور `.تنظیم مقصد اوشن` را داخل گروه بازی بفرست.")
+            return
+        enabled_list = await get_ocean_enabled(me.id)
+        enabled = [n for n in TASK_ORDER if n in enabled_list]
+        if not enabled:
+            await event.edit("⚠️ هیچ تسکی فعال نیست. از پنل اوشن تسک‌ها را 🟢 کن.")
+            return
+        chat_id = int(target["chat_id"])
+        name = enabled[0]
+        cfg = TASKS[name]
+        try:
+            await client.send_message(chat_id, cfg["cmd"])
+            OCEAN_LAST_SENT[(me.id, name)] = time.time()
+            await event.edit(
+                f"✅ تست: دستور `{cfg['cmd']}` به «{target.get('chat_title') or target['chat_id']}» فرستاده شد.\n"
+                f"اگر ربات اوشن پاسخ داد، مسیر درست است. اکنون پنل را روی «روشن» بگذار."
+            )
+        except Exception as e:
+            await event.edit(
+                f"❌ خطا در ارسال: `{type(e).__name__}: {e}`\n"
+                f"مطمئن شو سلف‌بات داخل همان گروه/چت هست و اجازه ارسال دارد."
+            )
 
     # Start the state-sync background loop
     asyncio.create_task(_state_sync_loop(client))

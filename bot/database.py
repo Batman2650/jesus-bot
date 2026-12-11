@@ -280,7 +280,11 @@ async def set_ocean_active(user_id, is_active):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_active INTEGER DEFAULT 0')
-        await conn.execute('UPDATE users SET ocean_active = $1 WHERE user_id = $2', is_active, user_id)
+        await conn.execute(
+            '''INSERT INTO users (user_id, ocean_active) VALUES ($1, $2)
+               ON CONFLICT (user_id) DO UPDATE SET ocean_active = EXCLUDED.ocean_active''',
+            user_id, int(is_active),
+        )
 
 async def get_ocean_active(user_id):
     await init_db()
@@ -294,8 +298,12 @@ async def set_ocean_enabled(user_id, tasks_list):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_enabled TEXT')
-        await conn.execute('UPDATE users SET ocean_enabled = $1 WHERE user_id = $2',
-                           _json.dumps(sorted(set(tasks_list))), user_id)
+        _val = _json.dumps(sorted(set(tasks_list)))
+        await conn.execute(
+            '''INSERT INTO users (user_id, ocean_enabled) VALUES ($1, $2)
+               ON CONFLICT (user_id) DO UPDATE SET ocean_enabled = EXCLUDED.ocean_enabled''',
+            user_id, _val,
+        )
 
 async def get_ocean_enabled(user_id):
     import json as _json

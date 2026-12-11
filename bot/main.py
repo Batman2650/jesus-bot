@@ -490,6 +490,7 @@ def _panel_main(user_id, balance):
         [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success")],
         [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success")],
         [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary")],
+        [_btn("📸 پنل زنده", "cat_live_open", user_id, style="accent", color="primary")],
         [_btn("🔄 بروزرسانی", "refresh_panel", user_id, style="primary", color="success"), _btn("❌ بستن", "feat_close", user_id, style="danger", color="danger")]
     ])
     return text, kb
@@ -1499,6 +1500,70 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "cat_live_open":
+        from bot.live_panel import start_live
+        try:
+            from bot.database import pool as _dbpool
+            chat_id = callback.message.chat.id if callback.message else None
+            if chat_id is None:
+                await callback.answer("⚠️ این دکمه فقط در پیوی کار می‌کند.", show_alert=True)
+                return
+            await start_live(callback.from_user.id, chat_id)
+            await callback.answer("📸 پنل زنده ارسال شد و هر ۶۰ ثانیه بروزرسانی می‌شود.")
+        except Exception as e:
+            logging.exception("[LIVE] open failed")
+            try:
+                await callback.answer(f"خطا: {str(e)[:150]}", show_alert=True)
+            except Exception:
+                pass
+        return
+
+    if data_str.startswith("live_refresh:"):
+        try:
+            uid_str = data_str.split(":", 1)[1]
+            owner_id = int(uid_str)
+        except Exception:
+            owner_id = None
+        if owner_id and callback.from_user.id != owner_id:
+            await callback.answer("🚫 این پنل مخصوص شخص دیگری است.", show_alert=True)
+            return
+        from bot.live_panel import refresh_once, _render
+        from aiogram.types import InputMediaPhoto, BufferedInputFile
+        try:
+            data = await _render(callback.from_user.id)
+            media = InputMediaPhoto(media=BufferedInputFile(data, filename="panel.jpg"))
+            await callback.bot.edit_message_media(
+                chat_id=callback.message.chat.id,
+                message_id=callback.message.message_id,
+                media=media,
+            )
+            await callback.answer("✅ بروزرسانی شد")
+        except Exception as e:
+            logging.exception("[LIVE] refresh failed")
+            try:
+                await callback.answer(f"خطا: {str(e)[:150]}", show_alert=True)
+            except Exception:
+                pass
+        return
+
+    if data_str.startswith("live_close:"):
+        try:
+            uid_str = data_str.split(":", 1)[1]
+            owner_id = int(uid_str)
+        except Exception:
+            owner_id = None
+        if owner_id and callback.from_user.id != owner_id:
+            await callback.answer("🚫 این پنل مخصوص شخص دیگری است.", show_alert=True)
+            return
+        from bot.live_panel import stop_live
+        stop_live(callback.from_user.id)
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        await callback.answer("❌ پنل زنده بسته شد")
         return
 
     if data_str == "feat_close":
