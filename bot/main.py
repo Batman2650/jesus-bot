@@ -551,6 +551,8 @@ async def inline_panel(query: InlineQuery):
                 [InlineKeyboardButton(text="❌ بستن پنل زنده", callback_data=f"live_close:{user_id}", style="danger")],
             ])
             
+            if not photo_url:
+                logging.warning("[PANEL] photo_url is None. Falling back to text. Please set PANEL_PUBLIC_URL in Render env vars.")
             if photo_url:
                 result = InlineQueryResultPhoto(
                     id=f"live_panel_{int(time.time())}",
