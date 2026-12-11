@@ -534,58 +534,7 @@ async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
         user_id = query.from_user.id
         
-        # Try to return a live panel PHOTO
-        try:
-            from bot.live_panel import _render
-            from bot.thumb import public_base_url, _URL_THUMBS
-            import time as _t
-            import os as _os
-
-            base = public_base_url()
-            photo_url = None
-            if base:
-                now = _t.time()
-                # Cache for 55s: prevents re-render and re-download on rapid repeated inline queries
-                cached = _LIVE_INLINE_CACHE.get(user_id)
-                if cached and (now - cached[0]) < 55:
-                    photo_url = cached[1]
-                else:
-                    data = await _render(user_id)
-                    # Minute-aligned token so the URL is shared across all queries in the same minute
-                    tok = f"live_{user_id}_{int(now // 60)}"
-                    _URL_THUMBS[tok] = data
-                    # Trim URL cache (memory leak protection)
-                    if len(_URL_THUMBS) > 500:
-                        for k in list(_URL_THUMBS.keys())[:-200]:
-                            _URL_THUMBS.pop(k, None)
-                    photo_url = f"{base}/thumb/{tok}.jpg"
-                    _LIVE_INLINE_CACHE[user_id] = (now, photo_url)
-                    logging.info(f"[PANEL] Rendered live photo for uid={user_id}: {photo_url}")
-            else:
-                logging.warning(f"[PANEL] No public URL. RENDER_EXTERNAL_URL={_os.getenv('RENDER_EXTERNAL_URL')}, PANEL_PUBLIC_URL={_os.getenv('PANEL_PUBLIC_URL')}")
-
-            kb_live = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔄 بروزرسانی فوری", callback_data=f"live_refresh:{user_id}", style="primary")],
-                [InlineKeyboardButton(text="❌ بستن پنل زنده", callback_data=f"live_close:{user_id}", style="danger")],
-            ])
-
-            if photo_url:
-                result = InlineQueryResultPhoto(
-                    id=f"live_panel_{int(now // 60)}",
-                    photo_url=photo_url,
-                    thumbnail_url=photo_url,
-                    title="پنل زنده Jesus Self",
-                    description="برای ارسال پنل تصویری کلیک کنید",
-                    caption="📸 <b>پنل زنده</b> — هر ۶۰ ثانیه خودکار بروزرسانی می‌شود.",
-                    parse_mode="HTML",
-                    reply_markup=kb_live
-                )
-                await query.answer([result], cache_time=0)
-                return
-        except Exception as e:
-            logging.exception(f"[PANEL] live inline failed: {e}")
-
-        # Fallback to text article if photo generation or URL is missing
+        # Fallback to text article (guaranteed to work)
         try:
             balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=2.0)
         except asyncio.TimeoutError:
@@ -604,6 +553,18 @@ async def inline_panel(query: InlineQuery):
             except Exception as e:
                 logging.debug(f"[PANEL] could not schedule thumb build: {e}")
         text, kb = _panel_landing(user_id)
+        # Strip style from buttons for inline compatibility
+        clean_rows = []
+        for row in kb.inline_keyboard:
+            clean_row = []
+            for btn in row:
+                clean_row.append(InlineKeyboardButton(
+                    text=btn.text,
+                    callback_data=btn.callback_data if hasattr(btn, "callback_data") else None,
+                    url=btn.url if hasattr(btn, "url") else None
+                ))
+            clean_rows.append(clean_row)
+        clean_kb = InlineKeyboardMarkup(inline_keyboard=clean_rows)
         result = InlineQueryResultArticle(
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
@@ -611,7 +572,7 @@ async def inline_panel(query: InlineQuery):
             thumbnail_url=thumb_url,
             thumbnail_file_id=(thumb_fid if not thumb_url else None),
             input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
-            reply_markup=_apply_glass_styles(kb)
+            reply_markup=clean_kb
         )
         await query.answer([result], cache_time=0)
     else:
