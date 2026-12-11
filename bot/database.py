@@ -105,6 +105,12 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_thumb_template TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_thumb_circle TEXT')
             await conn.execute('''
+                CREATE TABLE IF NOT EXISTS global_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
+                )
+            ''')
+            await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
                     enemy_id BIGINT NOT NULL,
@@ -691,6 +697,36 @@ async def get_panel_thumb_circle(user_id):
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT panel_thumb_circle FROM users WHERE user_id = $1', user_id)
         return row['panel_thumb_circle'] if row and row['panel_thumb_circle'] else '0.5,0.5,0.28'
+
+
+async def set_global_setting(key, value):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            INSERT INTO global_settings (key, value) VALUES ($1, $2)
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+        ''', key, value)
+
+
+async def get_global_setting(key, default=None):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT value FROM global_settings WHERE key = $1', key)
+        return row['value'] if row and row['value'] is not None else default
+
+
+async def get_panel_global_template():
+    """Return (base64_template, circle) or (None, None)."""
+    tb = await get_global_setting('panel_template_b64')
+    if not tb:
+        return None, None
+    circle = await get_global_setting('panel_template_circle', '0.17,0.5,0.37')
+    return tb, circle
+
+
+async def save_panel_global_template(b64, circle):
+    await set_global_setting('panel_template_b64', b64)
+    await set_global_setting('panel_template_circle', circle or '0.17,0.5,0.37')
 
 async def get_panel_chat_id(user_id):
     await init_db()

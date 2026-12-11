@@ -184,24 +184,48 @@ async def on_panel_template_photo(message: Message):
         logging.warning(f"[PANEL] download template failed: {e}")
         return
     from bot.thumb import push_template, invalidate
-    push_template(data, circle)
+    push_template(data, circle or "0.17,0.5,0.37")
     invalidate()  # force fresh thumbnails for every user
+    try:
+        import base64 as _b64
+        from bot.database import save_panel_global_template
+        await save_panel_global_template(
+            _b64.b64encode(data).decode("ascii"),
+            circle or "0.17,0.5,0.37",
+        )
+    except Exception as e:
+        logging.warning(f"[PANEL] persist template failed: {e}")
     logging.info(f"[PANEL] global template updated (pushed by {uid})")
 
 
 async def _ensure_thumb_file_id(user_id) -> str | None:
     """Return (and lazily build) the file_id of the composed panel thumbnail."""
     from bot.thumb import (
-        cached_file_id, get_template, get_avatar, compose_thumb, set_thumb, set_avatar,
+        cached_file_id, set_file_id, get_template, get_avatar,
+        compose_thumb, set_thumb, set_avatar, push_template,
     )
     fid = cached_file_id(user_id)
     if fid:
         return fid
+    tmpl = None
+    circle = None
+    # Priority 1: operator template stored in the DB (survives restarts/deploys)
     try:
-        tmpl, circle = get_template()
+        import base64 as _b64
+        from bot.database import get_panel_global_template
+        tb, cir = await get_panel_global_template()
+        if tb:
+            tmpl = _b64.b64decode(tb)
+            circle = cir
+            push_template(tmpl, circle)
     except Exception as e:
-        logging.warning(f"[PANEL] template build error: {e}")
-        return None
+        logging.warning(f"[PANEL] db template load error: {e}")
+    # Priority 2: in-memory/env/file template, or the built-in neon default
+    if not tmpl:
+        try:
+            tmpl, circle = get_template()
+        except Exception as e:
+            logging.warning(f"[PANEL] template build error: {e}")
     if not tmpl:
         return None
     av = get_avatar(user_id)
@@ -224,23 +248,33 @@ async def _ensure_thumb_file_id(user_id) -> str | None:
     except Exception as e:
         logging.warning(f"[PANEL] compose error: {e}")
         return None
-    try:
-        from aiogram.types import BufferedInputFile
-        sent = await bot.send_photo(
-            chat_id=user_id,
-            photo=BufferedInputFile(composed, filename="thumb.jpg"),
-            disable_notification=True,
-        )
-        fid = sent.photo[-1].file_id
-        set_file_id(user_id, fid)
+    from aiogram.types import BufferedInputFile
+    # Try the user's private chat first, then fall back to admin chat so the
+    # thumbnail still gets a file_id even if the user never /start'd the bot.
+    targets = [user_id]
+    if ADMIN_ID and ADMIN_ID not in targets:
+        targets.append(ADMIN_ID)
+    last_err = None
+    for target in targets:
         try:
-            await sent.delete()
-        except Exception:
-            pass
-        return fid
-    except Exception as e:
-        logging.warning(f"[PANEL] thumb upload error: {e}")
-        return None
+            sent = await bot.send_photo(
+                chat_id=target,
+                photo=BufferedInputFile(composed, filename="thumb.jpg"),
+                disable_notification=True,
+            )
+            fid = sent.photo[-1].file_id
+            set_file_id(user_id, fid)
+            try:
+                await sent.delete()
+            except Exception:
+                pass
+            return fid
+        except Exception as e:
+            last_err = e
+            logging.debug(f"[PANEL] thumb upload to {target} failed: {e}")
+            continue
+    logging.warning(f"[PANEL] thumb upload error: {last_err}")
+    return None
 
 
 def _panel_landing(user_id):
@@ -1443,12 +1477,23 @@ async def admin_set_panel_template(message: Message):
         await message.answer(f"❌ دانلود قالب ناموفق: {e}")
         return
     from bot.thumb import push_template, invalidate
-    push_template(data, circle)
+    push_template(data, circle or "0.17,0.5,0.37")
     invalidate()
+    try:
+        import base64 as _b64
+        from bot.database import save_panel_global_template
+        await save_panel_global_template(
+            _b64.b64encode(data).decode("ascii"),
+            circle or "0.17,0.5,0.37",
+        )
+        saved_note = "در دیتابیس ذخیره شد (بعد از ری‌استارت هم می‌ماند)."
+    except Exception as e:
+        saved_note = f"⚠️ ذخیره در دیتابیس ناموفق: {e}"
     await message.answer(
-        "✅ قالب پنل ذخیره شد.\n"
-        f"دایره: {circle or 'پیش‌فرض'}\n\n"
-        "برای تغییر جای دایره روی عکس با کپشن بنویس: circle=0.17,0.5,0.37",
+        "✅ قالب پنل ثبت شد.\n"
+        f"دایره: {circle or '0.17,0.5,0.37'}\n"
+        f"{saved_note}\n\n"
+        "برای تغییر جای دایره، دوباره عکس را با کپشن circle=x,y,r بفرست.",
     )
 
 
