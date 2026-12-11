@@ -179,25 +179,47 @@ async def _loop(user_id, chat_id, message_id):
             await asyncio.sleep(15)
 
 
-async def start_live(user_id, chat_id):
+async def start_live(user_id, chat_id=None, inline_message_id=None):
     from bot.main import bot
-    from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton
+    from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton, InputMediaPhoto
     data = await _render(user_id)
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔄 بروزرسانی فوری", callback_data=f"live_refresh:{user_id}")],
         [InlineKeyboardButton(text="❌ بستن پنل زنده", callback_data=f"live_close:{user_id}")],
     ])
-    msg = await bot.send_photo(
-        chat_id,
-        BufferedInputFile(data, filename="panel.jpg"),
-        caption="📸 <b>پنل زنده</b> — هر ۶۰ ثانیه خودکار بروزرسانی می‌شود.",
-        parse_mode="HTML",
-        reply_markup=kb,
-    )
-    LIVE_MESSAGES[user_id] = (chat_id, msg.message_id)
-    stop_live(user_id)
-    LIVE_TASKS[user_id] = asyncio.create_task(_loop(user_id, chat_id, msg.message_id))
-    return msg.message_id
+    media = InputMediaPhoto(media=BufferedInputFile(data, filename="panel.jpg"), caption="📸 <b>پنل زنده</b> — هر ۶۰ ثانیه خودکار بروزرسانی می‌شود.", parse_mode="HTML")
+    
+    if inline_message_id:
+        await bot.edit_message_media(inline_message_id=inline_message_id, media=media, reply_markup=kb)
+        LIVE_MESSAGES[user_id] = ("inline", inline_message_id)
+        stop_live(user_id)
+        LIVE_TASKS[user_id] = asyncio.create_task(_loop_inline(user_id, inline_message_id))
+        return inline_message_id
+    else:
+        msg = await bot.send_photo(
+            chat_id, media.media, caption=media.caption, parse_mode=media.parse_mode, reply_markup=kb
+        )
+        LIVE_MESSAGES[user_id] = (chat_id, msg.message_id)
+        stop_live(user_id)
+        LIVE_TASKS[user_id] = asyncio.create_task(_loop(user_id, chat_id, msg.message_id))
+        return msg.message_id
+
+async def _loop_inline(user_id, inline_message_id):
+    from bot.main import bot
+    from aiogram.types import InputMediaPhoto, BufferedInputFile
+    log.info(f"live panel inline loop start uid={user_id} msg={inline_message_id}")
+    while True:
+        try:
+            await asyncio.sleep(60)
+            data = await _render(user_id)
+            media = InputMediaPhoto(media=BufferedInputFile(data, filename="panel.jpg"))
+            await bot.edit_message_media(inline_message_id=inline_message_id, media=media)
+        except asyncio.CancelledError:
+            log.info(f"live panel inline loop cancelled uid={user_id}")
+            return
+        except Exception as e:
+            log.warning(f"live panel inline loop error uid={user_id}: {type(e).__name__}: {e}")
+            await asyncio.sleep(15)
 
 
 def stop_live(user_id):
@@ -207,15 +229,18 @@ def stop_live(user_id):
         t.cancel()
 
 
-async def refresh_once(user_id):
+async def refresh_once(user_id, inline_message_id=None):
     """Render once and push to the current live message (if any)."""
     from bot.main import bot
     from aiogram.types import InputMediaPhoto, BufferedInputFile
+    data = await _render(user_id)
+    media = InputMediaPhoto(media=BufferedInputFile(data, filename="panel.jpg"))
+    if inline_message_id:
+        await bot.edit_message_media(inline_message_id=inline_message_id, media=media)
+        return True
     loc = LIVE_MESSAGES.get(user_id)
     if not loc:
         return False
     chat_id, message_id = loc
-    data = await _render(user_id)
-    media = InputMediaPhoto(media=BufferedInputFile(data, filename="panel.jpg"))
     await bot.edit_message_media(chat_id=chat_id, message_id=message_id, media=media)
     return True

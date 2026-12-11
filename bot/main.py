@@ -15,7 +15,7 @@ import datetime
 import pytz
 from datetime import datetime
 from persiantools.jdatetime import JalaliDate
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InlineQuery, InlineQueryResultArticle, InputTextMessageContent
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InlineQuery, InlineQueryResultArticle, InputTextMessageContent, InlineQueryResultPhoto
 from aiogram import F
 from bot.database import add_user, get_user, set_user_phone, save_session, get_yaqoot, add_yaqoot, get_all_active_users, deduct_yaqoot, deactivate_user, set_user_active
 from bot.login import send_code, verify_code, verify_password
@@ -531,12 +531,47 @@ def _panel_main(user_id, balance):
 async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
         user_id = query.from_user.id
+        
+        # Try to return a live panel PHOTO
+        try:
+            from bot.live_panel import _render
+            from bot.thumb import public_base_url, _URL_THUMBS
+            import time
+            
+            data = await _render(user_id)
+            base = public_base_url()
+            photo_url = None
+            if base:
+                tok = f"live_{user_id}_{int(time.time())}"
+                _URL_THUMBS[tok] = data
+                photo_url = f"{base}/thumb/{tok}.jpg"
+                
+            kb_live = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 بروزرسانی فوری", callback_data=f"live_refresh:{user_id}", style="primary")],
+                [InlineKeyboardButton(text="❌ بستن پنل زنده", callback_data=f"live_close:{user_id}", style="danger")],
+            ])
+            
+            if photo_url:
+                result = InlineQueryResultPhoto(
+                    id=f"live_panel_{int(time.time())}",
+                    photo_url=photo_url,
+                    thumbnail_url=photo_url,
+                    title="پنل زنده Jesus Self",
+                    description="برای ارسال پنل تصویری کلیک کنید",
+                    caption="📸 <b>پنل زنده</b> — هر ۶۰ ثانیه خودکار بروزرسانی می‌شود.",
+                    parse_mode="HTML",
+                    reply_markup=kb_live
+                )
+                await query.answer([result], cache_time=0)
+                return
+        except Exception as e:
+            logging.exception(f"[PANEL] live inline failed: {e}")
+
+        # Fallback to text article if photo generation or URL is missing
         try:
             balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=2.0)
         except asyncio.TimeoutError:
             balance = 0
-        # Instant path: prefer the public HTTPS thumbnail URL, then a file_id.
-        # If neither exists yet, build in the background (never blocks/cancels).
         thumb_url = None
         thumb_fid = None
         try:
@@ -561,9 +596,6 @@ async def inline_panel(query: InlineQuery):
             reply_markup=_apply_glass_styles(kb)
         )
         await query.answer([result], cache_time=0)
-        
-        # We can't get the message_id from inline query directly. 
-        # The userbot will send it, and we track it via the userbot's event.
     else:
         await query.answer([], cache_time=0)
 
@@ -1562,13 +1594,10 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         try:
             from bot.database import get_panel_chat_id
             chat_id = await get_panel_chat_id(callback.from_user.id)
-            if not chat_id and callback.message:
-                chat_id = callback.message.chat.id
             if not chat_id:
-                await callback.answer("⚠️ چت پنل پیدا نشد. لطفاً دستور .پنل را در چت مورد نظر بفرستید.", show_alert=True)
-                return
-            await start_live(callback.from_user.id, chat_id)
-            await callback.answer("📸 پنل زنده ارسال شد و هر ۶۰ ثانیه بروزرسانی می‌شود.")
+                chat_id = callback.from_user.id
+            await start_live(callback.from_user.id, chat_id=chat_id)
+            await callback.answer("📸 پنل زنده به پیوی شما ارسال شد.")
         except Exception as e:
             logging.exception("[LIVE] open failed")
             try:
@@ -1586,16 +1615,9 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         if owner_id and callback.from_user.id != owner_id:
             await callback.answer("🚫 این پنل مخصوص شخص دیگری است.", show_alert=True)
             return
-        from bot.live_panel import refresh_once, _render
-        from aiogram.types import InputMediaPhoto, BufferedInputFile
+        from bot.live_panel import refresh_once
         try:
-            data = await _render(callback.from_user.id)
-            media = InputMediaPhoto(media=BufferedInputFile(data, filename="panel.jpg"))
-            await callback.bot.edit_message_media(
-                chat_id=callback.message.chat.id,
-                message_id=callback.message.message_id,
-                media=media,
-            )
+            await refresh_once(callback.from_user.id, inline_message_id=callback.inline_message_id)
             await callback.answer("✅ بروزرسانی شد")
         except Exception as e:
             logging.exception("[LIVE] refresh failed")
