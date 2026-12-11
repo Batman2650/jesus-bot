@@ -340,4 +340,4 @@ async def manager_loop():
         except Exception as e:
             log.error(f"Manager loop error: {type(e).__name__} - {e}", exc_info=True)
             
-        await asyncio.sleep(3) # Check every 3 seconds (fast reconnect for disconnected clients)
+        await asyncio.sleep(15) # Optimized: check every 15 seconds to reduce DB load

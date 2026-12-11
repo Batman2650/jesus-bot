@@ -29,7 +29,7 @@ _LOW_BAL_WARNED = set()
 
 async def billing_loop():
     while True:
-        await asyncio.sleep(60) # Check every minute
+        await asyncio.sleep(120) # Optimized: check every 2 minutes to reduce DB load
         try:
             users = await get_all_active_users()
             now = datetime.datetime.now(datetime.timezone.utc)

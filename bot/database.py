@@ -35,6 +35,21 @@ if not DB_URL:
 
 pool = None
 _init_lock = asyncio.Lock()
+_YAOOT_CACHE = {} # user_id -> (balance, timestamp)
+_USER_CACHE = {}  # user_id -> (dict, timestamp)
+_FLAGS_CACHE = {} # user_id -> (flags_dict, timestamp)
+_OCEAN_ACTIVE_CACHE = {}
+_OCEAN_ENABLED_CACHE = {}
+_OCEAN_TARGET_CACHE = {}
+_CACHE_TTL = 15.0  # seconds
+
+def _invalidate_cache(user_id):
+    _YAOOT_CACHE.pop(user_id, None)
+    _USER_CACHE.pop(user_id, None)
+    _FLAGS_CACHE.pop(user_id, None)
+    _OCEAN_ACTIVE_CACHE.pop(user_id, None)
+    _OCEAN_ENABLED_CACHE.pop(user_id, None)
+    _OCEAN_TARGET_CACHE.pop(user_id, None)
 
 async def init_db():
     global pool
@@ -154,9 +169,15 @@ async def add_user(user_id, username, first_name):
         ''', user_id, username, first_name)
 
 async def get_user(user_id):
+    import time
+    now = time.time()
+    cached = _USER_CACHE.get(user_id)
+    if cached and (now - cached[1]) < _CACHE_TTL:
+        return cached[0]
     await init_db()
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT * FROM users WHERE user_id = $1', user_id)
+        _USER_CACHE[user_id] = (row, now)
         return row
 
 async def get_decrypted_session(user_id):
@@ -184,10 +205,17 @@ async def set_user_phone(user_id, phone):
         await conn.execute('UPDATE users SET phone_number = $1 WHERE user_id = $2', phone, user_id)
 
 async def get_yaqoot(user_id):
+    import time
+    now = time.time()
+    cached = _YAOOT_CACHE.get(user_id)
+    if cached and (now - cached[1]) < _CACHE_TTL:
+        return cached[0]
     await init_db()
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT yaqoot_balance FROM users WHERE user_id = $1', user_id)
-        return row['yaqoot_balance'] if row else 0
+        val = row['yaqoot_balance'] if row else 0
+        _YAOOT_CACHE[user_id] = (val, now)
+        return val
 
 async def add_yaqoot(user_id, amount):
     await init_db()
@@ -301,12 +329,20 @@ async def set_ocean_active(user_id, is_active):
                ON CONFLICT (user_id) DO UPDATE SET ocean_active = EXCLUDED.ocean_active''',
             user_id, int(is_active),
         )
+    _invalidate_cache(user_id)
 
 async def get_ocean_active(user_id):
+    import time
+    now = time.time()
+    cached = _OCEAN_ACTIVE_CACHE.get(user_id)
+    if cached and (now - cached[1]) < _CACHE_TTL:
+        return cached[0]
     await init_db()
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT ocean_active FROM users WHERE user_id = $1', user_id)
-        return bool(row['ocean_active']) if row and row['ocean_active'] else False
+        val = bool(row['ocean_active']) if row and row['ocean_active'] else False
+        _OCEAN_ACTIVE_CACHE[user_id] = (val, now)
+        return val
 
 async def set_ocean_enabled(user_id, tasks_list):
     import json as _json
@@ -318,19 +354,26 @@ async def set_ocean_enabled(user_id, tasks_list):
                ON CONFLICT (user_id) DO UPDATE SET ocean_enabled = EXCLUDED.ocean_enabled''',
             user_id, _val,
         )
+    _invalidate_cache(user_id)
 
 async def get_ocean_enabled(user_id):
-    import json as _json
+    import time, json as _json
+    now = time.time()
+    cached = _OCEAN_ENABLED_CACHE.get(user_id)
+    if cached and (now - cached[1]) < _CACHE_TTL:
+        return cached[0]
     await init_db()
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT ocean_enabled FROM users WHERE user_id = $1', user_id)
-        if not row or not row['ocean_enabled']:
-            return []
-        try:
-            data = _json.loads(row['ocean_enabled'])
-            return list(data) if isinstance(data, list) else []
-        except Exception:
-            return []
+        res = []
+        if row and row['ocean_enabled']:
+            try:
+                data = _json.loads(row['ocean_enabled'])
+                res = list(data) if isinstance(data, list) else []
+            except Exception:
+                pass
+        _OCEAN_ENABLED_CACHE[user_id] = (res, now)
+        return res
 
 async def set_ocean_target(user_id, chat_id, chat_title):
     await init_db()
@@ -340,14 +383,22 @@ async def set_ocean_target(user_id, chat_id, chat_title):
                               ON CONFLICT (user_id) DO UPDATE
                               SET ocean_target_chat_id = $2, ocean_target_chat_title = $3''',
                            user_id, str(chat_id), chat_title)
+    _invalidate_cache(user_id)
 
 async def get_ocean_target(user_id):
+    import time
+    now = time.time()
+    cached = _OCEAN_TARGET_CACHE.get(user_id)
+    if cached and (now - cached[1]) < _CACHE_TTL:
+        return cached[0]
     await init_db()
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT ocean_target_chat_id, ocean_target_chat_title FROM users WHERE user_id = $1', user_id)
+        res = None
         if row and row['ocean_target_chat_id']:
-            return {"chat_id": row['ocean_target_chat_id'], "chat_title": row['ocean_target_chat_title'] or ''}
-        return None
+            res = {"chat_id": row['ocean_target_chat_id'], "chat_title": row['ocean_target_chat_title'] or ''}
+        _OCEAN_TARGET_CACHE[user_id] = (res, now)
+        return res
 
 async def get_all_ocean_active_users():
     await init_db()
@@ -423,6 +474,11 @@ async def get_meow_target_db(user_id):
         return None
 
 async def get_feature_flags(user_id):
+    import time
+    now = time.time()
+    cached = _FLAGS_CACHE.get(user_id)
+    if cached and (now - cached[1]) < _CACHE_TTL:
+        return cached[0]
     await init_db()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -430,18 +486,22 @@ async def get_feature_flags(user_id):
             user_id,
         )
         if not row:
-            return {"calc_on": True, "trans_on": True, "g_deleted": True, "g_selfdestruct": True, "g_edited": True}
-        return {
-            "calc_on": bool(row["calc_on"]),
-            "trans_on": bool(row["trans_on"]),
-            "g_deleted": bool(row["g_deleted"]),
-            "g_selfdestruct": bool(row["g_selfdestruct"]),
-            "g_edited": bool(row["g_edited"]),
-        }
+            res = {"calc_on": True, "trans_on": True, "g_deleted": True, "g_selfdestruct": True, "g_edited": True}
+        else:
+            res = {
+                "calc_on": bool(row["calc_on"]),
+                "trans_on": bool(row["trans_on"]),
+                "g_deleted": bool(row["g_deleted"]),
+                "g_selfdestruct": bool(row["g_selfdestruct"]),
+                "g_edited": bool(row["g_edited"]),
+            }
+        _FLAGS_CACHE[user_id] = (res, now)
+        return res
 
 
 async def toggle_feature(user_id, column, default=1):
     """Flip a boolean feature column for a user. Returns new value."""
+    _invalidate_cache(user_id)
     await init_db()
     allowed = {"calc_on", "trans_on", "g_deleted", "g_selfdestruct", "g_edited"}
     if column not in allowed:

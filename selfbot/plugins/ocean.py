@@ -154,7 +154,7 @@ async def _state_sync_loop(client):
                         _stop_task(u, t)
         except Exception as e:
             log(f"state sync error: {type(e).__name__}: {e}")
-        await asyncio.sleep(10)
+        await asyncio.sleep(30)  # Optimized: 30s to reduce DB load
 
 
 # ───────────────────────────── plugin entry ─────────────────────────────
