@@ -341,11 +341,13 @@ async def build_thumb_bytes(user_id) -> bytes | None:
 
 
 async def _ensure_thumb_file_id(user_id) -> str | None:
-    """Build the thumbnail (registering a public HTTPS URL when possible) and,
-    as a fallback, upload it to obtain a Telegram file_id."""
-    from bot.thumb import (
-        cached_file_id, set_file_id, set_thumb, get_url_for_user, public_base_url,
-    )
+    """Build the thumbnail and upload it to Telegram to obtain a file_id.
+
+    We ALWAYS upload (never rely on an external photo_url) because Telegram's
+    servers fetch photo_url via cURL; a slow/asleep Render URL or a network
+    block on Telegram's side makes the whole inline send fail with
+    'Failure while fetching the webpage with cURL'."""
+    from bot.thumb import cached_file_id, set_file_id, set_thumb
     fid = cached_file_id(user_id)
     if fid:
         return fid
@@ -354,12 +356,7 @@ async def _ensure_thumb_file_id(user_id) -> str | None:
         logging.warning("[PANEL] thumb build returned no bytes for uid=%s", user_id)
         return None
     set_thumb(user_id, composed)
-    # If a public URL is configured, the image is already served there and no
-    # upload is necessary — thumbnail_url will be used by the inline result.
-    if public_base_url() and get_url_for_user(user_id):
-        logging.info("[PANEL] thumb served via URL for uid=%s; skipping upload", user_id)
-        return None
-    # Fallback: upload so we get a reusable file_id.
+    # Upload to get a reusable file_id that Telegram can serve directly.
     from aiogram.types import BufferedInputFile
     targets = [user_id]
     if ADMIN_ID and ADMIN_ID not in targets:
@@ -574,11 +571,10 @@ async def inline_panel(query: InlineQuery):
             except Exception:
                 pass
 
-        # CRITICAL: Telegram rejects inline photo results if the URL is not
-        # reachable or not HTTPS. Only use the URL when it's a valid HTTPS link.
+        # NEVER pass an external photo_url to Telegram: its servers fetch it
+        # with cURL and a slow/asleep URL breaks the inline send entirely.
+        # Use only the Telegram-hosted file_id.
         safe_thumb_url = None
-        if thumb_url and thumb_url.startswith("https://"):
-            safe_thumb_url = thumb_url
 
         text, kb = _panel_landing(user_id)
 
@@ -599,21 +595,17 @@ async def inline_panel(query: InlineQuery):
         # Prefer the composed PHOTO panel (template + user's avatar) so the
         # operator's configured image is actually what gets sent.
         photo_result = None
-        if safe_thumb_url or thumb_fid:
+        if thumb_fid:
             try:
                 photo_kwargs = {
                     "id": hashlib.md5((text + "|photo").encode()).hexdigest(),
+                    "photo_file_id": thumb_fid,
                     "caption": text,
                     "parse_mode": "Markdown",
                     "reply_markup": clean_kb,
                     "title": "پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
                     "description": "برای ارسال پنل کلیک کنید",
                 }
-                if safe_thumb_url:
-                    photo_kwargs["photo_url"] = safe_thumb_url
-                    photo_kwargs["thumbnail_url"] = safe_thumb_url
-                else:
-                    photo_kwargs["photo_file_id"] = thumb_fid
                 photo_result = InlineQueryResultPhoto(**photo_kwargs)
             except Exception as e:
                 logging.debug(f"[PANEL] photo result build failed: {e}")
