@@ -109,8 +109,15 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
+BUILD_TAG = "v3-session-fix-922fada"
+
 async def run_all():
     import os as _os
+    _commit = (_os.getenv("RENDER_GIT_COMMIT") or "")[:9] or "(local)"
+    log.warning("=" * 60)
+    log.warning(f"Jesus Self BUILD: {BUILD_TAG} | commit: {_commit}")
+    log.warning("If you still see the OLD 'سشن نامعتبر' message, this build is NOT live yet.")
+    log.warning("=" * 60)
     # ROLE controls what this instance does.
     #   "all"      → management bot + admin selfbot + user selfbots + billing (single-host setup)
     #   "manage"   → management bot + admin selfbot + billing (no user selfbots)
