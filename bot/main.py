@@ -558,20 +558,30 @@ async def inline_panel(query: InlineQuery):
             thumb_fid = _cached_fid(user_id)
         except Exception as e:
             logging.debug(f"[PANEL] thumb cache read: {e}")
+
+        # If the composed template+avatar thumbnail is not ready yet, build it
+        # synchronously (with a short timeout) so the FIRST `.پنل` already
+        # carries the operator's photo. Inline queries have ~10s budget.
         if not thumb_url and not thumb_fid:
             try:
-                _schedule_thumb_build(user_id)
+                await asyncio.wait_for(_ensure_thumb_file_id(user_id), timeout=8.0)
             except Exception as e:
-                logging.debug(f"[PANEL] could not schedule thumb build: {e}")
+                logging.debug(f"[PANEL] sync thumb build failed: {e}")
+            try:
+                from bot.thumb import cached_file_id as _cf2, get_url_for_user as _guf2
+                thumb_url = _guf2(user_id)
+                thumb_fid = _cf2(user_id)
+            except Exception:
+                pass
 
-        # CRITICAL FIX for cURL error: Telegram rejects inline results if the thumbnail URL
-        # is unreachable, not HTTPS, or times out. Only use it if it's a valid HTTPS link.
+        # CRITICAL: Telegram rejects inline photo results if the URL is not
+        # reachable or not HTTPS. Only use the URL when it's a valid HTTPS link.
         safe_thumb_url = None
         if thumb_url and thumb_url.startswith("https://"):
             safe_thumb_url = thumb_url
-        
+
         text, kb = _panel_landing(user_id)
-        
+
         # Strip style from buttons for inline compatibility
         clean_rows = []
         for row in kb.inline_keyboard:
@@ -585,7 +595,34 @@ async def inline_panel(query: InlineQuery):
             clean_rows.append(clean_row)
         clean_kb = InlineKeyboardMarkup(inline_keyboard=clean_rows)
 
-        result = InlineQueryResultArticle(
+        results_out = []
+        # Prefer the composed PHOTO panel (template + user's avatar) so the
+        # operator's configured image is actually what gets sent.
+        photo_result = None
+        if safe_thumb_url or thumb_fid:
+            try:
+                photo_kwargs = {
+                    "id": hashlib.md5((text + "|photo").encode()).hexdigest(),
+                    "caption": text,
+                    "parse_mode": "Markdown",
+                    "reply_markup": clean_kb,
+                    "title": "پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
+                    "description": "برای ارسال پنل کلیک کنید",
+                }
+                if safe_thumb_url:
+                    photo_kwargs["photo_url"] = safe_thumb_url
+                    photo_kwargs["thumbnail_url"] = safe_thumb_url
+                else:
+                    photo_kwargs["photo_file_id"] = thumb_fid
+                photo_result = InlineQueryResultPhoto(**photo_kwargs)
+            except Exception as e:
+                logging.debug(f"[PANEL] photo result build failed: {e}")
+                photo_result = None
+        if photo_result is not None:
+            results_out.append(photo_result)
+
+        # Text fallback (always available)
+        article_result = InlineQueryResultArticle(
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
             description="برای ارسال پنل کلیک کنید",
@@ -594,7 +631,9 @@ async def inline_panel(query: InlineQuery):
             input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
             reply_markup=clean_kb
         )
-        await query.answer([result], cache_time=0)
+        results_out.append(article_result)
+
+        await query.answer(results_out, cache_time=0)
     else:
         await query.answer([], cache_time=0)
 
@@ -2109,20 +2148,44 @@ async def cb_toggle_on(callback: CallbackQuery):
         await callback.answer("❌ موجودی یاقوت شما کمتر از ۱۰ است!", show_alert=True)
         return
     try:
-        await deduct_yaqoot(user_id, 10)
-        await set_user_active(user_id, 1)
-        # Try immediate start when the manager loop lives in this same process.
-        try:
-            from selfbot.manager import ACTIVE_CLIENTS as _AC, start_user_client as _start, ADMIN_ID as _AID
-            from bot.database import get_decrypted_session as _gds
-            from selfbot.config import config as _cfg
-            import asyncio as _asyncio
+        # Resolve the session FIRST — never charge the user if there is nothing to start.
+        from selfbot.manager import (
+            ACTIVE_CLIENTS as _AC, start_user_client as _start,
+            stop_user_client as _stop, ADMIN_ID as _AID,
+        )
+        from bot.database import get_decrypted_session as _gds
+        from selfbot.config import config as _cfg
+        if user_id not in _AC:
+            _sess = _cfg.SESSION_STRING if user_id == _AID else await _gds(user_id)
+            if not _sess:
+                await callback.answer(
+                    "❌ سشن شما پیدا نشد. یک‌بار دیگر «✨ ساخت سلف» را انجام دهید تا سشن بازسازی شود.",
+                    show_alert=True,
+                )
+                return
+            await set_user_active(user_id, 1)
+            try:
+                await _start(user_id, _sess)
+            except Exception as _se:
+                await set_user_active(user_id, 0)
+                try:
+                    await _stop(user_id)
+                except Exception:
+                    pass
+                await callback.answer(
+                    f"❌ سلف روشن نشد: {str(_se)[:160]}", show_alert=True
+                )
+                return
             if user_id not in _AC:
-                _sess = _cfg.SESSION_STRING if user_id == _AID else await _gds(user_id)
-                if _sess:
-                    _asyncio.create_task(_start(user_id, _sess))
-        except Exception:
-            pass
+                await set_user_active(user_id, 0)
+                await callback.answer(
+                    "❌ سلف روشن نشد (سشن نامعتبر). یک‌بار دیگر «✨ ساخت سلف» را انجام دهید.",
+                    show_alert=True,
+                )
+                return
+        else:
+            await set_user_active(user_id, 1)
+        await deduct_yaqoot(user_id, 10)
         text, kb = await build_manage_text(user_id)
         try:
             await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
