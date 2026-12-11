@@ -1,35 +1,24 @@
-"""Bowling plugin: `.بولینگ` throws a bowling ball until it gets a strike."""
-import asyncio
+"""Bowling plugin: `.بولینگ` throws a bowling ball until it gets a strike (value 6)."""
 from telethon import events
-from telethon.tl.types import InputMediaDice
+
 from selfbot.config import config
+from selfbot.plugins._cheat import throw_until
+
 
 def register(client) -> None:
     import re as _re
     _ep = _re.escape(config.PREFIX)
-    p = config.PREFIX
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}بولینگ$"))
     async def bowling_cmd(event: events.NewMessage.Event) -> None:
-        await event.delete()
-        max_tries = 200
-        for _ in range(max_tries):
+        chat_id = event.chat_id
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        ok = await throw_until(client, chat_id, "🎳", 6, max_tries=400, concurrency=5)
+        if not ok:
             try:
-                msg = await client.send_message(event.chat_id, file=InputMediaDice("🎳"))
-            except Exception:
-                await asyncio.sleep(0.5)
-                continue
-            await asyncio.sleep(4.0)
-            try:
-                fresh = await client.get_messages(event.chat_id, ids=msg.id)
-            except Exception:
-                fresh = None
-            value = None
-            if fresh and getattr(fresh, "dice", None):
-                value = getattr(fresh.dice, "value", None)
-            if value == 6:
-                return
-            try:
-                await client.delete_messages(event.chat_id, [msg.id])
+                await client.send_message(chat_id, "❌ استرایک نیامد (سقف تلاش).")
             except Exception:
                 pass

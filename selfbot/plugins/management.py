@@ -479,22 +479,32 @@ def register(client) -> None:
             parse_mode="html",
         )
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}اسپم\s+(.+?)(?:\s+(\d+))?$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}اسپم\s+(.+)$"))
     async def cmd_spam(event: events.NewMessage.Event) -> None:
         import os
+        import asyncio as _aio
+        from telethon.errors import FloodWaitError
         if (os.getenv("ROLE", "all") or "all").strip().lower() == "manage":
             await event.edit("⛔ دستور اسپم در میزبان مدیریت غیرفعال است.")
             return
         raw = event.pattern_match.group(1).strip()
-        n_str = event.pattern_match.group(2)
-        n = 5 if not n_str else max(1, min(100, int(n_str)))
-        # If pattern didn't capture trailing number cleanly, split last token
-        if not n_str:
-            parts = raw.rsplit(" ", 1)
-            if len(parts) == 2 and parts[1].isdigit():
-                raw = parts[0]
-                n = max(1, min(100, int(parts[1])))
-        text = raw.strip()
+        if not raw:
+            return
+        # Count may be leading (`.اسپم 100 سلام`) or trailing (`.اسپم سلام 100`).
+        n = None
+        text = raw
+        head = raw.split(None, 1)
+        if head and head[0].isdigit():
+            n = int(head[0])
+            text = head[1].strip() if len(head) > 1 else ""
+        else:
+            tail = raw.rsplit(None, 1)
+            if len(tail) == 2 and tail[1].isdigit():
+                n = int(tail[1])
+                text = tail[0].strip()
+        if n is None:
+            n = 5
+        n = max(1, min(100, n))
         if not text:
             return
         chat_id = event.chat_id
@@ -502,19 +512,31 @@ def register(client) -> None:
             await event.delete()
         except Exception:
             pass
-        try:
-            await client.send_message(chat_id, f"💥 اسپم آغاز شد ({n} بار) — {SIG}")
-        except Exception:
-            pass
         sent = 0
-        for _ in range(n):
-            try:
-                await client.send_message(chat_id, text)
-                sent += 1
-                await asyncio.sleep(0.15)
-            except Exception as e:
-                log.warning(f"spam error: {e}")
-                break
+        attempts = 0
+        max_attempts = n * 3 + 10
+        batch = 8
+        while sent < n and attempts < max_attempts:
+            attempts += 1
+            chunk = min(batch, n - sent)
+            results = await _aio.gather(
+                *[client.send_message(chat_id, text) for _ in range(chunk)],
+                return_exceptions=True,
+            )
+            failed = False
+            for r in results:
+                if isinstance(r, FloodWaitError):
+                    wait = getattr(r, "seconds", 5) or 5
+                    log.warning("spam FloodWait %ss", wait)
+                    await _aio.sleep(wait)
+                    failed = True
+                elif isinstance(r, Exception):
+                    log.warning(f"spam error: {r}")
+                    failed = True
+                else:
+                    sent += 1
+            if failed:
+                await _aio.sleep(0.3)
         try:
             await client.send_message(chat_id, f"✅ اسپم با موفقیت به پایان رسید ({sent}/{n}) — {SIG}")
         except Exception:
