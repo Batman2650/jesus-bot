@@ -142,7 +142,8 @@ async def _render(user_id):
         "remain": remain,
     }
 
-    tmpl = await _load_template_async()
+    base_tmpl = await _load_template_async()
+    tmpl = base_tmpl.copy()
     W, H = tmpl.size
     d = ImageDraw.Draw(tmpl)
     for name, z in DEFAULT_ZONES.items():

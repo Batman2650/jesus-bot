@@ -537,6 +537,7 @@ async def inline_panel(query: InlineQuery):
             from bot.live_panel import _render
             from bot.thumb import public_base_url, _URL_THUMBS
             import time
+            import os
             
             data = await _render(user_id)
             base = public_base_url()
@@ -545,14 +546,15 @@ async def inline_panel(query: InlineQuery):
                 tok = f"live_{user_id}_{int(time.time())}"
                 _URL_THUMBS[tok] = data
                 photo_url = f"{base}/thumb/{tok}.jpg"
+                logging.info(f"[PANEL] Generated live photo URL: {photo_url}")
+            else:
+                logging.warning(f"[PANEL] No public URL available. RENDER_EXTERNAL_URL={os.getenv('RENDER_EXTERNAL_URL')}, PANEL_PUBLIC_URL={os.getenv('PANEL_PUBLIC_URL')}")
                 
             kb_live = InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔄 بروزرسانی فوری", callback_data=f"live_refresh:{user_id}", style="primary")],
                 [InlineKeyboardButton(text="❌ بستن پنل زنده", callback_data=f"live_close:{user_id}", style="danger")],
             ])
             
-            if not photo_url:
-                logging.warning("[PANEL] photo_url is None. Falling back to text. Please set PANEL_PUBLIC_URL in Render env vars.")
             if photo_url:
                 result = InlineQueryResultPhoto(
                     id=f"live_panel_{int(time.time())}",

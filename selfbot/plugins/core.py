@@ -37,7 +37,7 @@ def register(client) -> None:
         msg = await event.edit("🏓 در حال اندازه‌گیری...")
         ms = (time.perf_counter() - start) * 1000
         
-        if ms < 400:
+        if ms < 350:
             status = "عالی ⚡️"
             color = "🟢"
         elif ms < 800:
