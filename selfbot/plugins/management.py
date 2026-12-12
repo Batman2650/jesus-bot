@@ -588,70 +588,195 @@ def register(client) -> None:
             pass
 
     async def _reply_smart_private(client, uid, event):
-        """Generate an AI reply using the user-defined persona."""
+        """Generate an AI reply using the user-defined persona.
+
+        Full featured: persona-driven personality, web search, media vision
+        (photo / sticker / GIF / video), per-sender memory, conversational
+        (2-5 sentences, not robotic one-liners).
+        """
         try:
             from bot.database import get_secretary_persona
             persona = await get_secretary_persona(uid)
             if not persona:
                 return False
-            incoming = (event.raw_text or "").strip()
-            if not incoming:
-                # Media-only message → very short generic reply
-                incoming = "[پیام غیرمتنی فرستاد — مثلاً عکس/فایل/استیکر]"
-            system = (
-                "You are acting as a personal secretary/auto-reply for an offline Telegram user. "
-                "Reply to the incoming private message in fluent Persian, in the exact personality below. "
-                "Keep it short (1-3 sentences), natural, no 'as an AI', no disclaimers. "
-                "If the incoming is a question you cannot answer, politely say the owner will reply later.\n\n"
-                f"[Personality: {persona}]"
-            )
-            try:
-                from selfbot.plugins.jesus_ai import get_ai_response as _ai
-                reply = await _ai(f"پیام ورودی از طرف مقابل:\n{incoming}\n\n[با لحن شخصیت گفته‌شده جواب بده]") if False else None
-            except Exception:
-                reply = None
-            # Use a direct AI call with the custom system prompt so persona is honored
             try:
                 from selfbot.plugins import jesus_ai as _jai
-                # Build a one-shot prompt with the persona as system instruction
-                from selfbot.plugins.jesus_ai import (
-                    get_gemini_response, get_grok_response, get_groq_response,
-                    get_openai_response, get_pollinations_response,
-                    GEMINI_API_KEY, XAI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY,
-                )
-                import asyncio as _aio2
-                prompt = f"پیام ورودی: {incoming}\n\nجواب کوتاه بده (۱ تا ۳ جمله)."
-                tasks = []
-                if GEMINI_API_KEY:
-                    tasks.append(_aio2.create_task(get_gemini_response(prompt, system)))
-                if XAI_API_KEY:
-                    tasks.append(_aio2.create_task(get_grok_response(prompt, system)))
-                if GROQ_API_KEY:
-                    tasks.append(_aio2.create_task(get_groq_response(prompt, system)))
-                if OPENAI_API_KEY:
-                    tasks.append(_aio2.create_task(get_openai_response(prompt, system)))
-                reply = None
-                if tasks:
-                    for coro in _aio2.as_completed(tasks):
-                        try:
-                            r = await coro
-                        except Exception:
-                            r = None
-                        if r:
-                            reply = r.strip()
-                            for t in tasks:
-                                if not t.done():
-                                    t.cancel()
-                            break
-                if not reply:
-                    reply = await get_pollinations_response(prompt, system)
-            except Exception as e:
-                log.warning(f"smart secretary AI error: {e}")
-                reply = None
-            if not reply:
+            except Exception as _e:
+                log.warning(f"[SEC] jesus_ai import failed: {_e}")
                 return False
-            if len(reply) > 1500:
-                reply = reply[:1500] + "..."
+
+            sender = event.sender_id
+            mem_key = f"sec_{uid}_{sender}"
+            try:
+                mem = _jai._memory_get(mem_key)
+            except Exception:
+                mem = []
+
+            # Persona-aware system prompt.
+            system = (
+                "You are acting as a personal secretary / auto-reply on behalf of an offline Telegram user. "
+                "Answer in fluent Persian, 100% inside the personality below — same tone, style, and vibe. "
+                "Be conversational and natural (2-5 sentences, sometimes more if the topic needs it). "
+                "NOT terse, NOT robotic, NOT one-liner. Chat like a real person would. "
+                "You have access to live web results, real date/time, and prior conversation memory. "
+                "If the user sends media, describe/answer based on the image content. "
+                "If you cannot do something, say so naturally — do not fake it, do not say 'as an AI'. "
+                "Never use fillers like 'البته' or 'حتماً کمک می‌کنم'.\n\n"
+                f"[Personality: {persona}]"
+            )
+
+            incoming = (event.raw_text or "").strip()
+
+            # ── Media branch: photo / sticker / GIF / video
+            media_msg = None
+            media_kind = None
+            try:
+                def _kind(m):
+                    if m is None:
+                        return None
+                    if getattr(m, "photo", None):
+                        return "photo"
+                    if getattr(m, "sticker", None):
+                        return "sticker"
+                    if getattr(m, "gif", None):
+                        return "gif"
+                    if getattr(m, "video", None):
+                        return "video"
+                    if getattr(m, "video_note", None):
+                        return "video_note"
+                    _doc = getattr(m, "document", None)
+                    if _doc is not None:
+                        _m = (getattr(_doc, "mime_type", "") or "").lower()
+                        if _m.startswith("video/") or _m == "image/gif":
+                            return "video"
+                    return None
+                _k = _kind(event.message)
+                if _k:
+                    media_msg, media_kind = event.message, _k
+                elif getattr(event.message, "reply_to_msg_id", None):
+                    _rep = await event.get_reply_message()
+                    _k2 = _kind(_rep)
+                    if _k2:
+                        media_msg, media_kind = _rep, _k2
+            except Exception:
+                pass
+
+            if media_msg is not None:
+                import io as _io
+                _bio = _io.BytesIO()
+                try:
+                    await media_msg.download_media(file=_bio)
+                    _img = _bio.getvalue()
+                except Exception as _de:
+                    log.warning(f"[SEC-VISION] download failed: {_de}")
+                    return False
+                _mime = "image/jpeg"
+                if media_kind == "sticker":
+                    _doc = getattr(media_msg, "document", None)
+                    _mm = (getattr(_doc, "mime_type", "") or "").lower() if _doc else ""
+                    if _mm == "application/x-tgsticker":
+                        try:
+                            await event.reply("(این استیکر متحرکه و قابل خوندن نیست، یک عکس یا گیف بفرست)")
+                        except Exception:
+                            pass
+                        return True
+                    _mime = _mm or "image/webp"
+                elif media_kind in ("gif", "video", "video_note"):
+                    _mime = "video/mp4"
+                _label = {"photo": "عکس", "sticker": "استیکر", "gif": "گیف", "video": "ویدیو", "video_note": "ویدیو نوت"}.get(media_kind, "مدیا")
+                _q = incoming or f"این {_label} رو توصیف کن."
+                _vision_prompt = f"[کاربر این {_label} رو فرستاد یا روی آن ریپلای کرد]\nسؤال/پیام: {_q}"
+                reply = None
+                try:
+                    reply = await _jai.get_gemini_vision(_img, _mime, _vision_prompt, system)
+                except Exception as _ve:
+                    log.warning(f"[SEC-VISION] gemini: {_ve}")
+                if not reply:
+                    try:
+                        reply = await _jai.get_openai_vision(_img, _mime, _vision_prompt, system)
+                    except Exception as _ve2:
+                        log.warning(f"[SEC-VISION] openai: {_ve2}")
+                if not reply:
+                    return False
+                reply = reply.strip()
+                if len(reply) > 2000:
+                    reply = reply[:2000] + "..."
+                try:
+                    _jai._memory_append(mem_key, "user", f"[{_label}] {_q[:300]}")
+                    _jai._memory_append(mem_key, "assistant", reply)
+                except Exception:
+                    pass
+                try:
+                    await event.reply(reply)
+                    return True
+                except Exception as _e:
+                    log.warning(f"smart secretary media reply failed: {_e}")
+                    return False
+
+            if not incoming:
+                return False
+
+            # ── Web search (same as main .جیزس)
+            web_text = ""
+            try:
+                if _jai._needs_web(incoming):
+                    web_text = await _jai._web_search(incoming)
+            except Exception as _we:
+                log.warning(f"[SEC-WEB] {_we}")
+
+            # ── Date/time ground truth
+            try:
+                import datetime as _dt, pytz as _tz
+                _now = _dt.datetime.now(_tz.timezone("Asia/Tehran"))
+                from persiantools.jdatetime import JalaliDate
+                _jdate = JalaliDate(_now).strftime("%Y/%m/%d")
+                _day = _jai._persian_day(_now) if hasattr(_jai, "_persian_day") else _now.strftime("%A")
+                date_prefix = (
+                    f"[تاریخ: {_day} — {_jdate} شمسی، {_now.strftime('%Y/%m/%d')} میلادی، "
+                    f"ساعت {_now.strftime('%H:%M')} تهران]\n\n"
+                )
+            except Exception:
+                date_prefix = ""
+
+            # ── Memory (conversation with THIS sender in THIS chat)
+            memory_text = ""
+            if mem:
+                _lines = ["[گفتگوی قبلی با این شخص — اگر مرتبط بود استفاده کن، کلمه‌به‌کلمه تکرار نکن]"]
+                for m in mem[-12:]:
+                    _role = "طرف" if m["role"] == "user" else "تو"
+                    _lines.append(f"{_role}: {m['content']}")
+                memory_text = "\n".join(_lines) + "\n\n"
+
+            full_prompt = (
+                f"{date_prefix}{memory_text}"
+                f"پیام ورودی از طرف مقابل:\n{incoming}\n"
+            )
+            if web_text:
+                full_prompt += f"\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}\n"
+            full_prompt += (
+                "\n[با همان لحن شخصیت بالا جواب بده — ۲ تا ۵ جمله، خودمونی و طبیعی، "
+                "نه رباتی نه تک‌کلمه‌ای. اگر سؤال واقعی بود از داده وب استفاده کن. "
+                "اگر منبع لینک داشت، به‌صورت [دامنه](url) بده.]"
+            )
+
+            reply = None
+            try:
+                reply = await _jai.get_ai_response(full_prompt, system=system)
+            except Exception as _ae:
+                log.warning(f"[SEC-AI] {_ae}")
+                reply = None
+            if not reply or reply.startswith("❌"):
+                return False
+            reply = reply.strip()
+            if len(reply) > 2000:
+                reply = reply[:2000] + "..."
+
+            try:
+                _jai._memory_append(mem_key, "user", incoming)
+                _jai._memory_append(mem_key, "assistant", reply)
+            except Exception:
+                pass
+
             try:
                 await event.reply(reply)
                 return True

@@ -661,9 +661,12 @@ async def _web_search(query: str) -> str:
     return "\n\n".join(parts)[:2600]
 
 
-async def get_ai_response(prompt: str) -> str:
-    """Race all configured providers; first non-empty answer wins."""
-    # Only include providers that actually have a key configured
+async def get_ai_response(prompt: str, system: str | None = None) -> str:
+    """Race all configured providers; first non-empty answer wins.
+
+    `system` overrides SYSTEM_PROMPT when given (used by smart secretary).
+    """
+    sys_prompt = system if system is not None else SYSTEM_PROMPT
     providers = []
     if GEMINI_API_KEY:
         providers.append(("gemini", get_gemini_response))
@@ -675,13 +678,12 @@ async def get_ai_response(prompt: str) -> str:
         providers.append(("openai", get_openai_response))
     print(f"[AI] providers with keys: {[n for n,_ in providers]}")
     if not providers:
-        # No keys at all -> go straight to free fallback
-        res = await get_pollinations_response(prompt, SYSTEM_PROMPT)
+        res = await get_pollinations_response(prompt, sys_prompt)
         return res or "❌ هیچ کلید AI تنظیم نشده. از پنل یا .env کلید اضافه کن."
 
     async def try_one(name, fn):
         try:
-            r = await asyncio.wait_for(fn(prompt, SYSTEM_PROMPT), timeout=15)
+            r = await asyncio.wait_for(fn(prompt, sys_prompt), timeout=20)
             if not r:
                 print(f"[AI] {name} returned empty")
             return r
@@ -698,8 +700,7 @@ async def get_ai_response(prompt: str) -> str:
                     t.cancel()
             return result
 
-    # Slow fallback
-    res = await get_pollinations_response(prompt, SYSTEM_PROMPT)
+    res = await get_pollinations_response(prompt, sys_prompt)
     if res:
         return res
     return "❌ متاسفانه در حال حاضر سرویس‌های هوش مصنوعی پاسخ ندادن. (ممکنه محدودیت درخواست باشه، چند دقیقه دیگه امتحان کن)"
