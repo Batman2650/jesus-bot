@@ -100,7 +100,9 @@ async def _watch_client(user_id, client):
     finally:
         if not hb_task.done():
             hb_task.cancel()
-        # Ensure a dead client is removed so manager_loop can restart it
+        # Ensure a dead client is removed so manager_loop can restart it.
+        # NOTE: we do NOT touch is_active here — a network drop should never
+        # look like the user turned their selfbot off.
         try:
             await client.disconnect()
         except Exception:
@@ -125,11 +127,9 @@ async def start_user_client(user_id, session_string):
     if not session_string:
         LAST_START_ERRORS[user_id] = "سشن خالی است (دوباره «✨ ساخت سلف» را انجام دهید)"
         log.warning(f"Skip starting selfbot for user {user_id}: empty session (user must re-login)")
-        try:
-            from bot.database import deactivate_user
-            await deactivate_user(user_id)
-        except Exception:
-            pass
+        # Do NOT deactivate the user; they may still want to see the panel and
+        # recharge, and the next manager_loop pass will retry once a session
+        # exists. Deactivation here was a silent auto-off.
         return
     try:
         client = build_client(session_string)
@@ -160,13 +160,11 @@ async def start_user_client(user_id, session_string):
     try:
         me = await client.start()
     except EOFError:
-        # SESSION_STRING was invalid or empty-ish -> deactivate so we don't loop forever
         LAST_START_ERRORS[user_id] = "سشن منقضی یا نامعتبر است — دوباره «✨ ساخت سلف» را انجام دهید"
-        log.error(f"Session for {user_id} requires interactive login; deactivating")
+        log.error(f"Session for {user_id} requires interactive login; NOT deactivating (avoid silent auto-off)")
         try:
-            from bot.database import deactivate_user, release_selfbot as _rel
+            from bot.database import release_selfbot as _rel
             await _rel(user_id, HOST_ID)
-            await deactivate_user(user_id)
         except Exception:
             pass
         try:
@@ -189,7 +187,7 @@ async def start_user_client(user_id, session_string):
         return
     if me is None:
         LAST_START_ERRORS[user_id] = "سشن معتبر نیست (get_me خالی برگشت)"
-        log.error(f"Client started for {user_id} but get_me() returned None")
+        log.error(f"Client started for {user_id} but get_me() returned None (will retry, not deactivating)")
         try:
             from bot.database import release_selfbot as _rel
             await _rel(user_id, HOST_ID)
@@ -386,10 +384,27 @@ async def manager_loop():
                     if decrypted_session:
                         await start_user_client(uid, decrypted_session)
                         
-            # 4. Stop inactive clients
+            # 4. Stop inactive clients.
+            # Guard: only stop a client if the DB row REALLY says is_active=0.
+            # A transient empty/failed get_all_active_users() must never turn
+            # every running selfbot off (that looked like "random auto-off").
             for user_id in list(ACTIVE_CLIENTS.keys()):
-                if user_id not in active_ids:
-                    await stop_user_client(user_id)
+                if user_id in active_ids:
+                    continue
+                try:
+                    from bot.database import get_user as _gu
+                    _row = await _gu(user_id)
+                except Exception as _ge:
+                    log.warning(f"Skip stopping {user_id}: DB read failed ({_ge})")
+                    continue
+                if _row is None:
+                    # Row vanished? keep client, safer than a random shutdown.
+                    log.warning(f"Skip stopping {user_id}: user row missing")
+                    continue
+                if bool(_row.get('is_active')):
+                    # Still active in DB — do not stop.
+                    continue
+                await stop_user_client(user_id)
                     
             # 4.5 Restore active fishing tasks
             from selfbot.plugins.fishing import FISHING_TASKS, fishing_loop_wrapper
