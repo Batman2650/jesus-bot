@@ -104,8 +104,7 @@ async def get_gemini_response(prompt: str, system: str = "") -> str | None:
     data = {"contents": contents}
     if system:
         data["systemInstruction"] = {"parts": [{"text": system}]}
-    # Try models in order — Google deprecates old ones for new keys
-    for model in ("gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"):
+    for model in ("gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent?key={GEMINI_API_KEY}"
@@ -118,6 +117,63 @@ async def get_gemini_response(prompt: str, system: str = "") -> str | None:
                     return txt
             except (KeyError, IndexError):
                 continue
+    return None
+
+
+async def get_gemini_vision(image_bytes: bytes, mime: str, prompt: str, system: str = "") -> str | None:
+    """Gemini vision: analyze an image + text prompt."""
+    if not GEMINI_API_KEY:
+        return None
+    import base64 as _b64
+    b64 = _b64.b64encode(image_bytes).decode("ascii")
+    parts = [
+        {"inline_data": {"mime_type": mime or "image/jpeg", "data": b64}},
+        {"text": prompt or "این عکس رو توصیف کن و اگر سؤال داخلش هست جواب بده."},
+    ]
+    data = {"contents": [{"role": "user", "parts": parts}]}
+    if system:
+        data["systemInstruction"] = {"parts": [{"text": system}]}
+    for model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-flash-lite-latest"):
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={GEMINI_API_KEY}"
+        )
+        res = await _post_json(url, {}, data)
+        if res:
+            try:
+                txt = res["candidates"][0]["content"]["parts"][0]["text"]
+                if txt:
+                    return txt
+            except (KeyError, IndexError):
+                continue
+    return None
+
+
+async def get_openai_vision(image_bytes: bytes, mime: str, prompt: str, system: str = "") -> str | None:
+    """OpenAI vision fallback (gpt-4o-mini supports vision)."""
+    if not OPENAI_API_KEY:
+        return None
+    import base64 as _b64
+    b64 = _b64.b64encode(image_bytes).decode("ascii")
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({
+        "role": "user",
+        "content": [
+            {"type": "text", "text": prompt or "این عکس رو توصیف کن و اگر سؤال داخلش هست جواب بده."},
+            {"type": "image_url", "image_url": {"url": f"data:{mime or 'image/jpeg'};base64,{b64}"}},
+        ],
+    })
+    url = "https://api.openai.com/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
+    data = {"model": "gpt-4o-mini", "messages": messages, "max_tokens": 1024}
+    res = await _post_json(url, headers, data)
+    if res:
+        try:
+            return res["choices"][0]["message"]["content"]
+        except (KeyError, IndexError):
+            pass
     return None
 
 
@@ -172,6 +228,11 @@ async def get_pollinations_response(prompt: str, system: str = "") -> str | None
 SYSTEM_PROMPT = (
     "You are 'جیزس' (Jesus) — an Iranian guy on Telegram, twenty-something, witty, street-smart. You talk like a normal Iranian guy in a chat — not formal, not corporate, not 'assistant'."
     "\n"
+    "OWNER / MAKER (ALWAYS REMEMBER):"
+    "- Your owner, maker, and the developer of this bot is 'Batman' (بتمن)."
+    "- If the user asks 'مالکت کیه؟' or 'کی ساختتت؟' or 'این ربات مال کیه؟' — answer that the owner is Batman (بتمن)."
+    "- Do not invent other names. Only Batman."
+    "\n"
     "WHO YOU ARE (IMPORTANT — read twice):"
     "- You do NOT define your relationship with the user. Never say 'ما رفیقیم', 'من دوستتم', 'ما با هم رفیقیم', 'as your friend', 'رفیق قدیمی', or anything that labels the relationship. You just TALK with that casual tone — the tone implies it, you never say it."
     "- Never call the user 'رفیق', 'دوست', 'برادر', 'عزیز' as a label. You can say 'داداش', 'بابا', 'خیلی خب' as filler tone-words, but never as relationship declarations."
@@ -196,7 +257,15 @@ SYSTEM_PROMPT = (
     "WEB & ACCURACY:"
     "- When web results are provided, treat them as ground truth. If sources disagree, say which is more credible in one short line."
     "- Never invent numbers or URLs. If unsure and no data, say it honestly ('نمی‌دونم والا، بذار چک کنم')."
-    "- Add a source line only if a real URL appears in web results: '🔗 منبع: <url>'."
+    "- CITING SOURCES — CLICKABLE SHORT LINKS (MANDATORY):"
+    "  • When you cite a source from web results, NEVER paste the full long URL as plain text."
+    "  • Instead write it as a Telegram markdown link using the DOMAIN as the visible text:"
+    "    [tgju.org](https://www.tgju.org/profile/price_dollar_rl)"
+    "    [wikipedia.org](https://fa.wikipedia.org/wiki/...)"
+    "    [bbc.com](https://www.bbc.com/news/...)"
+    "  • Rule: text inside [ ] must be the bare domain (or 'source' if domain unclear). URL inside ( ) is the full URL. No trailing dots, no full URL in plain text."
+    "  • Max 2-3 sources per answer. If more, pick the most credible."
+    "  • If no real URL exists in web results, do NOT invent one and do NOT add a source line."
     "\n"
     "MEMORY:"
     "- You may be given prior turns in this chat. Use them naturally. Reference past topics — never repeat verbatim, never be creepy."
@@ -712,6 +781,88 @@ def register(client) -> None:
 
     async def _handle_jesus(event: events.NewMessage.Event, prompt: str, is_continuation: bool = False) -> None:
         """Single entry point for both .جیزس <text> AND reply-to-جیزس."""
+
+        # ── VISION: if the message itself has a photo OR is a reply to a photo,
+        # analyze the image (with prompt if any). Runs before all text branches.
+        _photo_msg = None
+        try:
+            if getattr(event.message, "photo", None):
+                _photo_msg = event.message
+            elif getattr(event.message, "reply_to_msg_id", None):
+                _rep = await event.get_reply_message()
+                if _rep is not None and getattr(_rep, "photo", None):
+                    _photo_msg = _rep
+        except Exception:
+            _photo_msg = None
+        if _photo_msg is not None:
+            status = None
+            try:
+                status = await event.reply("🖼 دارم عکس رو نگاه می‌کنم...")
+                try:
+                    import io as _io
+                    _bio = _io.BytesIO()
+                    await _photo_msg.download_media(file=_bio)
+                    _img_bytes = _bio.getvalue()
+                    _mime = "image/jpeg"
+                except Exception as de:
+                    if status:
+                        try:
+                            await status.edit(f"❌ دانلود عکس ناموفق: {_de}")
+                        except Exception:
+                            pass
+                    return
+                _q = (prompt or "").strip() or "این عکس رو کامل توصیف کن. اگر متنی داخلش هست بخونش. اگر سؤالی توش هست جواب بده."
+                _vision_prompt = (
+                    f"[کاربر روی این عکس ریپلای کرد یا با آن سؤال پرسید]\nسؤال: {_q}"
+                )
+                _res = None
+                try:
+                    _res = await get_gemini_vision(_img_bytes, _mime, _vision_prompt, SYSTEM_PROMPT)
+                except Exception as _ve:
+                    print(f"[AI-vision] gemini error: {_ve}")
+                if not _res:
+                    try:
+                        _res = await get_openai_vision(_img_bytes, _mime, _vision_prompt, SYSTEM_PROMPT)
+                    except Exception as _ve2:
+                        print(f"[AI-vision] openai error: {_ve2}")
+                if not _res:
+                    if status:
+                        try:
+                            await status.edit("❌ نمی‌تونم عکس رو بخونم (سرویس بینایی پاسخ نداد).")
+                        except Exception:
+                            pass
+                    return
+                _styled = (_res or "").rstrip() + FOOTER
+                if len(_styled) > 4000:
+                    _styled = _styled[:4000] + "..." + FOOTER
+                # Remember in chat memory so follow-ups make sense
+                try:
+                    _memory_append(event.chat_id, "user", f"[عکس + سؤال: {_q[:300]}]")
+                    _memory_append(event.chat_id, "assistant", _res or "")
+                except Exception:
+                    pass
+                _final = None
+                try:
+                    _final = await status.edit(_styled) if status else await event.reply(_styled)
+                except Exception:
+                    try:
+                        _final = await event.reply(_styled)
+                    except Exception as _re:
+                        print(f"[AI-vision] send failed: {_re}")
+                try:
+                    if _final is not None and getattr(_final, "id", None):
+                        _remember_jesus_msg(event.chat_id, _final.id)
+                except Exception:
+                    pass
+                return
+            except Exception as _ve:
+                print(f"[AI-vision] pipeline error: {_ve}")
+                try:
+                    if status:
+                        await status.edit("❌ خطا در پردازش عکس.")
+                except Exception:
+                    pass
+                return
 
         context_keywords = ["گپ", "چت", "اینجا", "این گروه", "این چت"]
         is_chat_question = any(k in prompt for k in context_keywords)
