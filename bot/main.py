@@ -417,7 +417,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
         else:
             await callback.answer(f"❌ خطا در بروزرسانی: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status"))
+@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("curse_pack_show:") | F.data.startswith("curse_pack_add:") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
     # ---- Panel ownership guard (extract owner from callback_data) ----
@@ -1264,7 +1264,114 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
-    if data_str == "tool_enemies_info" or data_str.startswith("enemy_del:"):
+    if data_str.startswith("curse_pack_show:"):
+        try:
+            n = int(data_str.split(":", 1)[1])
+        except Exception:
+            await callback.answer("شمارهٔ پک نامعتبر", show_alert=True)
+            return
+        try:
+            from selfbot.plugins.curse_packs import CURSE_PACKS
+        except Exception as e:
+            await callback.answer(f"پک‌ها بارگذاری نشد: {e}", show_alert=True)
+            return
+        pack = CURSE_PACKS.get(n)
+        if not pack:
+            await callback.answer("این پک وجود ندارد", show_alert=True)
+            return
+        try:
+            from bot.database import get_curses
+            _existing = set(await get_curses(callback.from_user.id))
+        except Exception:
+            _existing = set()
+        already = sum(1 for t in pack if t in _existing)
+        total = len(pack)
+        lines = [
+            f"📦 <b>پک {n}</b> — {total} فحش آماده",
+            f"📊 از این تعداد، <b>{already}</b> در لیست شما موجود است.",
+            "",
+            "<b>محتوای پک:</b>",
+        ]
+        for i, t in enumerate(pack, 1):
+            mark = "✅" if t in _existing else "•"
+            lines.append(f"{mark} {i}. <blockquote>{t}</blockquote>")
+        lines.append("")
+        lines.append(f"برای افزودن کل پک: <code>.اضافه کردن پک {n}</code>")
+        btn_text = "✅ همه در لیست موجود است" if already >= total else f"➕ افزودن پک {n} به لیست"
+        kb_rows = []
+        if already < total:
+            kb_rows.append([InlineKeyboardButton(
+                text=btn_text,
+                callback_data=_cb(f"curse_pack_add:{n}", callback.from_user.id),
+                style="success",
+            )])
+        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت به دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id), style="primary")])
+        try:
+            await _edit_panel(callback, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb_rows))
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str.startswith("curse_pack_add:"):
+        try:
+            n = int(data_str.split(":", 1)[1])
+        except Exception:
+            await callback.answer("شمارهٔ پک نامعتبر", show_alert=True)
+            return
+        try:
+            from selfbot.plugins.curse_packs import CURSE_PACKS
+        except Exception as e:
+            await callback.answer(f"پک‌ها بارگذاری نشد: {e}", show_alert=True)
+            return
+        pack = CURSE_PACKS.get(n)
+        if not pack:
+            await callback.answer("این پک وجود ندارد", show_alert=True)
+            return
+        from bot.database import add_curse, get_curses
+        try:
+            existing = set(await get_curses(callback.from_user.id))
+        except Exception:
+            existing = set()
+        added = 0
+        skipped = 0
+        for t in pack:
+            if t in existing:
+                skipped += 1
+                continue
+            try:
+                await add_curse(callback.from_user.id, t)
+                added += 1
+            except Exception:
+                skipped += 1
+        await callback.answer(f"✅ {added} فحش اضافه شد ({skipped} تکراری)", show_alert=True)
+        # Redirect to pack view (refresh counts)
+        try:
+            await callback.answer()
+        except Exception:
+            pass
+        # Show the pack again
+        try:
+            from bot.database import get_curses as _gc
+            _existing2 = set(await _gc(callback.from_user.id))
+            already = sum(1 for t in pack if t in _existing2)
+            total = len(pack)
+            lines = [
+                f"📦 <b>پک {n}</b> — {total} فحش آماده",
+                f"📊 از این تعداد، <b>{already}</b> در لیست شما موجود است.",
+                "",
+                "<b>محتوای پک:</b>",
+            ]
+            for i, t in enumerate(pack, 1):
+                mark = "✅" if t in _existing2 else "•"
+                lines.append(f"{mark} {i}. <blockquote>{t}</blockquote>")
+            kb_rows = [[InlineKeyboardButton(text="🔙 بازگشت به دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id), style="primary")]]
+            await _edit_panel(callback, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb_rows))
+        except Exception:
+            pass
+        return
+
+    if data_str == "tool_enemies_info" or data_str.startswith("enemy_del:") or data_str.startswith("curse_pack_show:"):
         from bot.database import get_enemies, remove_enemy
         _removed = False
         if data_str.startswith("enemy_del:"):
@@ -1279,6 +1386,20 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             enemies = await get_enemies(callback.from_user.id)
         except Exception:
             enemies = []
+        # Curse packs state
+        try:
+            from selfbot.plugins.curse_packs import CURSE_PACKS
+        except Exception:
+            CURSE_PACKS = {}
+        try:
+            from bot.database import get_curses
+            _curses = await get_curses(callback.from_user.id)
+            _curse_set = set(_curses)
+            _curse_count = len(_curses)
+        except Exception:
+            _curse_set = set()
+            _curse_count = 0
+
         lines = [
             "☠️ <b>بخش دشمنان</b>",
             "",
@@ -1288,22 +1409,57 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "1️⃣ روی پیام شخص ریپلای کن و بزن <code>.تنظیم دشمن</code>",
             "💡 یا بدون ریپلای: <code>.تنظیم دشمن @username</code> یا <code>.تنظیم دشمن 123456789</code>",
             "2️⃣ فحش دلخواه اضافه کن: <code>.افزودن فحش [متن]</code>",
-            "3️⃣ باقی‌اش را به ما بسپارید.",
+            "3️⃣ یا یک پک آمادهٔ ۲۰تایی اضافه کن: <code>.اضافه کردن پک 1</code> (پک‌های ۱، ۲، ۳)",
+            "4️⃣ باقی‌اش را به ما بسپارید.",
             "",
             "<b>✏️ حذف دشمن:</b> با <code>.حذف دشمن @user</code> یا ریپلای + <code>.حذف دشمن</code>",
             "<b>🧹 پاکسازی فحش‌ها:</b> <code>.پاکسازی لیست فحش</code>",
+            "",
+            f"<b>📜 تعداد فحش‌های فعلی شما:</b> {_curse_count}",
             "",
         ]
         if enemies:
             lines.append(f"<b>👥 لیست دشمنان شما ({len(enemies)}):</b>")
         else:
             lines.append("<b>👥 لیست دشمنان شما:</b> هنوز خالی است.")
-        kb_rows = [[InlineKeyboardButton(text="📜 فحش‌های من", callback_data=_cb("curse_list", callback.from_user.id))]]
+
+        kb_rows = [[InlineKeyboardButton(text="📜 فحش‌های من", callback_data=_cb("curse_list", callback.from_user.id), style="primary")]]
+
+        # Pack buttons — one per row so labels fit well
+        if CURSE_PACKS:
+            pack_labels = []
+            for n in sorted(CURSE_PACKS.keys()):
+                pack_texts = CURSE_PACKS[n]
+                already = sum(1 for t in pack_texts if t in _curse_set)
+                total = len(pack_texts)
+                if already >= total:
+                    tag = "✅"
+                    style = "success"
+                elif already > 0:
+                    tag = f"{already}/{total}"
+                    style = "primary"
+                else:
+                    tag = "➕"
+                    style = "success"
+                pack_labels.append((n, tag, total, style))
+            row = []
+            for n, tag, total, style in pack_labels:
+                row.append(InlineKeyboardButton(
+                    text=f"📦 پک {n} ({tag})",
+                    callback_data=_cb(f"curse_pack_show:{n}", callback.from_user.id),
+                    style=style,
+                ))
+                if len(row) == 3:
+                    kb_rows.append(row)
+                    row = []
+            if row:
+                kb_rows.append(row)
+
         for e in enemies[:30]:
             nm = e["enemy_name"] or "نامشخص"
-            kb_rows.append([InlineKeyboardButton(text=f"🗑 {nm} ({e['enemy_id']})", callback_data=_cb(f"enemy_del:{e['enemy_id']}", callback.from_user.id))])
-        kb_rows.append([InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("tool_enemies_info", callback.from_user.id))])
-        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))])
+            kb_rows.append([InlineKeyboardButton(text=f"🗑 {nm} ({e['enemy_id']})", callback_data=_cb(f"enemy_del:{e['enemy_id']}", callback.from_user.id), style="danger")])
+        kb_rows.append([InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("tool_enemies_info", callback.from_user.id), style="primary")])
+        kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")])
         kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
         info_text = "\n".join(lines)
         try:

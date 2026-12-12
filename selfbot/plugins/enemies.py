@@ -147,6 +147,57 @@ def register(client) -> None:
         except Exception as e:
             await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
 
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}اضافه کردن پک\s*(\d+)?$"))
+    async def add_pack(event: events.NewMessage.Event) -> None:
+        uid = await _own_id()
+        if not uid:
+            return
+        arg = (event.pattern_match.group(1) or "").strip()
+        try:
+            from selfbot.plugins.curse_packs import CURSE_PACKS, get_pack
+        except Exception as e:
+            await event.edit(f"❌ پک‌ها بارگذاری نشد: <code>{e}</code>", parse_mode="html")
+            return
+        if not arg:
+            lines = ["📦 <b>پک‌های آمادهٔ فحش</b>", ""]
+            for n in sorted(CURSE_PACKS.keys()):
+                lines.append(f"• پک <b>{n}</b> — {len(CURSE_PACKS[n])} فحش")
+            lines.append("")
+            lines.append("برای افزودن: <code>.اضافه کردن پک 1</code>")
+            await event.edit("\n".join(lines), parse_mode="html")
+            return
+        if not arg.isdigit():
+            await event.edit("❌ شمارهٔ پک باید عدد باشد. مثال: <code>.اضافه کردن پک 1</code>", parse_mode="html")
+            return
+        n = int(arg)
+        pack = get_pack(n)
+        if not pack:
+            await event.edit(f"❌ پک {n} وجود ندارد. پک‌های موجود: {', '.join(str(k) for k in sorted(CURSE_PACKS.keys()))}", parse_mode="html")
+            return
+        from bot.database import add_curse, get_curses
+        added = 0
+        skipped = 0
+        try:
+            existing = set(await get_curses(uid))
+        except Exception:
+            existing = set()
+        for text in pack:
+            if text in existing:
+                skipped += 1
+                continue
+            try:
+                await add_curse(uid, text)
+                added += 1
+            except Exception:
+                skipped += 1
+        await event.edit(
+            f"✅ <b>پک {n} اضافه شد</b>\n\n"
+            f"➕ افزوده‌شده: <b>{added}</b>\n"
+            f"⏭ تکراری/رد‌شده: <b>{skipped}</b>\n\n"
+            f"حالا هر پیام از دشمنان با یک فحش از این لیست پاسخ داده می‌شود.\n\n{SIGNATURE}",
+            parse_mode="html",
+        )
+
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}افزودن فحش (.+)$"))
     async def add_curse(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
