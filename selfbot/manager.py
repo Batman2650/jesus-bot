@@ -166,9 +166,12 @@ async def start_user_client(user_id, session_string, force_claim=False):
     LAST_START_ERRORS.pop(user_id, None)
     if user_id in ACTIVE_CLIENTS:
         client = ACTIVE_CLIENTS[user_id]
-        if client.is_connected():
+        if client.is_connected() and await _is_alive(client):
+            # Truly healthy — nothing to do.
             return
-        # Exists but disconnected -> force reconnect
+        # Exists but disconnected OR half-dead -> force full restart so the
+        # panel's \"روشن\" button never lies about the state.
+        log.warning(f"[SELF-HEAL] user {user_id} client was half-dead/disconnected; restarting")
         await stop_user_client(user_id)
     if not session_string:
         LAST_START_ERRORS[user_id] = "سشن خالی است (دوباره «✨ ساخت سلف» را انجام دهید)"
