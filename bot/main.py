@@ -202,218 +202,6 @@ def _normalize_code(raw: str) -> str:
     s = "".join(ch for ch in s if ch.isdigit())
     return s
 
-@dp.message(F.photo, F.caption.startswith("PANEL_TEMPLATE"))
-async def on_panel_template_photo(message: Message):
-    """Receive a template photo pushed by a selfbot with caption:
-       PANEL_TEMPLATE uid=<id> circle=<x,y,r>
-    """
-    text = (message.caption or "").strip()
-    import re as _r, io as _io
-    m = _r.search(r"uid=(\d+)", text)
-    if not m:
-        return
-    uid = int(m.group(1))
-    cm = _r.search(r"circle=([\d.,]+)", text)
-    circle = cm.group(1) if cm else None
-    try:
-        file_id = message.photo[-1].file_id
-        tg_file = await bot.get_file(file_id)
-        bio = _io.BytesIO()
-        await bot.download_file(tg_file.file_path, destination=bio)
-        data = bio.getvalue()
-    except Exception as e:
-        logging.warning(f"[PANEL] download template failed: {e}")
-        return
-    from bot.thumb import push_template, invalidate
-    push_template(data, circle or "0.17,0.5,0.37")
-    invalidate()  # force fresh thumbnails for every user
-    try:
-        import base64 as _b64
-        from bot.database import save_panel_global_template
-        await save_panel_global_template(
-            _b64.b64encode(data).decode("ascii"),
-            circle or "0.17,0.5,0.37",
-        )
-    except Exception as e:
-        logging.warning(f"[PANEL] persist template failed: {e}")
-    logging.info(f"[PANEL] global template updated (pushed by {uid})")
-
-@dp.message(F.photo | F.document)
-async def on_live_template_photo(message: Message):
-    caption = (message.caption or message.text or "").strip().lower()
-    if "live_template" not in caption:
-        return
-
-    if ADMIN_ID != 0 and message.from_user.id != ADMIN_ID:
-        await message.reply("⚠️ فقط ادمین (ADMIN_ID) می‌تواند قالب پنل زنده را تغییر دهد.")
-        return
-
-    import io as _io, base64 as _b64
-    try:
-        if message.photo:
-            file_id = message.photo[-1].file_id
-        elif message.document:
-            file_id = message.document.file_id
-        else:
-            return
-        tg_file = await bot.get_file(file_id)
-        bio = _io.BytesIO()
-        await bot.download_file(tg_file.file_path, destination=bio)
-        data = bio.getvalue()
-        from bot.database import save_live_template
-        b64 = _b64.b64encode(data).decode("ascii")
-        await save_live_template(b64)
-        from bot.live_panel import invalidate_live_template
-        invalidate_live_template()
-        await message.reply("✅ قالب پنل زنده با موفقیت ذخیره و اعمال شد.")
-    except Exception as e:
-        await message.reply(f"❌ خطا در ذخیره قالب: {e}")
-
-
-_THUMB_BUILDING = {}  # user_id -> asyncio.Task
-
-
-def _schedule_thumb_build(user_id):
-    """Kick off thumbnail generation in the background if not already running.
-
-    Inline queries must return within a second or two, so we never block on the
-    upload. The first `.پنل` after a change triggers the build; subsequent ones
-    read the cached file_id and show the image instantly."""
-    existing = _THUMB_BUILDING.get(user_id)
-    if existing and not existing.done():
-        return existing
-
-    async def _runner():
-        try:
-            await _ensure_thumb_file_id(user_id)
-        except Exception as e:
-            logging.warning(f"[PANEL] background thumb build failed: {e}")
-        finally:
-            _THUMB_BUILDING.pop(user_id, None)
-
-    task = asyncio.create_task(_runner())
-    _THUMB_BUILDING[user_id] = task
-    return task
-
-
-async def build_thumb_bytes(user_id) -> bytes | None:
-    """Compose the panel thumbnail and return JPEG bytes (or None on failure).
-
-    Steps are logged individually so failures are easy to diagnose in Render logs.
-    """
-    import base64 as _b64
-    import io as _io
-    from bot.thumb import (
-        get_template, get_avatar, set_avatar, compose_thumb, push_template,
-    )
-    tmpl = None
-    circle = None
-    # 1) Operator template from DB (survives restarts)
-    try:
-        from bot.database import get_panel_global_template
-        tb, cir = await get_panel_global_template()
-        if tb:
-            tmpl = _b64.b64decode(tb)
-            circle = cir
-            push_template(tmpl, circle)
-            logging.info("[PANEL] template loaded from DB (%d bytes, circle=%s)", len(tmpl), circle)
-        else:
-            logging.info("[PANEL] no operator template in DB; using built-in default")
-    except Exception as e:
-        logging.warning("[PANEL] DB template load failed: %s: %s", type(e).__name__, e)
-    # 2) Fallback: memory/env/file/default
-    if not tmpl:
-        try:
-            tmpl, circle = get_template()
-            logging.info("[PANEL] template from fallback (%d bytes, circle=%s)", len(tmpl or b""), circle)
-        except Exception as e:
-            logging.error("[PANEL] template fallback failed: %s: %s", type(e).__name__, e)
-            return None
-    if not tmpl:
-        logging.error("[PANEL] no template available; aborting")
-        return None
-    # 3) Avatar
-    av = get_avatar(user_id)
-    if not av:
-        try:
-            photos = await bot.get_user_profile_photos(user_id, limit=1)
-            logging.info("[PANEL] uid=%s profile photos=%s", user_id, photos.total_count)
-            if photos.total_count > 0:
-                pid = photos.photos[0][-1].file_id
-                tgf = await bot.get_file(pid)
-                avio = _io.BytesIO()
-                await bot.download_file(tgf.file_path, destination=avio)
-                av = avio.getvalue()
-                set_avatar(user_id, av)
-                logging.info("[PANEL] avatar downloaded for uid=%s (%d bytes)", user_id, len(av))
-        except Exception as e:
-            logging.warning("[PANEL] avatar fetch failed: %s: %s", type(e).__name__, e)
-    # 4) Compose
-    try:
-        composed = compose_thumb(tmpl, av, circle)
-        logging.info("[PANEL] composed thumbnail for uid=%s (%d bytes)", user_id, len(composed))
-    except Exception as e:
-        logging.error("[PANEL] compose failed: %s: %s", type(e).__name__, e)
-        return None
-    # 5) Publish over HTTPS (preferred) and/or upload for a file_id (fallback)
-    try:
-        from bot.thumb import register_url_thumb, set_url_for_user
-        url = register_url_thumb(user_id, composed)
-        if url:
-            set_url_for_user(user_id, url)
-            logging.info("[PANEL] thumbnail URL ready: %s", url)
-        else:
-            logging.info("[PANEL] no public URL configured; relying on file_id")
-    except Exception as e:
-        logging.warning("[PANEL] URL registration failed: %s: %s", type(e).__name__, e)
-    return composed
-
-
-async def _ensure_thumb_file_id(user_id) -> str | None:
-    """Build the thumbnail and upload it to Telegram to obtain a file_id.
-
-    We ALWAYS upload (never rely on an external photo_url) because Telegram's
-    servers fetch photo_url via cURL; a slow/asleep Render URL or a network
-    block on Telegram's side makes the whole inline send fail with
-    'Failure while fetching the webpage with cURL'."""
-    from bot.thumb import cached_file_id, set_file_id, set_thumb
-    fid = cached_file_id(user_id)
-    if fid:
-        return fid
-    composed = await build_thumb_bytes(user_id)
-    if not composed:
-        logging.warning("[PANEL] thumb build returned no bytes for uid=%s", user_id)
-        return None
-    set_thumb(user_id, composed)
-    # Upload to get a reusable file_id that Telegram can serve directly.
-    from aiogram.types import BufferedInputFile
-    targets = [user_id]
-    if ADMIN_ID and ADMIN_ID not in targets:
-        targets.append(ADMIN_ID)
-    last_err = None
-    for target in targets:
-        try:
-            sent = await bot.send_photo(
-                chat_id=target,
-                photo=BufferedInputFile(composed, filename="thumb.jpg"),
-                disable_notification=True,
-            )
-            fid = sent.photo[-1].file_id
-            set_file_id(user_id, fid)
-            logging.info("[PANEL] thumb uploaded to %s (file_id ok)", target)
-            try:
-                await sent.delete()
-            except Exception:
-                pass
-            return fid
-        except Exception as e:
-            last_err = e
-            logging.warning("[PANEL] thumb upload to %s failed: %s: %s", target, type(e).__name__, e)
-            continue
-    logging.error("[PANEL] thumb upload error: %s", last_err)
-    return None
-
-
 def _btn(label, data, user_id, style="normal", color=None):
     """Build an inline button with Telegram native button colors (Bot API 9.4+).
 
@@ -570,36 +358,7 @@ async def inline_panel(query: InlineQuery):
     if query.query == "panel" or query.query == "پنل":
         user_id = query.from_user.id
         
-        # Fallback to text article (guaranteed to work)
-        try:
-            balance = await asyncio.wait_for(get_yaqoot(user_id), timeout=2.0)
-        except asyncio.TimeoutError:
-            balance = 0
-        thumb_url = None
-        thumb_fid = None
-        try:
-            from bot.thumb import cached_file_id as _cached_fid, get_url_for_user
-            thumb_url = get_url_for_user(user_id)
-            thumb_fid = _cached_fid(user_id)
-        except Exception as e:
-            logging.debug(f"[PANEL] thumb cache read: {e}")
-
-        # NEVER block the inline query on thumbnail generation. Telegram gives
-        # inline bots only ~10s; composing + uploading a template thumbnail can
-        # easily exceed that on Render and make the whole `.پنل` fail with an
-        # empty response. Build it in the background instead; the FIRST panel
-        # opens as a text card and the next one (or a refresh) shows the photo.
-        if not thumb_url and not thumb_fid:
-            try:
-                _schedule_thumb_build(user_id)
-            except Exception as e:
-                logging.debug(f"[PANEL] background thumb schedule failed: {e}")
-
-        # NEVER pass an external photo_url to Telegram: its servers fetch it
-        # with cURL and a slow/asleep URL breaks the inline send entirely.
-        # Use only the Telegram-hosted file_id.
-        safe_thumb_url = None
-
+        # Text-only panel (thumbnails removed to save DB/RAM).
         text, kb = _panel_landing(user_id)
 
         # Strip style from buttons for inline compatibility
@@ -616,98 +375,23 @@ async def inline_panel(query: InlineQuery):
         clean_kb = InlineKeyboardMarkup(inline_keyboard=clean_rows)
         clean_kb = _strip_live_buttons(clean_kb)
 
-        results_out = []
-        # Prefer the composed PHOTO panel (template + user's avatar) so the
-        # operator's configured image is actually what gets sent.
-        photo_result = None
-        if thumb_fid:
-            try:
-                photo_kwargs = {
-                    "id": hashlib.md5((text + "|photo").encode()).hexdigest(),
-                    "photo_file_id": thumb_fid,
-                    "caption": text,
-                    "parse_mode": "Markdown",
-                    "reply_markup": clean_kb,
-                    "title": "پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
-                    "description": "برای ارسال پنل کلیک کنید",
-                }
-                photo_result = InlineQueryResultPhoto(**photo_kwargs)
-            except Exception as e:
-                logging.debug(f"[PANEL] photo result build failed: {e}")
-                photo_result = None
-        if photo_result is not None:
-            results_out.append(photo_result)
-
-        # Text fallback (always available)
         article_result = InlineQueryResultArticle(
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
             description="برای ارسال پنل کلیک کنید",
-            thumbnail_url=safe_thumb_url,
-            thumbnail_file_id=(thumb_fid if not safe_thumb_url else None),
             input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
             reply_markup=clean_kb
         )
-        results_out.append(article_result)
-
         try:
-            await query.answer(results_out, cache_time=0, is_personal=True)
+            await query.answer([article_result], cache_time=0, is_personal=True)
         except Exception as _ans_err:
             logging.warning(f"[PANEL] inline answer failed: {type(_ans_err).__name__}: {_ans_err}")
             try:
-                # Last resort: return the plain article without thumbnail
-                fallback = InlineQueryResultArticle(
-                    id=hashlib.md5(text.encode()).hexdigest(),
-                    title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
-                    description="برای ارسال پنل کلیک کنید",
-                    input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
-                    reply_markup=clean_kb,
-                )
-                await query.answer([fallback], cache_time=0, is_personal=True)
+                await query.answer([article_result], cache_time=0)
             except Exception as _ans_err2:
                 logging.warning(f"[PANEL] inline fallback answer failed: {type(_ans_err2).__name__}: {_ans_err2}")
     else:
         await query.answer([], cache_time=0)
-
-
-
-@dp.message(Command("thumbdiag"))
-async def cmd_thumbdiag(message: Message):
-    """Admin diagnostic: report each step of the thumbnail pipeline."""
-    if message.from_user.id != ADMIN_ID:
-        return
-    parts = (message.text or "").split()
-    target = message.from_user.id
-    if len(parts) >= 2:
-        try:
-            target = int(parts[1])
-        except ValueError:
-            pass
-    from bot.thumb import cached_file_id
-    lines = [f"🔎 Diagnostic for uid={target}"]
-    try:
-        fid = cached_file_id(target)
-        lines.append(f"1) cached file_id: {fid or 'NONE'}")
-    except Exception as e:
-        lines.append(f"1) cached file_id ERROR: {e}")
-    blob = await build_thumb_bytes(target)
-    lines.append(f"2) composed: {len(blob) if blob else 'NONE'} bytes")
-    if blob:
-        try:
-            from aiogram.types import BufferedInputFile
-            sent = await bot.send_photo(
-                chat_id=message.chat.id,
-                photo=BufferedInputFile(blob, filename="thumb.jpg"),
-                disable_notification=True,
-                caption=f"thumbnail for uid={target}",
-            )
-            lines.append(f"3) uploaded file_id: {sent.photo[-1].file_id[:40]}...")
-            import os as _os2
-            url_base = (_os2.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
-            lines.append(f"4) RENDER_EXTERNAL_URL: {url_base or 'NOT SET'}")
-        except Exception as e:
-            lines.append(f"3) upload ERROR: {type(e).__name__}: {e}")
-    await message.answer("\n".join(lines))
 
 
 @dp.callback_query(F.data.startswith("refresh_panel"))
@@ -2088,44 +1772,6 @@ async def cmd_charge(message: Message):
         await bot.send_message(target_id, msg, parse_mode="Markdown")
     except Exception:
         pass
-
-@dp.message(F.photo, F.from_user.id == ADMIN_ID, ~F.caption.startswith("PANEL_TEMPLATE"))
-async def admin_set_panel_template(message: Message):
-    """Admin sends a photo (optionally with caption `circle=x,y,r`) to install the
-    global panel template. No user-side setup required."""
-    import io as _io, re as _r
-    caption = (message.caption or "").strip()
-    m = _r.search(r"circle=([\d.,]+)", caption)
-    circle = m.group(1) if m else None
-    try:
-        file_id = message.photo[-1].file_id
-        tg_file = await bot.get_file(file_id)
-        bio = _io.BytesIO()
-        await bot.download_file(tg_file.file_path, destination=bio)
-        data = bio.getvalue()
-    except Exception as e:
-        await message.answer(f"❌ دانلود قالب ناموفق: {e}")
-        return
-    from bot.thumb import push_template, invalidate
-    push_template(data, circle or "0.17,0.5,0.37")
-    invalidate()
-    try:
-        import base64 as _b64
-        from bot.database import save_panel_global_template
-        await save_panel_global_template(
-            _b64.b64encode(data).decode("ascii"),
-            circle or "0.17,0.5,0.37",
-        )
-        saved_note = "در دیتابیس ذخیره شد (بعد از ری‌استارت هم می‌ماند)."
-    except Exception as e:
-        saved_note = f"⚠️ ذخیره در دیتابیس ناموفق: {e}"
-    await message.answer(
-        "✅ قالب پنل ثبت شد.\n"
-        f"دایره: {circle or '0.17,0.5,0.37'}\n"
-        f"{saved_note}\n\n"
-        "برای تغییر جای دایره، دوباره عکس را با کپشن circle=x,y,r بفرست.",
-    )
-
 
 @dp.message(F.text == "⚙️ مدیریت سلف")
 async def cb_manage_self(message: Message):

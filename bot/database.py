@@ -144,6 +144,21 @@ async def init_db():
                     value TEXT
                 )
             ''')
+            # ── DB memory cleanup: thumbnail/live-template storage is no longer used ──
+            # Delete legacy global_settings rows that used to hold base64 template images.
+            try:
+                await conn.execute(
+                    "DELETE FROM global_settings WHERE key IN "
+                    "('panel_template_b64', 'panel_template_circle', 'live_template')"
+                )
+            except Exception:
+                pass
+            # Drop the legacy per-user thumbnail columns (never used, just wasted bytes).
+            try:
+                await conn.execute('ALTER TABLE users DROP COLUMN IF EXISTS panel_thumb_template')
+                await conn.execute('ALTER TABLE users DROP COLUMN IF EXISTS panel_thumb_circle')
+            except Exception:
+                pass
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
@@ -686,17 +701,6 @@ async def deactivate_user(user_id):
 
 
 
-async def save_live_template(b64_data):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute("INSERT INTO global_settings (key, value) VALUES ('live_template', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", b64_data)
-
-async def get_live_template():
-    await init_db()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow("SELECT value FROM global_settings WHERE key = 'live_template'")
-        return row['value'] if row else None
-
 async def set_panel_chat_id(user_id, chat_id):
     await init_db()
     async with pool.acquire() as conn:
@@ -912,19 +916,6 @@ async def get_global_setting(key, default=None):
         row = await conn.fetchrow('SELECT value FROM global_settings WHERE key = $1', key)
         return row['value'] if row and row['value'] is not None else default
 
-
-async def get_panel_global_template():
-    """Return (base64_template, circle) or (None, None)."""
-    tb = await get_global_setting('panel_template_b64')
-    if not tb:
-        return None, None
-    circle = await get_global_setting('panel_template_circle', '0.17,0.5,0.37')
-    return tb, circle
-
-
-async def save_panel_global_template(b64, circle):
-    await set_global_setting('panel_template_b64', b64)
-    await set_global_setting('panel_template_circle', circle or '0.17,0.5,0.37')
 
 async def get_panel_chat_id(user_id):
     await init_db()
