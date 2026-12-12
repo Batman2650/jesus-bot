@@ -76,11 +76,25 @@ def register(client) -> None:
             if not text and not getattr(event.message, "reply_markup", None):
                 return
 
-            # NEVER treat a fridge page as a fishing catch: Meowie lists fish
-            # with "(خام)" / "(پخته)" states there, and clicking the sell mode
-            # immediately would sell RAW fish before the fridge plugin can cook
-            # it. The fridge plugin handles its own page.
-            if "(خام)" in text or "(پخته)" in text or "یخچال" in text:
+            # NEVER treat a fridge page as a fishing catch. Meowie's fridge LIST
+            # page has a «❄️ یخچال میویی» header; its DETAIL page (after clicking
+            # a fish) has these fields that a normal catch never has:
+            #   «سطح :»  «وزن :»  «ارزش :»  «ارزش غذایی :»  «(پخته شده 🐟)»
+            # The older check only matched exact «(خام)»/«(پخته)» strings, which
+            # miss decorated states like «(خام 🐟)» / «(پخته شده 🐟)» — that is
+            # how the fishing handler ended up selling RAW fish before fridge.py
+            # could cook it. Match broadly and unforgivingly.
+            fridge_markers = (
+                "یخچال",
+                "ارزش غذایی",
+                "ارزش :",
+                "وزن :",
+                "سطح :",
+                "پخته شده",
+                "(خام",
+            )
+            if any(marker in text for marker in fridge_markers):
+                print(f"[FISH] skipping fridge page (contains marker): {text[:60]!r}")
                 return
 
             from selfbot.plugins.fish_actions import detect_rarity, try_click_now

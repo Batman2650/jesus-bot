@@ -48,13 +48,18 @@ async def billing_loop():
                     new_bal = bal - 2
                     if new_bal <= 0:
                         await deduct_yaqoot(uid, bal)
-                        # Do NOT flip is_active to 0 here: that made the selfbot
-                        # look "randomly turned off" and also stopped the manager
-                        # from reconnecting it after a recharge. Just warn once.
+                        # Balance hit zero → fully turn the selfbot OFF (set
+                        # is_active=0). manager_loop will then stop the running
+                        # client on its next pass (~15s). This is intentional:
+                        # the user must recharge to use the selfbot again.
+                        try:
+                            await deactivate_user(uid)
+                        except Exception as _de:
+                            log.warning(f"deactivate_user({uid}) failed: {_de}")
                         if uid not in _LOW_BAL_WARNED:
                             _LOW_BAL_WARNED.add(uid)
                             try:
-                                await _mgmt_bot.send_message(uid, "❌ **موجودی یاقوت شما به پایان رسید.**\n\nسلف‌بات شما تا شارژ مجدد متوقف می‌ماند. لطفاً حساب خود را شارژ کنید.", parse_mode="Markdown")
+                                await _mgmt_bot.send_message(uid, "❌ **موجودی یاقوت شما به پایان رسید.**\n\nسلف‌بات شما خاموش شد. لطفاً حساب خود را شارژ کنید و از پنل دوباره روشن کنید.", parse_mode="Markdown")
                             except Exception:
                                 pass
                     else:
