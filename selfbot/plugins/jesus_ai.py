@@ -709,8 +709,8 @@ async def get_ai_response(prompt: str) -> str:
 # Per-chat memory so replying to a جیزس message in a group continues the
 # SAME conversation across users; per-user memory inside a chat is not
 # possible without storing user_id in memory entries, so we keep it simple.
-_MEMORY_TTL = 7200  # 2 hours
-_MEMORY_MAX = 16    # last 16 messages (8 exchange pairs)
+_MEMORY_TTL = 14400  # 4 hours (longer context for follow-ups)
+_MEMORY_MAX = 24    # last 24 messages (12 exchange pairs)
 
 # Track which message IDs in each chat came from جیزس. Used to detect
 # "user replied to جیزس → continue chat without typing .جیزس".
@@ -782,38 +782,89 @@ def register(client) -> None:
     async def _handle_jesus(event: events.NewMessage.Event, prompt: str, is_continuation: bool = False) -> None:
         """Single entry point for both .جیزس <text> AND reply-to-جیزس."""
 
-        # ── VISION: if the message itself has a photo OR is a reply to a photo,
-        # analyze the image (with prompt if any). Runs before all text branches.
-        _photo_msg = None
+        # ── VISION: if the message itself has a photo, sticker, GIF, video, OR
+        # is a reply to any of those, analyze the media (with prompt if any).
+        # Runs before all text branches.
+        _media_msg = None
+        _media_kind = None
         try:
-            if getattr(event.message, "photo", None):
-                _photo_msg = event.message
+            def _kind(m):
+                if m is None:
+                    return None
+                if getattr(m, "photo", None):
+                    return "photo"
+                if getattr(m, "sticker", None):
+                    return "sticker"
+                if getattr(m, "gif", None):
+                    return "gif"
+                if getattr(m, "video", None):
+                    return "video"
+                if getattr(m, "video_note", None):
+                    return "video_note"
+                # animated videos sometimes flagged only by document mime
+                _doc = getattr(m, "document", None)
+                if _doc is not None:
+                    _mime = (getattr(_doc, "mime_type", "") or "").lower()
+                    if _mime.startswith("video/") or _mime == "image/gif":
+                        return "video"
+                return None
+            _k_self = _kind(event.message)
+            if _k_self:
+                _media_msg = event.message
+                _media_kind = _k_self
             elif getattr(event.message, "reply_to_msg_id", None):
                 _rep = await event.get_reply_message()
-                if _rep is not None and getattr(_rep, "photo", None):
-                    _photo_msg = _rep
+                _k_rep = _kind(_rep)
+                if _k_rep:
+                    _media_msg = _rep
+                    _media_kind = _k_rep
         except Exception:
-            _photo_msg = None
+            _media_msg = None
+        _photo_msg = _media_msg  # legacy var kept for below
         if _photo_msg is not None:
             status = None
             try:
-                status = await event.reply("🖼 دارم عکس رو نگاه می‌کنم...")
+                _label = {
+                    "photo": "عکس", "sticker": "استیکر", "gif": "گیف",
+                    "video": "ویدیو", "video_note": "ویدیو نوت",
+                }.get(_media_kind or "photo", "مدیا")
+                status = await event.reply(f"🖼 دارم {_label} رو نگاه می‌کنم...")
                 try:
                     import io as _io
                     _bio = _io.BytesIO()
                     await _photo_msg.download_media(file=_bio)
                     _img_bytes = _bio.getvalue()
+                    # Detect real MIME where possible
                     _mime = "image/jpeg"
+                    if _media_kind == "sticker":
+                        _doc = getattr(_photo_msg, "document", None)
+                        _m = (getattr(_doc, "mime_type", "") or "").lower() if _doc else ""
+                        if _m == "application/x-tgsticker" or _m.endswith(".tgs"):
+                            if status:
+                                try:
+                                    await status.edit("❌ استیکر متحرک (TGS) قابل تحلیل نیست. یک عکس/گیف/ویدیو ساده بفرست.")
+                                except Exception:
+                                    pass
+                            return
+                        _mime = _m or "image/webp"
+                    elif _media_kind in ("gif", "video", "video_note"):
+                        _mime = "video/mp4"
+                    elif _media_kind == "photo":
+                        _mime = "image/jpeg"
                 except Exception as de:
                     if status:
                         try:
-                            await status.edit(f"❌ دانلود عکس ناموفق: {_de}")
+                            await status.edit(f"❌ دانلود {_label} ناموفق: {_de}")
                         except Exception:
                             pass
                     return
-                _q = (prompt or "").strip() or "این عکس رو کامل توصیف کن. اگر متنی داخلش هست بخونش. اگر سؤالی توش هست جواب بده."
+                _q = (prompt or "").strip() or (
+                    f"این {_label} رو کامل توصیف کن. اگر متنی/حرکتی داخلش هست بگو. "
+                    "اگر استیکر است حالت و احساسش رو توضیح بده. "
+                    "اگر ویدیو یا گیف است محتوایش رو بگو."
+                )
                 _vision_prompt = (
-                    f"[کاربر روی این عکس ریپلای کرد یا با آن سؤال پرسید]\nسؤال: {_q}"
+                    f"[کاربر روی این {_label} ریپلای کرد یا با آن سؤال پرسید]\nسؤال: {_q}"
                 )
                 _res = None
                 try:

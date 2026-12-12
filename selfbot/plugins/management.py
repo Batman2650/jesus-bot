@@ -685,6 +685,13 @@ def register(client) -> None:
                     pass
                 return
             if event.is_private:
+                # Ignore bots in private — only respond to real users.
+                try:
+                    _snd = await event.get_sender()
+                except Exception:
+                    _snd = None
+                if _snd is not None and getattr(_snd, "bot", False):
+                    return
                 # Priority: smart secretary (AI) → plain secretary (fixed text)
                 smart_on = False
                 try:
