@@ -639,6 +639,7 @@ def register(client) -> None:
             media_msg = None
             media_kind = None
             try:
+                from telethon.tl.types import DocumentAttributeAnimated, DocumentAttributeSticker, DocumentAttributeVideo
                 def _kind(m):
                     if m is None:
                         return None
@@ -646,8 +647,6 @@ def register(client) -> None:
                         return "photo"
                     if getattr(m, "sticker", None):
                         return "sticker"
-                    if getattr(m, "gif", None):
-                        return "gif"
                     if getattr(m, "video", None):
                         return "video"
                     if getattr(m, "video_note", None):
@@ -655,6 +654,14 @@ def register(client) -> None:
                     _doc = getattr(m, "document", None)
                     if _doc is not None:
                         _m = (getattr(_doc, "mime_type", "") or "").lower()
+                        _attrs = getattr(_doc, "attributes", []) or []
+                        for _a in _attrs:
+                            if isinstance(_a, DocumentAttributeSticker):
+                                return "sticker"
+                            if isinstance(_a, DocumentAttributeAnimated):
+                                return "gif"
+                            if isinstance(_a, DocumentAttributeVideo):
+                                return "video"
                         if _m == "image/webp":
                             return "sticker"
                         if _m == "image/gif":

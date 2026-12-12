@@ -257,6 +257,13 @@ SYSTEM_PROMPT = (
     "WEB & ACCURACY:"
     "- When web results are provided, treat them as ground truth. If sources disagree, say which is more credible in one short line."
     "- Never invent numbers or URLs. If unsure and no data, say it honestly ('نمی‌دونم والا، بذار چک کنم')."
+    "- ABSOLUTE RULE — NEVER JUST GIVE A LINK (read twice):"
+    "  • When web results are provided, you MUST extract the concrete number/fact and STATE IT DIRECTLY in the answer."
+    "  • NEVER reply with only a link, 'check the site', 'go look it up', 'داده‌ها روشه خودت نگاه کن', 'خودت چک کن', or any similar refusal."
+    "  • If the user asks 'قیمت طلا چنده', answer '> قیمت طلای ۱۸ عیار الان X تومنه' — with the ACTUAL NUMBER from web results."
+    "  • Only AFTER giving the answer, you may add one short source link like [tgju.org](url)."
+    "  • If web results are insufficient and you cannot find the number, say so honestly ('قیمتو پیدا نکردم') — but still do NOT just hand over a link and expect the user to look it up."
+    "  • This rule applies to EVERY factual query: prices, weather, scores, news, dates, people, places. YOU are the one who reads the data. The user is asking YOU, not asking for a link."
     "- CITING SOURCES — CLICKABLE SHORT LINKS (MANDATORY):"
     "  • When you cite a source from web results, NEVER paste the full long URL as plain text."
     "  • Instead write it as a Telegram markdown link using the DOMAIN as the visible text:"
@@ -789,6 +796,7 @@ def register(client) -> None:
         _media_msg = None
         _media_kind = None
         try:
+            from telethon.tl.types import DocumentAttributeAnimated, DocumentAttributeSticker, DocumentAttributeVideo
             def _kind(m):
                 if m is None:
                     return None
@@ -796,17 +804,26 @@ def register(client) -> None:
                     return "photo"
                 if getattr(m, "sticker", None):
                     return "sticker"
-                if getattr(m, "gif", None):
-                    return "gif"
                 if getattr(m, "video", None):
                     return "video"
                 if getattr(m, "video_note", None):
                     return "video_note"
-                # animated videos sometimes flagged only by document mime
                 _doc = getattr(m, "document", None)
                 if _doc is not None:
                     _mime = (getattr(_doc, "mime_type", "") or "").lower()
-                    if _mime.startswith("video/") or _mime == "image/gif":
+                    _attrs = getattr(_doc, "attributes", []) or []
+                    for _a in _attrs:
+                        if isinstance(_a, DocumentAttributeSticker):
+                            return "sticker"
+                        if isinstance(_a, DocumentAttributeAnimated):
+                            return "gif"
+                        if isinstance(_a, DocumentAttributeVideo):
+                            return "video"
+                    if _mime == "image/webp":
+                        return "sticker"
+                    if _mime == "image/gif":
+                        return "gif"
+                    if _mime.startswith("video/"):
                         return "video"
                 return None
             _k_self = _kind(event.message)
@@ -848,7 +865,10 @@ def register(client) -> None:
                                     pass
                             return
                         _mime = _m or "image/webp"
-                    elif _media_kind in ("gif", "video", "video_note"):
+                    elif _media_kind == "gif":
+                        # Gemini rejects image/gif — send as video/mp4 instead
+                        _mime = "video/mp4"
+                    elif _media_kind in ("video", "video_note"):
                         _mime = "video/mp4"
                     elif _media_kind == "photo":
                         _mime = "image/jpeg"
