@@ -533,21 +533,32 @@ async def process_inline_panel_callback(callback: CallbackQuery):
 
     if data_str == "cat_security":
         info_text = (
-            "🛡 <b>بخش استاک و امنیت</b>\n\n"
-            "<blockquote>در این بخش می‌توانید پروفایل عمومی تلگرام یک کاربر را با استفاده از آیدی عددی یا یوزرنیم استعلام بگیرید. سلف‌بات اطلاعات را از منابع عمومی می‌خواند و نتیجه را به «پیام‌های ذخیره‌شده» شما می‌فرستد.</blockquote>\n\n"
-            "<b>📖 روش استفاده:</b>\n"
-            "1️⃣ در هر چتی دستور <code>.استاک</code> را بفرستید.\n"
-            "2️⃣ سلف از شما آیدی عددی یا یوزرنیم هدف را می‌خواهد.\n"
-            "3️⃣ نتیجه در Saved Messages شما ذخیره می‌شود.\n\n"
-            "<b>⛔ لغو عملیات:</b>\n"
-            "<code>.انصراف</code>\n\n"
-            "<b>💡 نکته:</b>\n"
-            "این قابلیت فقط اطلاعات عمومی (مثل نام نمایشی و بیو) را نشان می‌دهد و به هیچ داده خصوصی دسترسی ندارد.\n\n"
-            "👇 برای کپی، روی هر دستور کلیک کنید."
+            "🛡 <b>بخش استاک</b>\n\n"
+            "<blockquote>استاک، پروفایل عمومی و آمار فعالیت یک کاربر تلگرام را با آیدی عددی یا یوزرنیم به شما نشان می‌دهد. "
+            "این اطلاعات از منابع عمومی خوانده می‌شود و فقط به <b>پیام‌های ذخیره‌شده (Saved Messages)</b> شما تحویل داده می‌شود.</blockquote>\n\n"
+            "<b>📖 روش استفاده (حتماً داخل Saved Messages):</b>\n"
+            "1️⃣ برو به پیام‌های ذخیره‌شده (Saved Messages) خودت.\n"
+            "2️⃣ دستور <code>.استاک</code> را بفرست.\n"
+            "3️⃣ سلف آیدی عددی یا یوزرنیم هدف را می‌پرسد؛ همان‌جا بفرست.\n"
+            "4️⃣ استعلام از اکانت ادمین انجام می‌شود و نتیجه همان‌جا (Saved Messages) برایت می‌آید.\n\n"
+            "<b>⛔ اگر خارج از Saved Messages بفرستی:</b>\n"
+            "سلف بهت می‌گوید «برای استاک به سیو مسیج خود مراجعه کنید» و دستور را حذف می‌کند.\n\n"
+            "<b>❌ لغو عملیات:</b> <code>.انصراف</code>\n\n"
+            "<b>💡 نکته:</b> فقط اطلاعات عمومی (نام نمایشی، یوزرنیم‌ها، آمار گروه‌ها) نمایش داده می‌شود و به دادهٔ خصوصی دسترسی ندارد.\n\n"
+            "👇 برای کپی، روی هر دستور کلیک کنید:"
         )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
-        ])
+        try:
+            from aiogram.types import CopyTextButton
+            _cs = lambda t: InlineKeyboardButton(text=f"📋 {t}", copy_text=CopyTextButton(text=t), style="primary")
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [_cs(".استاک")],
+                [_cs(".انصراف")],
+                [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id), style="primary")],
+            ])
+        except Exception:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
+            ])
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer()
@@ -1739,22 +1750,11 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
 
     elif cat == "security":
-        guide_text = (
-            "🛡 <b>بخش استاک و امنیت</b>\n\n"
-            "<blockquote>سلف ما قابلیتی برای کاربران هموار ساخته که با استفاده از آیدی عددی و یا یوزرنیم شخص، اطلاعاتی از اکانت مورد نظر را به شما نشان دهد.</blockquote>\n\n"
-            "<blockquote>جهت استفاده از این قابلیت، شما با ارسال .استاک یک پیامی در سیو مسیج خود دریافت می‌کنید که منتظر دریافت آیدی عددی و یا یوزرنیم از طرف شما است و شما با ارسال آن، اطلاعاتی را در همان سیو مسیج دریافت می‌کنید.</blockquote>\n\n"
-            "👇 برای کپی کردن دستور، روی آن کلیک کنید:"
-        )
-        from aiogram.types import CopyTextButton
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="📋 کپی دستور", copy_text=CopyTextButton(text=".استاک"))],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
-        ])
+        # Dedup: newer cat_security block above already handles the UI.
         try:
-            await _edit_panel(callback, guide_text, kb)
             await callback.answer()
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
+        except Exception:
+            pass
         return
 
     # Fallback: unknown callback data → avoid "query is too old" hangs

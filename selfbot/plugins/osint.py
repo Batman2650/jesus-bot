@@ -1,59 +1,83 @@
-"""OSINT plugin: Stalk & Security.
-The query is executed via the ADMIN account (source of truth) and only the
-result is delivered to the requesting user's Saved Messages.
+"""Stalk & Security plugin (استاک).
+
+Behaviour:
+- `.استاک` in any chat OTHER than Saved Messages  → delete the command and reply
+  "برای استاک به سیو مسیج خود مراجعه کنید" (same chat).
+- `.استاک` in Saved Messages                       → prompt for target ID/username.
+- Next message in Saved Messages (the target)      → query via the ADMIN account
+  (fast path) and deliver the result to Saved Messages.
+
+Why we insist on Saved Messages: the target prompt/response contains personal
+info; keeping it out of random group chats avoids leaks and prevents the
+"next outgoing message in a group" from being mistaken for the target.
 """
 import asyncio
+import os
 import re
 import logging
 from telethon import events
 
 from selfbot.config import config
-from bot.notify import notify
 
 log = logging.getLogger("selfbot.osint")
 TARGET_BOT = "@funstatloper_bot"
 USER_STATES = {}
+
+# Read admin id from env directly so this plugin also works on selfonly hosts.
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or "0")
 
 
 def _clean(txt: str) -> str:
     return re.sub(r"\s+", " ", txt or "").strip()
 
 
+def _is_noise(clean: str) -> bool:
+    low = clean.lower()
+    if len(clean) < 30:
+        return True
+    for k in ("searching", "looking", "loading", "please wait", "wait a",
+              "⏳", "در حال جستجو", "صبر کنید", "لطفا صبر"):
+        if k in low:
+            return True
+    return False
+
+
 async def _run_osint(admin_client, target: str) -> str | None:
-    """Ask the target bot via admin client; return cleaned answer or None."""
-    for attempt in range(2):
-        try:
-            async with admin_client.conversation(TARGET_BOT, timeout=20) as conv:
-                sent = await conv.send_message(target)
+    """Ask the target bot via admin client; return cleaned answer or None.
+
+    Fast path: single attempt with 12s conversation, 5s per message. Most
+    answers arrive in < 4 seconds.
+    """
+    try:
+        async with admin_client.conversation(TARGET_BOT, timeout=15) as conv:
+            sent = await conv.send_message(target)
+            try:
+                await sent.delete()
+            except Exception:
+                pass
+            deadline = asyncio.get_event_loop().time() + 13
+            last = ""
+            while asyncio.get_event_loop().time() < deadline:
                 try:
-                    await sent.delete()
+                    resp = await asyncio.wait_for(conv.get_response(), timeout=5)
+                except asyncio.TimeoutError:
+                    break
+                txt = resp.text or ""
+                try:
+                    await resp.delete()
                 except Exception:
                     pass
-                deadline = asyncio.get_event_loop().time() + 18
-                last = ""
-                while asyncio.get_event_loop().time() < deadline:
-                    try:
-                        resp = await asyncio.wait_for(conv.get_response(), timeout=8)
-                    except asyncio.TimeoutError:
-                        break
-                    txt = resp.text or ""
-                    try:
-                        await resp.delete()
-                    except Exception:
-                        pass
-                    if not txt:
-                        continue
-                    clean = _clean(txt)
-                    low = clean.lower()
-                    if any(k in low for k in ("searching", "looking", "loading", "wait", "⏳")) or len(clean) < 30:
-                        last = clean
-                        continue
-                    return clean
-                if last and len(last) >= 10:
-                    return last
-        except Exception as e:
-            log.warning(f"OSINT attempt {attempt+1} failed: {type(e).__name__} - {e}")
-            await asyncio.sleep(1.5)
+                if not txt:
+                    continue
+                clean = _clean(txt)
+                if _is_noise(clean):
+                    last = clean
+                    continue
+                return clean
+            if last and len(last) >= 10:
+                return last
+    except Exception as e:
+        log.warning(f"OSINT failed: {type(e).__name__} - {e}")
     return None
 
 
@@ -61,75 +85,104 @@ def register(client) -> None:
     import re as _re
     _ep = _re.escape(config.PREFIX)
     p = config.PREFIX
+    me_cache = {"id": None}
+
+    async def _me_id():
+        if me_cache["id"] is None:
+            try:
+                m = await client.get_me()
+                me_cache["id"] = m.id
+            except Exception:
+                pass
+        return me_cache["id"]
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}استاک$"))
     async def osint_cmd(event: events.NewMessage.Event) -> None:
-        me = await client.get_me()
-        USER_STATES[me.id] = "WAITING_TARGET"
+        uid = await _me_id()
+        if not uid:
+            return
+        # If the command is NOT in Saved Messages → redirect.
+        if event.chat_id != uid:
+            try:
+                await event.delete()
+            except Exception:
+                pass
+            try:
+                await client.send_message(
+                    event.chat_id,
+                    "🔍 برای استاک به سیو مسیج خود مراجعه کنید.",
+                )
+            except Exception as e:
+                log.warning(f"redirect failed: {e}")
+            return
+        # In Saved Messages → start the flow by editing the command itself.
+        USER_STATES[uid] = "WAITING_TARGET"
         try:
-            await event.delete()
+            await event.edit(
+                "🛡 <b>بخش استاک</b>\n\n"
+                "آیدی عددی یا یوزرنیم هدف را بفرست:\n"
+                f"برای انصراف: <code>{p}انصراف</code>",
+                parse_mode="html",
+            )
         except Exception:
             pass
-        await notify(
-            client,
-            "🛡 **بخش استاک و امنیت**\n\n"
-            "لطفاً **آیدی عددی** یا **یوزرنیم** مورد نظر را ارسال کنید:\n"
-            f"(برای انصراف `{p}انصراف` را بزنید)",
-            user_id=me.id,
-        )
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}انصراف$"))
     async def cancel_cmd(event: events.NewMessage.Event) -> None:
-        me = await client.get_me()
-        USER_STATES.pop(me.id, None)
-        await event.edit("❌ عملیات لغو شد.")
-
-    @client.on(events.NewMessage(outgoing=True, incoming=False))
-    async def process_target(event: events.NewMessage.Event) -> None:
-        me = await client.get_me()
-        if USER_STATES.get(me.id) != "WAITING_TARGET":
+        uid = await _me_id()
+        if not uid:
             return
-        if (event.raw_text or "").startswith(p):
-            return
-        target = (event.raw_text or "").strip()
-        USER_STATES.pop(me.id, None)
-        if not target:
-            return
-        await event.edit(f"⏳ در حال استعلام `{target}` از ربات امنیتی...")
-
-        # Find the admin client (source of truth)
+        USER_STATES.pop(uid, None)
         try:
-            from bot.main import ADMIN_ID
+            await event.edit("❌ عملیات لغو شد.")
+        except Exception:
+            pass
+
+    @client.on(events.NewMessage(outgoing=True))
+    async def process_target(event: events.NewMessage.Event) -> None:
+        uid = await _me_id()
+        if not uid:
+            return
+        if USER_STATES.get(uid) != "WAITING_TARGET":
+            return
+        # Only accept the target in Saved Messages — never in random chats.
+        if event.chat_id != uid:
+            return
+        text = (event.raw_text or "").strip()
+        if not text or text.startswith(p):
+            return
+        USER_STATES.pop(uid, None)
+        await event.edit(f"⏳ در حال استعلام <code>{text}</code>...", parse_mode="html")
+
+        try:
             from selfbot.manager import ACTIVE_CLIENTS
             admin_client = ACTIVE_CLIENTS.get(ADMIN_ID)
         except Exception:
             admin_client = None
         if not admin_client or not admin_client.is_connected():
-            await event.edit("❌ اکانت منبع (ادمین) فعلاً در دسترس نیست. کمی بعد دوباره تلاش کن.")
+            await event.edit("❌ اکانت استعلام فعلاً در دسترس نیست. کمی بعد دوباره تلاش کن.")
             return
 
         try:
-            result = await _run_osint(admin_client, target)
+            result = await _run_osint(admin_client, text)
         except Exception as e:
             result = None
             log.warning(f"osint crashed: {e}")
 
         if result:
-            body = f"🔍 <b>نتیجه استعلام `{target}`</b>\n\n{result}\n\n✨ <b>Jesus Self</b>"
+            body = f"🔍 <b>استاک <code>{text}</code></b>\n\n{result}\n\n✨ <b>Jesus Self</b>"
         else:
             body = (
-                f"❌ متاسفانه موفق به دریافت اطلاعات برای <code>{target}</code> نشدیم.\n\n"
-                "لطفاً دوباره تلاش کنید."
+                f"❌ استعلام <code>{text}</code> نتیجه نداد.\n\n"
+                "دوباره تلاش کن یا آیدی/یوزرنیم را چک کن."
             )
-        # Deliver result to Saved Messages (single send; fall back to editing the command message)
-        delivered = False
+        # Deliver the result to Saved Messages (edit the placeholder).
         try:
-            await notify(client, body, user_id=me.id, parse_mode="html")
-            delivered = True
-        except Exception as _e:
-            log.warning(f"osint notify failed: {_e}")
-        if not delivered:
-            try:
-                await event.edit(body, parse_mode="html")
-            except Exception:
-                pass
+            await event.edit(body, parse_mode="html")
+            return
+        except Exception:
+            pass
+        try:
+            await client.send_message("me", body, parse_mode="html", link_preview=False)
+        except Exception as e:
+            log.warning(f"osint deliver failed: {e}")
