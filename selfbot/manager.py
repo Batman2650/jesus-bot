@@ -76,9 +76,30 @@ async def osint_processor():
 
 WATCHDOG_TASKS = {}
 
+# ── Self-heal state ────────────────────────────────────────────────────
+# Tracks consecutive failures so we can distinguish a transient hiccup from
+# a genuinely dead client / ghost claim (panel shows ON but selfbot is silent).
+_PROBE_FAILS = {}    # user_id -> consecutive liveness probe failures
+_OWNED_BLOCKED = {}  # user_id -> consecutive "owned elsewhere" cycles
+
+
+async def _is_alive(client, timeout=8.0):
+    """Lightweight liveness probe. Detects half-dead sockets where
+    is_connected() still returns True but no RPC can complete — the classic
+    cause of \"panel says ON but nothing runs\"."""
+    try:
+        await asyncio.wait_for(client.get_me(), timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
 async def _watch_client(user_id, client):
     """Wait for disconnect, then drop the client so manager_loop reconnects it.
-    While running, renew the DB ownership heartbeat every 30s."""
+    While running: renew DB heartbeat every 30s AND probe liveness every 60s.
+    Two consecutive liveness failures force a disconnect so manager_loop can
+    bring it back. Without this, Telethon sometimes keeps a dead socket open
+    and run_until_disconnected() never returns."""
     async def _heartbeat():
         try:
             from bot.database import renew_selfbot as _renew
@@ -90,7 +111,30 @@ async def _watch_client(user_id, client):
                     pass
         except asyncio.CancelledError:
             return
+
+    async def _liveness():
+        try:
+            while True:
+                await asyncio.sleep(60)
+                if await _is_alive(client):
+                    _PROBE_FAILS.pop(user_id, None)
+                    continue
+                _PROBE_FAILS[user_id] = _PROBE_FAILS.get(user_id, 0) + 1
+                fails = _PROBE_FAILS[user_id]
+                log.warning(f"[SELF-HEAL] liveness probe fail #{fails} for user {user_id}")
+                if fails >= 2:
+                    _PROBE_FAILS.pop(user_id, None)
+                    log.warning(f"[SELF-HEAL] half-dead client for {user_id}: forcing disconnect")
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+                    return
+        except asyncio.CancelledError:
+            return
+
     hb_task = asyncio.create_task(_heartbeat())
+    live_task = asyncio.create_task(_liveness())
     try:
         await client.run_until_disconnected()
     except asyncio.CancelledError:
@@ -100,6 +144,8 @@ async def _watch_client(user_id, client):
     finally:
         if not hb_task.done():
             hb_task.cancel()
+        if not live_task.done():
+            live_task.cancel()
         # Ensure a dead client is removed so manager_loop can restart it.
         # NOTE: we do NOT touch is_active here — a network drop should never
         # look like the user turned their selfbot off.
@@ -116,7 +162,7 @@ async def _watch_client(user_id, client):
             pass
         log.warning(f"Selfbot for user {user_id} dropped; will be auto-restarted by manager_loop")
 
-async def start_user_client(user_id, session_string):
+async def start_user_client(user_id, session_string, force_claim=False):
     LAST_START_ERRORS.pop(user_id, None)
     if user_id in ACTIVE_CLIENTS:
         client = ACTIVE_CLIENTS[user_id]
@@ -143,7 +189,7 @@ async def start_user_client(user_id, session_string):
     # by a dead replica can never block the admin forever.
     try:
         from bot.database import claim_selfbot as _claim, has_poll_lock as _has_lock
-        _force = (user_id == ADMIN_ID and _has_lock())
+        _force = force_claim or (user_id == ADMIN_ID and _has_lock())
         if not await _claim(user_id, HOST_ID, force=_force):
             LAST_START_ERRORS[user_id] = (
                 "این سلف همین حالا روی نمونهٔ دیگری از سرور در حال اجراست. "
@@ -372,17 +418,34 @@ async def manager_loop():
                 if not _owns(uid):
                     continue
                 existing = ACTIVE_CLIENTS.get(uid)
-                if existing is None or not existing.is_connected():
-                    # Do not fight another live host for the same session.
-                    try:
-                        from bot.database import selfbot_is_owned_elsewhere as _owned
-                        if await _owned(uid, HOST_ID):
+                if existing is not None and existing.is_connected():
+                    # The watchdog's liveness probe handles half-dead sockets.
+                    continue
+                # Do not fight another live host for the same session — BUT if
+                # we've been blocked for several cycles while DB says is_active=1,
+                # assume the other host is dead (crashed Render replica leaves a
+                # ghost claim) and force-claim to recover. This is the exact
+                # "panel says ON but selfbot is silent, toggle fixes it" bug.
+                force_claim = False
+                try:
+                    from bot.database import selfbot_is_owned_elsewhere as _owned
+                    if await _owned(uid, HOST_ID):
+                        blocked = _OWNED_BLOCKED.get(uid, 0) + 1
+                        _OWNED_BLOCKED[uid] = blocked
+                        if blocked >= 3:
+                            force_claim = True
+                            _OWNED_BLOCKED.pop(uid, None)
+                            log.warning(f"[SELF-HEAL] forcing claim for {uid} after {blocked} blocked cycles (ghost owner in DB)")
+                        else:
+                            log.info(f"[SELF-HEAL] {uid} owned elsewhere (attempt {blocked}/3)")
                             continue
-                    except Exception:
-                        pass
-                    decrypted_session = await get_decrypted_session(uid)
-                    if decrypted_session:
-                        await start_user_client(uid, decrypted_session)
+                    else:
+                        _OWNED_BLOCKED.pop(uid, None)
+                except Exception:
+                    pass
+                decrypted_session = await get_decrypted_session(uid)
+                if decrypted_session:
+                    await start_user_client(uid, decrypted_session, force_claim=force_claim)
                         
             # 4. Stop inactive clients.
             # Guard: only stop a client if the DB row REALLY says is_active=0.
