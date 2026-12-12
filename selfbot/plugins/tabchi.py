@@ -111,10 +111,12 @@ async def _loop(client, me_id):
     )
     loop = asyncio.get_event_loop()
     next_send = None  # monotonic deadline for the NEXT full cycle
+    last_cooldown = None  # detect interval change from the user
     while True:
         try:
             if not client.is_connected():
-                await asyncio.sleep(5)
+                await asyncio.sleep(2)
+                next_send = None
                 continue
             try:
                 active = await get_tabchi_active(me_id)
@@ -123,7 +125,8 @@ async def _loop(client, me_id):
                 active = False
             if not active:
                 next_send = None
-                await asyncio.sleep(4)
+                last_cooldown = None
+                await asyncio.sleep(2)
                 continue
 
             try:
@@ -134,34 +137,61 @@ async def _loop(client, me_id):
                 targets = await get_tabchi_targets(me_id)
             except Exception as e:
                 log.debug(f"[tabchi] DB settings read: {e}")
-                await asyncio.sleep(10)
+                await asyncio.sleep(5)
                 continue
 
             if not interval_str:
                 next_send = None
-                await asyncio.sleep(5)
+                last_cooldown = None
+                await asyncio.sleep(3)
                 continue
             if not text and not banner:
                 next_send = None
-                await asyncio.sleep(5)
+                last_cooldown = None
+                await asyncio.sleep(3)
                 continue
 
             try:
                 parts = interval_str.strip().split(":")
                 cooldown = int(parts[0]) * 60 + int(parts[1])
-                if cooldown < 20:
-                    cooldown = 20
+                # Respect the user's interval EXACTLY (no forced minimum).
+                # Only guard against 0/negative to prevent a tight loop.
+                if cooldown <= 0:
+                    cooldown = 1
             except Exception:
                 cooldown = 60
 
-            # Wait only until the scheduled moment — NOT cooldown after sending.
-            # This guarantees that the user's interval is respected end-to-end
-            # (previously send time was added on top of cooldown).
+            # If the user changed the interval, drop the old schedule and
+            # reschedule from NOW so the new value takes effect immediately.
+            if last_cooldown is not None and cooldown != last_cooldown:
+                log.info(f"[tabchi] interval changed {last_cooldown}s -> {cooldown}s, rescheduling")
+                next_send = loop.time()
+            last_cooldown = cooldown
+
+            # Sleep in short slices so a fresh interval change / off-switch is
+            # picked up quickly instead of waiting out the whole old deadline.
             now = loop.time()
             if next_send is None:
                 next_send = now  # first fire immediately
-            if next_send > now:
-                await asyncio.sleep(next_send - now)
+            while next_send > loop.time():
+                remaining = next_send - loop.time()
+                await asyncio.sleep(min(1.0, remaining))
+                # Re-check active + interval while waiting so the user's latest
+                # setting is honored the instant it changes.
+                try:
+                    if not await get_tabchi_active(me_id):
+                        next_send = None
+                        last_cooldown = None
+                        break
+                    _iv = await get_tabchi_interval(me_id)
+                    if _iv and _iv != interval_str:
+                        log.info("[tabchi] interval changed during wait, rescheduling")
+                        next_send = loop.time()
+                        break
+                except Exception:
+                    pass
+            if next_send is None:
+                continue
             cycle_start = loop.time()
             # Schedule the NEXT cycle relative to the start of this one.
             next_send = cycle_start + cooldown

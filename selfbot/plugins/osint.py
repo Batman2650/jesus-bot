@@ -42,42 +42,72 @@ def _is_noise(clean: str) -> bool:
     return False
 
 
-async def _run_osint(admin_client, target: str) -> str | None:
-    """Ask the target bot via admin client; return cleaned answer or None.
+async def _run_osint(query_client, target: str) -> str | None:
+    """Ask @funstatloper_bot via query_client; return cleaned answer or None.
 
-    Fast path: single attempt with 12s conversation, 5s per message. Most
-    answers arrive in < 4 seconds.
+    Fast path: single attempt, 20s hard deadline, 4s per message. Most answers
+    arrive in < 4 seconds.
     """
     try:
-        async with admin_client.conversation(TARGET_BOT, timeout=15) as conv:
+        async with query_client.conversation(TARGET_BOT, timeout=20) as conv:
             sent = await conv.send_message(target)
             try:
                 await sent.delete()
             except Exception:
                 pass
-            deadline = asyncio.get_event_loop().time() + 13
+            deadline = asyncio.get_event_loop().time() + 18
             last = ""
             while asyncio.get_event_loop().time() < deadline:
                 try:
-                    resp = await asyncio.wait_for(conv.get_response(), timeout=5)
+                    resp = await asyncio.wait_for(conv.get_response(), timeout=4)
                 except asyncio.TimeoutError:
                     break
                 txt = resp.text or ""
-                try:
-                    await resp.delete()
-                except Exception:
-                    pass
                 if not txt:
+                    try:
+                        await resp.delete()
+                    except Exception:
+                        pass
                     continue
                 clean = _clean(txt)
+                # Do not delete yet — if this was the answer, we want its text.
                 if _is_noise(clean):
                     last = clean
+                    try:
+                        await resp.delete()
+                    except Exception:
+                        pass
                     continue
+                # Non-noise answer found → keep the message, return text.
                 return clean
             if last and len(last) >= 10:
                 return last
     except Exception as e:
-        log.warning(f"OSINT failed: {type(e).__name__} - {e}")
+        log.warning(f"OSINT failed on {target}: {type(e).__name__} - {e}")
+    return None
+
+
+async def _resolve_query_client(requesting_client):
+    """Return a client that can actually talk to funstat.
+
+    Priority: admin client (if available on THIS host) → requesting client.
+    funstat is a public bot, so using the requester's own account as a fallback
+    is safe. This is what fixes multi-host setups where the admin selfbot runs
+    on a different replica (host B has no ACTIVE_CLIENTS[ADMIN_ID]).
+    """
+    try:
+        from selfbot.manager import ACTIVE_CLIENTS
+        admin_client = ACTIVE_CLIENTS.get(ADMIN_ID)
+        if admin_client is not None and admin_client.is_connected():
+            return admin_client
+    except Exception as e:
+        log.warning(f"admin lookup failed: {e}")
+    # Fallback: the requester's own client (same account that ran .استاک)
+    try:
+        if requesting_client and requesting_client.is_connected():
+            return requesting_client
+    except Exception:
+        pass
     return None
 
 
@@ -154,17 +184,13 @@ def register(client) -> None:
         USER_STATES.pop(uid, None)
         await event.edit(f"⏳ در حال استعلام <code>{text}</code>...", parse_mode="html")
 
-        try:
-            from selfbot.manager import ACTIVE_CLIENTS
-            admin_client = ACTIVE_CLIENTS.get(ADMIN_ID)
-        except Exception:
-            admin_client = None
-        if not admin_client or not admin_client.is_connected():
-            await event.edit("❌ اکانت استعلام فعلاً در دسترس نیست. کمی بعد دوباره تلاش کن.")
+        query_client = await _resolve_query_client(client)
+        if query_client is None:
+            await event.edit("❌ هیچ اکانت متصلی برای استعلام موجود نیست.")
             return
 
         try:
-            result = await _run_osint(admin_client, text)
+            result = await _run_osint(query_client, text)
         except Exception as e:
             result = None
             log.warning(f"osint crashed: {e}")
