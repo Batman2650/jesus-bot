@@ -76,6 +76,13 @@ def register(client) -> None:
             if not text and not getattr(event.message, "reply_markup", None):
                 return
 
+            # NEVER treat a fridge page as a fishing catch: Meowie lists fish
+            # with "(خام)" / "(پخته)" states there, and clicking the sell mode
+            # immediately would sell RAW fish before the fridge plugin can cook
+            # it. The fridge plugin handles its own page.
+            if "(خام)" in text or "(پخته)" in text or "یخچال" in text:
+                return
+
             from selfbot.plugins.fish_actions import detect_rarity, try_click_now
             rarity = detect_rarity(text)
             if not rarity:

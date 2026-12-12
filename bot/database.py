@@ -381,6 +381,28 @@ async def get_all_fridge_active_users():
         await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
         return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM users WHERE fridge_active = 1')
 
+
+# Action to take on a fish AFTER it has been cooked (sell it or feed it to the cat).
+FRIDGE_POST_MODES = ("sell", "cat")
+
+
+async def set_fridge_post_mode(user_id, mode):
+    await init_db()
+    if mode not in FRIDGE_POST_MODES:
+        mode = "sell"
+    async with pool.acquire() as conn:
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_post_mode TEXT DEFAULT 'sell'")
+        await conn.execute("UPDATE users SET fridge_post_mode = $1 WHERE user_id = $2", mode, user_id)
+
+
+async def get_fridge_post_mode(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_post_mode TEXT DEFAULT 'sell'")
+        row = await conn.fetchrow("SELECT fridge_post_mode FROM users WHERE user_id = $1", user_id)
+        val = row['fridge_post_mode'] if row and row['fridge_post_mode'] else 'sell'
+        return val if val in FRIDGE_POST_MODES else 'sell'
+
 # ── Ocean auto-player settings ────────────────────────────────────
 async def set_ocean_active(user_id, is_active):
     await init_db()

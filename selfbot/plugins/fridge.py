@@ -190,58 +190,19 @@ async def _action_with_confirm(client, chat_id, msg, button, confirm=True):
 
 async def process_fridge_page(client, chat_id, fridge_msg, owner_id):
     """Cook raw fish, then sell/feed cooked fish on this fridge page."""
-    from bot.database import get_fish_modes
+    from bot.database import get_fridge_post_mode
     try:
-        modes = await get_fish_modes(owner_id)
+        post_mode = await get_fridge_post_mode(owner_id)
     except Exception:
-        modes = {}
+        post_mode = "sell"
+    if post_mode not in MODE_KEYWORDS:
+        post_mode = "sell"
 
     msg = fridge_msg
     if msg is None:
         return
 
-    # PASS 1 — process cooked fish (user's default mode)
-    for _ in range(25):
-        text = getattr(msg, "raw_text", "") or ""
-        if "یخچال" not in text:
-            break
-        fish_list = parse_fish_list(text)
-        buttons = flatten_buttons(msg)
-        cooked_idx = None
-        for i, fish in enumerate(fish_list):
-            if fish["cooked"] and i < len(buttons):
-                cooked_idx = i
-                break
-        if cooked_idx is None:
-            break
-        fish = fish_list[cooked_idx]
-        mode = (modes or {}).get(fish["rarity"], "sell")
-        if mode not in MODE_KEYWORDS:
-            mode = "sell"
-        try:
-            await _click(client, chat_id, msg.id, buttons[cooked_idx])
-        except Exception as e:
-            print(f"[FRIDGE] open cooked fish failed: {e}")
-            break
-        await asyncio.sleep(1.4)
-        detail = await _latest_bot_msg(client, chat_id, msg.id, keywords=())
-        if detail is None:
-            break
-        action_btn = find_button(flatten_buttons(detail), MODE_KEYWORDS[mode])
-        if action_btn is None:
-            print(f"[FRIDGE] no '{mode}' button on cooked fish {fish}")
-            back = find_button(flatten_buttons(detail), BACK_KEYWORDS)
-            if back is not None:
-                await _click(client, chat_id, detail.id, back)
-            break
-        await _action_with_confirm(client, chat_id, detail, action_btn, confirm=True)
-        await asyncio.sleep(1.2)
-        nxt = await _find_fridge_msg(client, chat_id)
-        if nxt is None:
-            break
-        msg = nxt
-
-    # PASS 2 — cook raw fish (track positions to avoid re-cooking)
+    # PASS 1 — cook EVERY raw fish first. Nothing is sold before cooking.
     cooked_positions = set()
     for _ in range(25):
         text = getattr(msg, "raw_text", "") or ""
@@ -279,6 +240,46 @@ async def process_fridge_page(client, chat_id, fridge_msg, owner_id):
             continue
         await _action_with_confirm(client, chat_id, detail, cook_btn, confirm=True)
         cooked_positions.add(raw_idx)
+        await asyncio.sleep(1.2)
+        nxt = await _find_fridge_msg(client, chat_id)
+        if nxt is None:
+            break
+        msg = nxt
+
+    # PASS 2 — now act on COOKED fish using the user's chosen post-cook mode
+    # (sell or feed-the-cat). Runs after cooking so a raw fish can never be sold.
+    for _ in range(25):
+        text = getattr(msg, "raw_text", "") or ""
+        if "یخچال" not in text:
+            break
+        fish_list = parse_fish_list(text)
+        buttons = flatten_buttons(msg)
+        cooked_idx = None
+        for i, fish in enumerate(fish_list):
+            if fish["cooked"] and i < len(buttons):
+                cooked_idx = i
+                break
+        if cooked_idx is None:
+            break
+        fish = fish_list[cooked_idx]
+        mode = post_mode
+        try:
+            await _click(client, chat_id, msg.id, buttons[cooked_idx])
+        except Exception as e:
+            print(f"[FRIDGE] open cooked fish failed: {e}")
+            break
+        await asyncio.sleep(1.4)
+        detail = await _latest_bot_msg(client, chat_id, msg.id, keywords=())
+        if detail is None:
+            break
+        action_btn = find_button(flatten_buttons(detail), MODE_KEYWORDS[mode])
+        if action_btn is None:
+            print(f"[FRIDGE] no '{mode}' button on cooked fish {fish}")
+            back = find_button(flatten_buttons(detail), BACK_KEYWORDS)
+            if back is not None:
+                await _click(client, chat_id, detail.id, back)
+            break
+        await _action_with_confirm(client, chat_id, detail, action_btn, confirm=True)
         await asyncio.sleep(1.2)
         nxt = await _find_fridge_msg(client, chat_id)
         if nxt is None:

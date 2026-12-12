@@ -1012,54 +1012,86 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
-    if data_str == "cat_fridge":
-        from bot.database import get_meow_target_db, get_fridge_active, get_fridge_interval
+    if data_str == "cat_fridge" or data_str.startswith("cat_fridge_mode:"):
+        from bot.database import (
+            get_meow_target_db, get_fridge_active, get_fridge_interval,
+            get_fridge_post_mode, set_fridge_post_mode,
+        )
+        _answered = False
+        if data_str.startswith("cat_fridge_mode:"):
+            new_mode = data_str.split(":", 1)[1].strip()
+            try:
+                await set_fridge_post_mode(callback.from_user.id, new_mode)
+                _answered = True
+            except Exception as exc:
+                try:
+                    await callback.answer(f"خطا: {exc}", show_alert=True)
+                except Exception:
+                    pass
+                return
         try:
             _tgt = await get_meow_target_db(callback.from_user.id)
             _active = await get_fridge_active(callback.from_user.id)
             _interval = await get_fridge_interval(callback.from_user.id)
+            _post_mode = await get_fridge_post_mode(callback.from_user.id)
             _tname = _tgt['chat_title'] if _tgt else None
         except Exception:
-            _tgt, _active, _interval, _tname = None, False, None, None
+            _tgt, _active, _interval, _tname, _post_mode = None, False, None, None, "sell"
 
         target_line = f"📍 <b>مقصد:</b> <b>{_tname}</b>" if _tname else "⚠️ مقصدی تنظیم نشده است."
         status = "🟢 روشن" if _active else "🔴 خاموش"
         interval_display = _interval if _interval else "تنظیم نشده"
+        post_label = "💰 فروش ماهی" if _post_mode == "sell" else "🐱 دادن به پیشی"
         info_text = (
             "❄️ <b>یخچال میویی</b>\n\n"
             f"{target_line}\n"
             f"⏱ <b>تایم تنظیم شده:</b> <code>{interval_display}</code>\n"
-            f"📊 <b>وضعیت:</b> {status}\n\n"
-            "<blockquote>وقتی روشن باشد، سلف‌بات در تایم تعیین‌شده به گروه مقصد می‌رود و دستور <code>یخچال میویی</code> را ارسال می‌کند. ماهی‌های خام را می‌پزد و ماهی‌های پخته‌شده را طبق تنظیمات ماهیگیری (فروش یا دادن به پیشی) مدیریت می‌کند.</blockquote>\n\n"
-            "<b>دستورات:</b>\n"
+            f"📊 <b>وضعیت:</b> {status}\n"
+            f"🎯 <b>اقدام بعد از پختن ماهی:</b> {post_label}\n\n"
+            "<blockquote>وقتی روشن باشد، سلف‌بات در تایم تعیین‌شده به گروه مقصد می‌رود و دستور <code>یخچال میویی</code> را ارسال می‌کند. "
+            "ماهی‌های خام ابتدا <b>پخته می‌شوند</b> و سپس طبق انتخاب شما (فروش یا دادن به پیشی) مدیریت می‌شوند.</blockquote>\n\n"
+            "<b>روش استفاده:</b>\n"
             "<code>.تنظیم زمان یخچال 1:0</code> (دقیقه:ثانیه)\n"
             "<code>.یخچال روشن</code>\n"
             "<code>.یخچال خاموش</code>\n\n"
-            "👇 برای کپی، روی هر دستور کلیک کنید:"
+            "👇 با دکمه‌های زیر، اقدام بعد از پختن را تغییر بده:"
         )
+        sell_selected = (_post_mode == "sell")
+        cat_selected = (_post_mode == "cat")
         try:
-            from aiogram.types import CopyTextButton
-            _cp = lambda t, s="primary": InlineKeyboardButton(
-                text=f"📋 {t}",
-                copy_text=CopyTextButton(text=t),
-                style=s,
-            )
             kb = InlineKeyboardMarkup(inline_keyboard=[
-                [_cp(".تنظیم زمان یخچال 1:0", "primary")],
-                [_cp(".یخچال روشن", "success"), _cp(".یخچال خاموش", "danger")],
+                [
+                    InlineKeyboardButton(
+                        text=("✅ 💰 بفروش" if sell_selected else "💰 بفروش"),
+                        callback_data=_cb("cat_fridge_mode:sell", callback.from_user.id),
+                        style="success",
+                    ),
+                    InlineKeyboardButton(
+                        text=("✅ 🐱 پیشی بخوره" if cat_selected else "🐱 پیشی بخوره"),
+                        callback_data=_cb("cat_fridge_mode:cat", callback.from_user.id),
+                        style="primary",
+                    ),
+                ],
                 [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_fridge", callback.from_user.id), style="primary")],
                 [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id), style="primary")],
             ])
         except Exception:
             kb = InlineKeyboardMarkup(inline_keyboard=[
+                [
+                    InlineKeyboardButton(text=("✅ 💰 بفروش" if sell_selected else "💰 بفروش"), callback_data=_cb("cat_fridge_mode:sell", callback.from_user.id)),
+                    InlineKeyboardButton(text=("✅ 🐱 پیشی بخوره" if cat_selected else "🐱 پیشی بخوره"), callback_data=_cb("cat_fridge_mode:cat", callback.from_user.id)),
+                ],
                 [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_fridge", callback.from_user.id))],
                 [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id))],
             ])
         try:
             await _edit_panel(callback, info_text, kb)
-            await callback.answer()
+            await callback.answer("✅ ذخیره شد" if _answered else None)
         except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
+            try:
+                await callback.answer(f"خطا: {e}", show_alert=True)
+            except Exception:
+                pass
         return
     elif cat == "tools":
         tools_text = (
