@@ -125,7 +125,7 @@ async def _watch_client(user_id, client):
     async def _liveness():
         try:
             while True:
-                await asyncio.sleep(30)  # probe every 30s
+                await asyncio.sleep(20)  # probe every 20s
                 if await _is_alive(client):
                     _PROBE_FAILS.pop(user_id, None)
                     continue

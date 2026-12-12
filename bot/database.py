@@ -382,6 +382,22 @@ async def get_all_fridge_active_users():
         return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM users WHERE fridge_active = 1')
 
 
+# ── Tabchi persistent schedule (survives selfbot restart) ─────────
+async def set_tabchi_last_send(user_id, ts):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_last_send DOUBLE PRECISION')
+        await conn.execute('UPDATE users SET tabchi_last_send = $1 WHERE user_id = $2', float(ts), user_id)
+
+
+async def get_tabchi_last_send(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_last_send DOUBLE PRECISION')
+        row = await conn.fetchrow('SELECT tabchi_last_send FROM users WHERE user_id = $1', user_id)
+        return float(row['tabchi_last_send']) if row and row['tabchi_last_send'] else 0.0
+
+
 # Action to take on a fish AFTER it has been cooked (sell it or feed it to the cat).
 FRIDGE_POST_MODES = ("sell", "cat")
 

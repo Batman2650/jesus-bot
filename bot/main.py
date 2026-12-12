@@ -1970,8 +1970,25 @@ async def cb_manage_self(message: Message):
 async def build_manage_text(user_id):
     user = await get_user(user_id)
     balance = await get_yaqoot(user_id)
-    is_active = user['is_active'] if user else 0
-    status_text = "✅ سلف شما روشن است" if is_active else "❌ سلف شما خاموش است"
+    db_active = bool(user['is_active']) if user else False
+    # TRUE state = DB says ON AND a live client exists in this process.
+    live_client = False
+    try:
+        from selfbot.manager import ACTIVE_CLIENTS as _AC
+        c = _AC.get(user_id)
+        if c is not None:
+            try:
+                live_client = bool(c.is_connected())
+            except Exception:
+                live_client = False
+    except Exception:
+        pass
+    if db_active and live_client:
+        status_text = "🟢 سلف شما روشن و متصل است"
+    elif db_active and not live_client:
+        status_text = "🟡 سلف در حال اتصال/بازیابی..."
+    else:
+        status_text = "🔴 سلف شما خاموش است"
     total_seconds = balance * 1800
     days = total_seconds // 86400
     hours = (total_seconds % 86400) // 3600
