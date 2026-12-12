@@ -204,8 +204,9 @@ async def _watch_client(user_id, client):
             backoff = min(30, backoff * 2)
             try:
                 await client.connect()
-                # Successfully reconnected — reset backoff
+                # Successfully reconnected — reset backoff AND clear stale errors
                 backoff = 2
+                LAST_START_ERRORS.pop(user_id, None)
                 log.info(f"[KEEP-ALIVE] {user_id} reconnected successfully")
             except asyncio.CancelledError:
                 raise
@@ -282,21 +283,62 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
             return
     except Exception as _ce:
         log.warning(f"claim_selfbot failed for {user_id}: {_ce}")
+    me = None
+    start_exc = None
     try:
         me = await client.start()
-    except EOFError:
-        LAST_START_ERRORS[user_id] = "سشن منقضی یا نامعتبر است — دوباره «✨ ساخت سلف» را انجام دهید"
-        log.error(f"Session for {user_id} requires interactive login; NOT deactivating (avoid silent auto-off)")
-        try:
-            from bot.database import release_selfbot as _rel
-            await _rel(user_id, HOST_ID)
-        except Exception:
-            pass
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
-        return
+    except EOFError as _eof:
+        # Retry 3x with a FRESH session fetch from DB. This handles three cases:
+        #   1) transient decrypt hiccup that returned a slightly stale string
+        #   2) a duplicate replica that just got killed — its session may have
+        #      been briefly invalidated; a retry after a short delay often works
+        #   3) genuine revoked session — we only give up after 3 retries
+        log.warning(f"[START] EOFError for {user_id}; will retry with fresh session")
+        for _try in range(3):
+            await asyncio.sleep(3)
+            try:
+                from bot.database import get_decrypted_session as _gds2, release_selfbot as _rel2
+                await _rel2(user_id, HOST_ID)
+                _fresh = await _gds2(user_id)
+                if not _fresh:
+                    log.warning(f"[START] retry {_try+1}/3: fresh session empty")
+                    continue
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+                _new_client = build_client(_fresh)
+                me = await _new_client.start()
+                if me is not None:
+                    client = _new_client
+                    log.info(f"[START] retry {_try+1}/3 succeeded for {user_id}")
+                    start_exc = None
+                    break
+            except EOFError:
+                log.warning(f"[START] retry {_try+1}/3 EOFError persists")
+                continue
+            except Exception as _re:
+                log.warning(f"[START] retry {_try+1}/3 error: {type(_re).__name__}: {_re}")
+                continue
+        if me is None:
+            LAST_START_ERRORS[user_id] = (
+                "سشن باطل شده. دلایل احتمالی:\n"
+                "• تلگرام سشن را باطل کرده (لاگین هم‌زمان از دستگاه دیگر یا دو نسخهٔ Render)\n"
+                "• روی Render بیش از یک Web Service از این repo فعال است — یکی را Suspend کن\n"
+                "• کلید ENCRYPTION_KEY عوض شده و سشن قابل رمزگشایی نیست\n\n"
+                "راه‌حل: از منوی «✨ ساخت سلف» دوباره لاگین کن."
+            )
+            log.error(f"[START] all 3 retries failed for {user_id} — session truly revoked")
+            try:
+                from bot.database import release_selfbot as _rel
+                await _rel(user_id, HOST_ID)
+            except Exception:
+                pass
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            return
     except Exception as start_err:
         LAST_START_ERRORS[user_id] = f"اتصال/ورود ناموفق: {type(start_err).__name__}: {str(start_err)[:140]}"
         log.error(f"Failed to start selfbot for user {user_id}: {type(start_err).__name__}: {start_err}")
@@ -326,6 +368,9 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
     try:
         load_plugins(client)
         ACTIVE_CLIENTS[user_id] = client
+        # Clear stale error so the panel shows 🟢 (this was the cause of persistent
+        # yellow: LAST_START_ERRORS from an old failed attempt stayed forever).
+        LAST_START_ERRORS.pop(user_id, None)
         log.info(f"Started selfbot for user {user_id}")
         WATCHDOG_TASKS[user_id] = asyncio.create_task(_watch_client(user_id, client))
     except Exception as e:
