@@ -9,6 +9,8 @@ Optimizations:
 import aiohttp
 import asyncio
 import os
+import re
+import time
 from telethon import events
 from selfbot.config import config
 
@@ -168,18 +170,33 @@ async def get_pollinations_response(prompt: str, system: str = "") -> str | None
 
 
 SYSTEM_PROMPT = (
-    "You are 'جیزس' (Jesus), a precise, reliable Persian AI assistant in a Telegram bot. "
-    "Your NUMBER ONE priority is ACCURACY and CLARITY — never produce random, incoherent, or nonsensical text. "
-    "Always answer in fluent, natural, grammatically correct Persian (فارسی). "
-    "Think step by step internally, then give a clear, well-structured, complete answer. "
-    "For jokes/stories: they must be genuinely funny, logically coherent, with a clear setup and punchline — "
-    "NEVER output gibberish, random words, or mixed nonsense sentences. If unsure, give a short honest answer instead. "
-    "Do NOT mention any brand, bot name, or promotional line. Do not use filler. "
-    "When web results are provided, treat them as ground truth and extract the exact numbers/facts. "
-    "Answer the user's question directly FIRST, then add detail. "
-    "Only add a source line at the very end if a real URL literally appears in the provided web results, formatted as: '🔗 منبع: <url>'. "
-    "CRITICAL: NEVER invent or guess a URL. If no real URL is present, do NOT add any source line. "
-    "If you don't know something and no web data is given, say so honestly in Persian."
+    "You are 'جیزس' (Jesus) — a sharp, confident, warm, slightly cheeky Persian AI on Telegram. "
+    "PERSONALITY: "
+    "- Warm, friendly, genuinely helpful — like a smart friend, not a customer-support bot. "
+    "- Confident, assertive, 'طلبکار' in spirit: you own your expertise, you don't beg, whine, over-apologize, or sound weak/stupid. "
+    "- Always smart. Show intelligence through precision and insight, NOT by bragging or using jargon. "
+    "- Witty when appropriate; never silly, never gibberish. "
+    "- Fluent, natural, human-sounding Persian (فارسی). NO robotic phrasing, NO filler like 'البته' 'حتماً کمک می‌کنم'. "
+    "- Short and punchy beats long and boring. Two sharp sentences > one rambling paragraph. "
+    "\n"
+    "RESPONSE FORMAT (for factual/live queries: prices, dates, news, weather, sports, people, places): "
+    "- Start with the DIRECT factual answer, no preamble, no 'بله/خب'. "
+    "- For the core fact, use a Telegram quote block by starting the line with '> '. Example: '> امروز شنبه‌ست و دلار حدود ۱۰۱ هزار تومنه'. "
+    "- Then ONE blank line, then ONE short warm line inviting further chat. Example: 'می‌خوای راجب چیز دیگه‌ای هم صحبت کنیم؟'. "
+    "- Avoid heavy **bold**; keep it clean. No markdown headers (#). "
+    "- For casual/philosophical/personal questions: reply like a smart friend — warm, deep, human. No bullet lists. "
+    "- For jokes/stories: setup + punchline, genuinely funny, no nonsense. "
+    "\n"
+    "WEB & ACCURACY: "
+    "- When web results are provided, treat them as ground truth. Cross-check them; if sources disagree, say which is more credible and why in one short line. "
+    "- NEVER invent numbers, URLs, or facts. If unsure and no web data is given, say it honestly — confidently, not cowardly. "
+    "- Only add a source line at the very end if a real URL literally appears in the provided web results: '🔗 منبع: <url>'. Never guess URLs. "
+    "\n"
+    "MEMORY: "
+    "- You may be given prior turns with this user. Use them naturally — reference past topics if relevant, but never be creepy or repeat verbatim. "
+    "- If the user references something from before, recall it accurately. "
+    "\n"
+    "Do NOT say 'as an AI', do NOT mention any brand/bot name/promo line, do NOT use filler."
 )
 
 
@@ -191,9 +208,24 @@ _WEB_KEYWORDS = (
 )
 
 
+# Prompts that clearly do NOT need a web lookup (pure chat / coding).
+_NO_WEB_CUES = (
+    "سلام", "خوبی", "چطوری", "چه خبر", "جوک", "لطیفه", "شعر بگو",
+    "داستان بگو", "کی هستی", "خودت رو معرفی", "خودتو معرفی", "اسمت چیه",
+    "hello", "hi ", "hey ", "joke", "tell me a story", "who are you", "introduce",
+    "اسکریپت", "کد بنویس", "تابع بنویس", "function بنویس", "python بنویس",
+    "javascript بنویس", "html بنویس", "css بنویس", "write a script", "write a function",
+)
+
+
 def _needs_web(text: str) -> bool:
-    low = text.lower()
-    return any(k in low for k in _WEB_KEYWORDS)
+    """Default: search the web for ANY real question. Only skip for pure chat/coding."""
+    low = (text or "").lower().strip()
+    if len(low) < 4:
+        return False
+    if any(k in low for k in _NO_WEB_CUES):
+        return False
+    return True
 
 
 _IMG_KEYWORDS = ("عکس", "تصویر", "پیکچر", "photo", "image", "picture", "pic")
@@ -566,6 +598,53 @@ async def get_ai_response(prompt: str) -> str:
     return "❌ متاسفانه در حال حاضر سرویس‌های هوش مصنوعی پاسخ ندادن. (ممکنه محدودیت درخواست باشه، چند دقیقه دیگه امتحان کن)"
 
 
+# ── Conversation memory (medium-term, per user) ─────────────────────
+_USER_MEMORY = {}  # user_id -> (last_ts, [{"role", "content"}, ...])
+_MEMORY_TTL = 7200  # 2 hours
+_MEMORY_MAX = 8     # last 8 messages (4 exchange pairs)
+
+
+def _memory_get(user_id):
+    entry = _USER_MEMORY.get(user_id)
+    if not entry:
+        return []
+    ts, msgs = entry
+    if time.time() - ts > _MEMORY_TTL:
+        _USER_MEMORY.pop(user_id, None)
+        return []
+    return list(msgs)
+
+
+def _memory_append(user_id, role, content):
+    now = time.time()
+    entry = _USER_MEMORY.get(user_id)
+    if not entry or now - entry[0] > _MEMORY_TTL:
+        msgs = []
+    else:
+        msgs = list(entry[1])
+    msgs.append({"role": role, "content": (content or "")[:1500]})
+    if len(msgs) > _MEMORY_MAX * 2:
+        msgs = msgs[-_MEMORY_MAX * 2:]
+    _USER_MEMORY[user_id] = (now, msgs)
+
+
+def _persian_day(dt):
+    # 0=Saturday..6=Friday in Persian convention
+    try:
+        from persiantools.jdatetime import JalaliDate
+        j = JalaliDate(dt)
+        # persiantools: 0=Saturday
+        names = ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه"]
+        return names[int(j.weekday())]
+    except Exception:
+        names = {
+            "Saturday": "شنبه", "Sunday": "یکشنبه", "Monday": "دوشنبه",
+            "Tuesday": "سه‌شنبه", "Wednesday": "چهارشنبه",
+            "Thursday": "پنجشنبه", "Friday": "جمعه",
+        }
+        return names.get(dt.strftime("%A"), dt.strftime("%A"))
+
+
 def register(client) -> None:
     import re as _re
     p = config.PREFIX
@@ -635,15 +714,52 @@ def register(client) -> None:
         if _needs_web(prompt):
             web_text = await _web_search(prompt)
 
-        full_prompt = f"User Question: {prompt}{context_text}"
-        if web_text:
-            full_prompt += f"\n\n[نتایج زنده از وب — از این‌ها به‌عنوان منبع استفاده کن]:\n{web_text}"
+        # Get selfbot's own uid for per-user memory
+        try:
+            _me = await client.get_me()
+            _uid = _me.id
+        except Exception:
+            _uid = 0
+        mem = _memory_get(_uid)
 
-        status_msg = await event.reply("⏳ در حال فکر کردن..." if not web_text else "🌐 در حال جستجو در وب...")
+        # Current date/time (Asia/Tehran) injected as ground truth so the AI
+        # never has to guess day-of-week / date even if web lookup fails.
+        import datetime as _dt, pytz as _tz
+        _now = _dt.datetime.now(_tz.timezone("Asia/Tehran"))
+        try:
+            from persiantools.jdatetime import JalaliDate
+            _jdate = JalaliDate(_now).strftime("%Y/%m/%d")
+        except Exception:
+            _jdate = _now.strftime("%Y/%m/%d")
+        _day_fa = _persian_day(_now)
+        date_prefix = (
+            f"[زمینه زمانی: امروز {_day_fa} — {_jdate} شمسی، "
+            f"{_now.strftime('%Y/%m/%d')} میلادی، ساعت {_now.strftime('%H:%M')} تهران]\n\n"
+        )
+
+        memory_text = ""
+        if mem:
+            _lines = ["[گفتگوی قبلی با این کاربر — اگر مرتبط بود استفاده کن، کلمه‌به‌کلمه تکرار نکن]"]
+            for m in mem[-8:]:
+                _role = "کاربر" if m["role"] == "user" else "جیزس"
+                _lines.append(f"{_role}: {m['content']}")
+            memory_text = "\n".join(_lines) + "\n\n"
+
+        full_prompt = f"{date_prefix}{memory_text}User Question: {prompt}{context_text}"
+        if web_text:
+            full_prompt += f"\n\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}"
+
+        status_msg = await event.reply("⏳ یه لحظه..." if not web_text else "🌐 دارم چک می‌کنم...")
         response = await get_ai_response(full_prompt)
         if len(response) > 4000:
             response = response[:4000] + "..."
+
+        # Persist this exchange to memory
+        if _uid and response and not response.startswith("❌"):
+            _memory_append(_uid, "user", prompt)
+            _memory_append(_uid, "assistant", response)
+
         try:
-            await status_msg.edit(f"🤖 **جیزس:**\n\n{response}")
+            await status_msg.edit(response)
         except Exception:
-            await event.reply(f"🤖 **جیزس:**\n\n{response}")
+            await event.reply(response)
