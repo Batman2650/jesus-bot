@@ -93,10 +93,15 @@ def _start_lock(uid):
     return lock
 
 
-async def _is_alive(client, timeout=8.0):
+async def _is_alive(client, timeout=15.0):
     """Lightweight liveness probe. Detects half-dead sockets where
     is_connected() still returns True but no RPC can complete — the classic
-    cause of \"panel says ON but nothing runs\"."""
+    cause of \"panel says ON but nothing runs\".
+
+    NOTE: timeout was 8s and probe interval 20s — too aggressive and caused
+    false-positive disconnects on slow Render CPU. Now 15s timeout, 90s interval,
+    and 3 consecutive failures required before forcing disconnect.
+    """
     try:
         await asyncio.wait_for(client.get_me(), timeout=timeout)
         return True
@@ -114,7 +119,7 @@ async def _watch_client(user_id, client):
         try:
             from bot.database import renew_selfbot as _renew
             while True:
-                await asyncio.sleep(30)
+                await asyncio.sleep(20)  # faster heartbeat, wider safety margin vs STALE=180s
                 try:
                     await _renew(user_id, HOST_ID)
                 except Exception:
@@ -125,16 +130,19 @@ async def _watch_client(user_id, client):
     async def _liveness():
         try:
             while True:
-                await asyncio.sleep(20)  # probe every 20s
+                await asyncio.sleep(90)  # was 20s — too aggressive, caused false disconnects
+                if not client.is_connected():
+                    # Real disconnect — Telethon's auto_reconnect may take over.
+                    continue
                 if await _is_alive(client):
                     _PROBE_FAILS.pop(user_id, None)
                     continue
                 _PROBE_FAILS[user_id] = _PROBE_FAILS.get(user_id, 0) + 1
                 fails = _PROBE_FAILS[user_id]
-                log.warning(f"[SELF-HEAL] liveness probe fail #{fails} for user {user_id}")
-                if fails >= 2:
+                log.warning(f"[SELF-HEAL] liveness probe fail #{fails}/3 for user {user_id}")
+                if fails >= 3:
                     _PROBE_FAILS.pop(user_id, None)
-                    log.warning(f"[SELF-HEAL] half-dead client for {user_id}: forcing disconnect")
+                    log.warning(f"[SELF-HEAL] half-dead client for {user_id}: forcing disconnect after 3 fails")
                     try:
                         await client.disconnect()
                     except Exception:
@@ -460,12 +468,15 @@ async def manager_loop():
                     if await _owned(uid, HOST_ID):
                         blocked = _OWNED_BLOCKED.get(uid, 0) + 1
                         _OWNED_BLOCKED[uid] = blocked
-                        if blocked >= 3:
+                        # Do NOT force-claim quickly — a live host that's merely slow
+                        # would be kicked out and cause selfbot ping-pong. Require
+                        # 10 consecutive blocked cycles (≈150s, matching STALE).
+                        if blocked >= 10:
                             force_claim = True
                             _OWNED_BLOCKED.pop(uid, None)
-                            log.warning(f"[SELF-HEAL] forcing claim for {uid} after {blocked} blocked cycles (ghost owner in DB)")
+                            log.warning(f"[SELF-HEAL] forcing claim for {uid} after {blocked} blocked cycles (~{blocked*15}s) — assuming ghost owner")
                         else:
-                            log.info(f"[SELF-HEAL] {uid} owned elsewhere (attempt {blocked}/3)")
+                            log.info(f"[SELF-HEAL] {uid} owned elsewhere (attempt {blocked}/10)")
                             continue
                     else:
                         _OWNED_BLOCKED.pop(uid, None)

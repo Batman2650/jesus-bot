@@ -1022,7 +1022,10 @@ async def release_poll_lock():
 
 # 2) Selfbot ownership: only one host may run each user's session at a time.
 # A row is 'owned' if the heartbeat is fresh (< STALE_AFTER seconds).
-SELFBOT_OWNER_STALE = 45
+# Was 45s → 180s: heartbeat runs every 20s, so 180s gives a wide safety margin
+# and prevents a slow host from losing its claim mid-flight (which triggered
+# AuthKeyDuplicatedError and looked like "random selfbot disconnect").
+SELFBOT_OWNER_STALE = 180
 
 
 async def claim_selfbot(user_id, host_id, force=False):
