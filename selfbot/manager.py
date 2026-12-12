@@ -110,16 +110,23 @@ async def _is_alive(client, timeout=15.0):
 
 
 async def _watch_client(user_id, client):
-    """Wait for disconnect, then drop the client so manager_loop reconnects it.
-    While running: renew DB heartbeat every 30s AND probe liveness every 60s.
-    Two consecutive liveness failures force a disconnect so manager_loop can
-    bring it back. Without this, Telethon sometimes keeps a dead socket open
-    and run_until_disconnected() never returns."""
+    """STAY-CONNECTED supervisor.
+
+    Unlike the old version (which dropped the client on any disconnect and
+    relied on manager_loop to rebuild it — leaving a gap), this loop
+    reconnects IN PLACE. The client stays in ACTIVE_CLIENTS the whole time,
+    and the DB ownership claim is renewed continuously.
+
+    Only exits when:
+      - the user really turned the selfbot OFF in DB (is_active=0), or
+      - Telegram revoked the session (AuthKeyDuplicated / AuthKeyUnregistered /
+        SessionRevoked) — reconnecting forever would be pointless then.
+    """
     async def _heartbeat():
         try:
             from bot.database import renew_selfbot as _renew
             while True:
-                await asyncio.sleep(20)  # faster heartbeat, wider safety margin vs STALE=180s
+                await asyncio.sleep(20)
                 try:
                     await _renew(user_id, HOST_ID)
                 except Exception:
@@ -128,45 +135,94 @@ async def _watch_client(user_id, client):
             return
 
     async def _liveness():
+        """Detect half-dead sockets. Force-reconnect in place when needed."""
         try:
             while True:
-                await asyncio.sleep(90)  # was 20s — too aggressive, caused false disconnects
-                if not client.is_connected():
-                    # Real disconnect — Telethon's auto_reconnect may take over.
-                    continue
-                if await _is_alive(client):
-                    _PROBE_FAILS.pop(user_id, None)
-                    continue
-                _PROBE_FAILS[user_id] = _PROBE_FAILS.get(user_id, 0) + 1
-                fails = _PROBE_FAILS[user_id]
-                log.warning(f"[SELF-HEAL] liveness probe fail #{fails}/3 for user {user_id}")
-                if fails >= 3:
-                    _PROBE_FAILS.pop(user_id, None)
-                    log.warning(f"[SELF-HEAL] half-dead client for {user_id}: forcing disconnect after 3 fails")
-                    try:
-                        await client.disconnect()
-                    except Exception:
-                        pass
-                    return
+                await asyncio.sleep(60)
+                try:
+                    if not client.is_connected():
+                        continue
+                    if await _is_alive(client):
+                        _PROBE_FAILS.pop(user_id, None)
+                        continue
+                    _PROBE_FAILS[user_id] = _PROBE_FAILS.get(user_id, 0) + 1
+                    fails = _PROBE_FAILS[user_id]
+                    log.warning(f"[KEEP-ALIVE] liveness fail #{fails}/3 for user {user_id}")
+                    if fails >= 3:
+                        _PROBE_FAILS.pop(user_id, None)
+                        log.warning(f"[KEEP-ALIVE] half-dead socket for {user_id}; forcing in-place reconnect")
+                        try:
+                            await client.disconnect()
+                        except Exception:
+                            pass
+                        try:
+                            await client.connect()
+                        except Exception as ce:
+                            log.warning(f"[KEEP-ALIVE] immediate reconnect failed: {ce}")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as le:
+                    log.warning(f"[KEEP-ALIVE] liveness loop error: {le}")
         except asyncio.CancelledError:
             return
 
+    async def _user_off():
+        try:
+            from bot.database import get_user as _gu
+            row = await _gu(user_id)
+            return (row is not None and not bool(row.get('is_active')))
+        except Exception:
+            return False
+
+    async def _session_revoked(exc):
+        name = type(exc).__name__.lower()
+        msg = str(exc).lower()
+        return any(k in name for k in ("authkeyduplicated", "authkeyunregistered", "sessionrevoked")) or \
+               any(k in msg for k in ("auth key duplicated", "authkeyduplicated", "auth_key_duplicated",
+                                      "authkeyunregistered", "session revoked", "authorization revoked"))
+
     hb_task = asyncio.create_task(_heartbeat())
     live_task = asyncio.create_task(_liveness())
+    backoff = 2
     try:
-        await client.run_until_disconnected()
-    except asyncio.CancelledError:
-        return
-    except Exception as e:
-        log.warning(f"Client {user_id} disconnected with error: {type(e).__name__} - {e}")
+        while True:
+            try:
+                if not client.is_connected():
+                    await client.connect()
+                await client.run_until_disconnected()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning(f"[KEEP-ALIVE] client {user_id} run error: {type(e).__name__}: {e}")
+                if await _session_revoked(e):
+                    log.error(f"[KEEP-ALIVE] session revoked for {user_id}; stopping (user must re-login)")
+                    break
+            # We reach here if run_until_disconnected() returned (=disconnected)
+            if await _user_off():
+                log.info(f"[KEEP-ALIVE] user {user_id} OFF in DB; stopping supervisor")
+                break
+            log.warning(f"[KEEP-ALIVE] {user_id} disconnected; reconnecting in {backoff}s")
+            await asyncio.sleep(backoff)
+            # Exponential backoff, capped at 30s. Reset once reconnected for a while.
+            backoff = min(30, backoff * 2)
+            try:
+                await client.connect()
+                # Successfully reconnected — reset backoff
+                backoff = 2
+                log.info(f"[KEEP-ALIVE] {user_id} reconnected successfully")
+            except asyncio.CancelledError:
+                raise
+            except Exception as ce:
+                log.warning(f"[KEEP-ALIVE] reconnect failed for {user_id}: {type(ce).__name__}: {ce}")
+                if await _session_revoked(ce):
+                    log.error(f"[KEEP-ALIVE] session revoked on reconnect for {user_id}; stopping")
+                    break
+                continue
     finally:
         if not hb_task.done():
             hb_task.cancel()
         if not live_task.done():
             live_task.cancel()
-        # Ensure a dead client is removed so manager_loop can restart it.
-        # NOTE: we do NOT touch is_active here — a network drop should never
-        # look like the user turned their selfbot off.
         try:
             await client.disconnect()
         except Exception:
@@ -178,7 +234,7 @@ async def _watch_client(user_id, client):
             await _rel(user_id, HOST_ID)
         except Exception:
             pass
-        log.warning(f"Selfbot for user {user_id} dropped; will be auto-restarted by manager_loop")
+        log.warning(f"[KEEP-ALIVE] supervisor for {user_id} exited")
 
 async def start_user_client(user_id, session_string, force_claim=False):
     async with _start_lock(user_id):
@@ -420,9 +476,9 @@ async def manager_loop():
                         log.info("Admin self is OFF in DB → stopping admin client")
                         await stop_user_client(ADMIN_ID)
                 else:
-                    if not admin_client or not admin_client.is_connected():
-                        if admin_client:
-                            await stop_user_client(ADMIN_ID)
+                    # If a supervisor owns the admin client, let it reconnect
+                    # in place — do NOT spawn a second connection.
+                    if admin_client is None:
                         log.info("Starting admin client...")
                         await start_user_client(ADMIN_ID, config.SESSION_STRING)
                     
@@ -454,8 +510,10 @@ async def manager_loop():
                 if not _owns(uid):
                     continue
                 existing = ACTIVE_CLIENTS.get(uid)
-                if existing is not None and existing.is_connected():
-                    # The watchdog's liveness probe handles half-dead sockets.
+                if existing is not None:
+                    # The keep-alive supervisor owns this client and will
+                    # reconnect in place. Starting a second connection here
+                    # would cause AuthKeyDuplicatedError → session revoked.
                     continue
                 # Do not fight another live host for the same session — BUT if
                 # we've been blocked for several cycles while DB says is_active=1,
