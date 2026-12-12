@@ -7,6 +7,7 @@ Per-user: each user has their own enemy list and curse list.
 """
 import asyncio
 import random
+import time
 import logging
 from telethon import events
 
@@ -228,9 +229,11 @@ def register(client) -> None:
         except Exception as e:
             await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
 
-    _last_curse = {"t": 0.0}
-    # Per-sender cooldown so different enemies do not share a single throttle.
+    # Minimal per-sender cooldown (0.3s) so successive enemy messages are all
+    # answered quickly. The old 2s cooldown made it look like the bot stopped
+    # replying on burst messages.
     _last_by_user = {}
+    _SENDER_COOLDOWN = 0.3
 
     async def _is_enemy_cached(uid, sender_id):
         import time as _t
@@ -263,30 +266,80 @@ def register(client) -> None:
         _curse_cache[uid] = (lst, _t.time())
         return lst
 
+    def _resolve_sender_id(event):
+        """Get the real sender id even for channel/anonymous edge cases."""
+        sid = getattr(event, "sender_id", None)
+        if sid is not None:
+            return sid
+        msg = getattr(event, "message", None)
+        if msg is None:
+            return None
+        frm = getattr(msg, "from_id", None)
+        if frm is None:
+            return None
+        return (getattr(frm, "user_id", None)
+                or getattr(frm, "channel_id", None)
+                or getattr(frm, "chat_id", None))
+
+    async def _reply_one_curse(event, uid, sender_id):
+        """Full send pipeline with its own try/except — never kills the handler."""
+        try:
+            if not await _is_enemy_cached(uid, sender_id):
+                return
+            curses = await _get_curses_cached(uid)
+            if not curses:
+                return
+            curse = random.choice(curses)
+            await asyncio.sleep(random.uniform(0.05, 0.2))
+            try:
+                await event.reply(curse)
+                log.info(f"[ENEMY] curse sent to {sender_id} (chat {event.chat_id})")
+            except Exception as send_err:
+                log.warning(f"[ENEMY] reply failed to {sender_id}: {type(send_err).__name__}: {send_err}")
+        except Exception as pipeline_err:
+            log.warning(f"[ENEMY] pipeline error for {sender_id}: {type(pipeline_err).__name__}: {pipeline_err}")
+
     @client.on(events.NewMessage(incoming=True))
     async def on_enemy_msg(event: events.NewMessage.Event) -> None:
-        uid = await _own_id()
-        if not uid:
-            return
-        sender_id = event.sender_id
-        if not sender_id or sender_id == uid:
-            return
-        if not await _is_enemy_cached(uid, sender_id):
-            return
-        curses = await _get_curses_cached(uid)
-        if not curses:
-            return
-        curse = random.choice(curses)
         try:
-            import time as _t
-            now = _t.time()
-            # 2s per-sender cooldown: fast but avoids spamming the same chat.
+            # Skip service messages (joins, pins, etc.) — they cannot be replied to
+            msg = getattr(event, "message", None)
+            if msg is not None and getattr(msg, "action", None) is not None:
+                return
+            uid = await _own_id()
+            if not uid:
+                return
+            sender_id = _resolve_sender_id(event)
+            if not sender_id or sender_id == uid:
+                return
+            # Global per-sender rate limit (very short — keeps the flow alive).
+            now = time.time()
             last = _last_by_user.get(sender_id, 0.0)
-            if now - last < 2.0:
+            if now - last < _SENDER_COOLDOWN:
                 return
             _last_by_user[sender_id] = now
-            # Tiny anti-flood jitter (0.15–0.5s) — enough to look natural but not slow.
-            await asyncio.sleep(random.uniform(0.15, 0.5))
-            await event.reply(curse)
+            await _reply_one_curse(event, uid, sender_id)
         except Exception as e:
-            log.warning(f"enemy reply failed: {e}")
+            log.warning(f"[ENEMY] handler crashed: {type(e).__name__}: {e}")
+
+    @client.on(events.MessageEdited(incoming=True))
+    async def on_enemy_edit(event: events.MessageEdited.Event) -> None:
+        """Also react when an enemy edits a message — they remain an enemy."""
+        try:
+            msg = getattr(event, "message", None)
+            if msg is not None and getattr(msg, "action", None) is not None:
+                return
+            uid = await _own_id()
+            if not uid:
+                return
+            sender_id = _resolve_sender_id(event)
+            if not sender_id or sender_id == uid:
+                return
+            now = time.time()
+            last = _last_by_user.get(sender_id, 0.0)
+            if now - last < _SENDER_COOLDOWN:
+                return
+            _last_by_user[sender_id] = now
+            await _reply_one_curse(event, uid, sender_id)
+        except Exception as e:
+            log.warning(f"[ENEMY] edit handler crashed: {type(e).__name__}: {e}")
