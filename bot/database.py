@@ -121,6 +121,8 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_on INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_text TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_pv INTEGER DEFAULT 0')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_persona TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_smart INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS always_online INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS always_typing INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_seen INTEGER DEFAULT 0')
@@ -643,6 +645,36 @@ async def get_setting(user_id, col, default=None):
     async with pool.acquire() as conn:
         row = await conn.fetchrow(f"SELECT {col} FROM users WHERE user_id = $1", user_id)
         return row[col] if row and row[col] is not None else default
+
+async def set_secretary_persona(user_id, persona):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_persona TEXT')
+        await conn.execute('UPDATE users SET secretary_persona = $1 WHERE user_id = $2', persona, user_id)
+
+
+async def get_secretary_persona(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_persona TEXT')
+        row = await conn.fetchrow('SELECT secretary_persona FROM users WHERE user_id = $1', user_id)
+        return row['secretary_persona'] if row and row['secretary_persona'] else None
+
+
+async def set_secretary_smart(user_id, is_on):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_smart INTEGER DEFAULT 0')
+        await conn.execute('UPDATE users SET secretary_smart = $1 WHERE user_id = $2', int(bool(is_on)), user_id)
+
+
+async def get_secretary_smart(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_smart INTEGER DEFAULT 0')
+        row = await conn.fetchrow('SELECT secretary_smart FROM users WHERE user_id = $1', user_id)
+        return bool(row['secretary_smart']) if row and row['secretary_smart'] else False
+
 
 async def set_setting(user_id, col, value):
     await init_db()

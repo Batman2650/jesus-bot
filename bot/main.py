@@ -1112,6 +1112,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data=_cb("tool_ai_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🤖 منشی", callback_data=_cb("tool_secretary_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
@@ -1121,6 +1122,86 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         try:
             await _edit_panel(callback, tools_text, kb)
             await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "tool_secretary_info" or data_str.startswith("tool_sec_smart") or data_str.startswith("tool_sec_plain"):
+        from bot.database import (
+            get_setting as _gs, get_secretary_persona as _gp, get_secretary_smart as _gss,
+            set_secretary_smart as _sss,
+        )
+        _p = config.PREFIX if 'config' in globals() else '.'
+        # Toggle smart on/off from within the panel
+        _toggle = None
+        if data_str.startswith("tool_sec_smart_tog"):
+            try:
+                _cur = await _gss(callback.from_user.id)
+                _persona = await _gp(callback.from_user.id)
+                if not _cur and not _persona:
+                    await callback.answer("ابتدا شخصیت منشی را با .تنظیم شخصیت منشی تعریف کن", show_alert=True)
+                    return
+                await _sss(callback.from_user.id, not _cur)
+                _toggle = not _cur
+            except Exception as _e:
+                await callback.answer(f"خطا: {_e}", show_alert=True)
+                return
+        try:
+            _so = await _gs(callback.from_user.id, "secretary_on", 0)
+            _stx = await _gs(callback.from_user.id, "secretary_text") or "تنظیم نشده"
+            _ssm = await _gss(callback.from_user.id)
+            _sp = await _gp(callback.from_user.id) or "تنظیم نشده"
+        except Exception:
+            _so, _stx, _ssm, _sp = 0, "تنظیم نشده", False, "تنظیم نشده"
+        _so_s = "🟢 روشن" if _so else "🔴 خاموش"
+        _ssm_s = "🟢 روشن" if _ssm else "🔴 خاموش"
+        _stx_short = _stx if len(_stx) <= 60 else _stx[:60] + "..."
+        _sp_short = _sp if len(_sp) <= 60 else _sp[:60] + "..."
+        info_text = (
+            "🤖 <b>بخش منشی</b>\n\n"
+            "<blockquote>وقتی پیامی در پیوی شما می‌آید و شما آفلاین هستید، سلف به‌جای شما پاسخ می‌دهد. دو حالت دارد: منشی معمولی (پاسخ ثابت) و منشی هوشمند (پاسخ AI با شخصیت دلخواه).</blockquote>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "📢 <b>منشی معمولی</b>\n"
+            f"وضعیت: {_so_s}\n"
+            f"متن: <i>{_stx_short}</i>\n"
+            "<blockquote>یک متن ثابت که به همهٔ پیام‌های ورودی در پیوی پاسخ داده می‌شود.</blockquote>\n"
+            f"<code>.تنظیم متن منشی [متن]</code>\n"
+            f"<code>.منشی روشن</code> / <code>.منشی خاموش</code>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🧠 <b>منشی هوشمند (AI)</b>\n"
+            f"وضعیت: {_ssm_s}\n"
+            f"شخصیت: <i>{_sp_short}</i>\n"
+            "<blockquote>به‌جای متن ثابت، هوش مصنوعی با شخصیتی که شما تعیین می‌کنید پاسخ می‌دهد. (فقط در پیوی، فقط وقتی شما آفلاین هستید)</blockquote>\n"
+            f"<code>.تنظیم شخصیت منشی [توضیح شخصیت]</code>\n"
+            f"<code>.منشی هوشمند روشن</code> / <code>.منشی هوشمند خاموش</code>\n\n"
+            "💡 <b>نکته:</b> اگر هر دو روشن باشند، منشی هوشمند اولویت دارد.\n\n"
+            "👇 برای کپی، روی هر دستور کلیک کنید:"
+        )
+        rows = []
+        try:
+            from aiogram.types import CopyTextButton
+            _cp = lambda t, s="primary": InlineKeyboardButton(text=f"📋 {t}", copy_text=CopyTextButton(text=t), style=s)
+            rows = [
+                [_cp(".تنظیم متن منشی ", "primary")],
+                [_cp(".منشی روشن", "success"), _cp(".منشی خاموش", "danger")],
+                [_cp(".تنظیم شخصیت منشی ", "primary")],
+                [_cp(".منشی هوشمند روشن", "success"), _cp(".منشی هوشمند خاموش", "danger")],
+            ]
+        except Exception:
+            pass
+        _smart_label = "🔴 خاموش کردن منشی هوشمند" if _ssm else "🟢 روشن کردن منشی هوشمند"
+        _smart_style = "danger" if _ssm else "success"
+        rows.append([InlineKeyboardButton(
+            text=_smart_label,
+            callback_data=_cb("tool_sec_smart_tog", callback.from_user.id),
+            style=_smart_style,
+        )])
+        rows.append([InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("tool_secretary_info", callback.from_user.id), style="primary")])
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت به ابزارها", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer("✅ تغییر کرد" if _toggle is not None else None)
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
@@ -1487,18 +1568,13 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         from bot.database import get_setting as _gs
         try:
             _lp = await _gs(callback.from_user.id, "lock_pv", 0)
-            _so = await _gs(callback.from_user.id, "secretary_on", 0)
-            _stx = await _gs(callback.from_user.id, "secretary_text") or "تنظیم نشده"
         except Exception:
-            _lp, _so, _stx = 0, 0, "تنظیم نشده"
+            _lp = 0
         _lp_s = "🟢 فعال" if _lp else "🔴 غیرفعال"
-        _so_s = "🟢 روشن" if _so else "🔴 خاموش"
         info_text = (
             "⚙️ <b>بخش مدیریت</b>\n\n"
             f"📊 <b>وضعیت فعلی:</b>\n"
-            f"┣ 🔒 قفل پیوی: {_lp_s}\n"
-            f"┣ 🤖 منشی: {_so_s}\n"
-            f"┗ ✉️ متن منشی: <i>{_stx}</i>\n\n"
+            f"┗ 🔒 قفل پیوی: {_lp_s}\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "🗑 <b>حذف پیام</b>\n"
             "<blockquote>روی پیام موردنظر ریپلای کن و <code>.حذف</code> بزن تا پیام برای هر دو طرف حذف شود.\n"
@@ -1513,10 +1589,6 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<blockquote><code>.قفل پیوی</code> — روشن/خاموش\n"
             "<code>.بازکردن قفل پیوی</code> — قطعاً غیرفعال\n"
             "وقتی فعال باشد، هر پیام ورودی در پیوی حذف می‌شود.</blockquote>\n\n"
-            "🤖 <b>منشی خودکار</b>\n"
-            "<blockquote>1️⃣ <code>.تنظیم متن منشی [متن]</code>\n"
-            "2️⃣ <code>.منشی روشن</code> یا <code>.منشی خاموش</code>\n"
-            "سلف به‌طور خودکار به پیام‌های ورودی در پیوی پاسخ می‌دهد.</blockquote>\n\n"
             "💥 <b>اسپم</b>\n"
             "<blockquote><code>.اسپم متن 50</code> — متن را ۵۰ بار (۱..۱۰۰) در همین چت می‌فرستد و در پایان اعلام می‌کند.</blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"

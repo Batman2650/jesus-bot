@@ -479,6 +479,51 @@ def register(client) -> None:
             parse_mode="html",
         )
 
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}تنظیم شخصیت منشی (.+)$"))
+    async def cmd_set_secretary_persona(event: events.NewMessage.Event) -> None:
+        uid = await _own_id()
+        if not uid:
+            await event.edit("❌ ابتدا اکانت خود را متصل کنید.")
+            return
+        persona = event.pattern_match.group(1).strip()
+        if not persona:
+            return
+        if len(persona) > 1500:
+            await event.edit("⚠️ متن شخصیت خیلی طولانی است (حداکثر ۱۵۰۰ کاراکتر).", parse_mode="html")
+            return
+        from bot.database import set_secretary_persona
+        await set_secretary_persona(uid, persona)
+        preview = persona if len(persona) <= 100 else persona[:100] + "..."
+        await event.edit(
+            f"✅ <b>شخصیت منشی هوشمند تنظیم شد:</b>\n<blockquote>{preview}</blockquote>\n\n"
+            f"حالا هر پیام خصوصی که به تو داده شود و آنلاین نباشی، با این شخصیت پاسخ داده می‌شود.\n\n{SIG}",
+            parse_mode="html",
+        )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}منشی هوشمند\s+(روشن|خاموش)$"))
+    async def cmd_smart_secretary(event: events.NewMessage.Event) -> None:
+        uid = await _own_id()
+        if not uid:
+            await event.edit("❌ ابتدا اکانت خود را متصل کنید.")
+            return
+        state = event.pattern_match.group(1)
+        on = 1 if state == "روشن" else 0
+        from bot.database import set_secretary_smart, get_secretary_persona
+        persona = await get_secretary_persona(uid)
+        if on and not persona:
+            await event.edit(
+                f"⚠️ اول شخصیت منشی هوشمند را تنظیم کن:\n"
+                f"<code>{p}تنظیم شخصیت منشی [توضیح شخصیت]</code>",
+                parse_mode="html",
+            )
+            return
+        await set_secretary_smart(uid, on)
+        tail = f"\n\n<blockquote>شخصیت فعلی: {persona[:120]}</blockquote>" if persona else ""
+        await event.edit(
+            f"🧠 <b>منشی هوشمند:</b> {'🟢 روشن' if on else '🔴 خاموش'}{tail}\n\n{SIG}",
+            parse_mode="html",
+        )
+
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}اسپم\s+(.+)$"))
     async def cmd_spam(event: events.NewMessage.Event) -> None:
         import os
@@ -542,6 +587,81 @@ def register(client) -> None:
         except Exception:
             pass
 
+    async def _reply_smart_private(client, uid, event):
+        """Generate an AI reply using the user-defined persona."""
+        try:
+            from bot.database import get_secretary_persona
+            persona = await get_secretary_persona(uid)
+            if not persona:
+                return False
+            incoming = (event.raw_text or "").strip()
+            if not incoming:
+                # Media-only message → very short generic reply
+                incoming = "[پیام غیرمتنی فرستاد — مثلاً عکس/فایل/استیکر]"
+            system = (
+                "You are acting as a personal secretary/auto-reply for an offline Telegram user. "
+                "Reply to the incoming private message in fluent Persian, in the exact personality below. "
+                "Keep it short (1-3 sentences), natural, no 'as an AI', no disclaimers. "
+                "If the incoming is a question you cannot answer, politely say the owner will reply later.\n\n"
+                f"[Personality: {persona}]"
+            )
+            try:
+                from selfbot.plugins.jesus_ai import get_ai_response as _ai
+                reply = await _ai(f"پیام ورودی از طرف مقابل:\n{incoming}\n\n[با لحن شخصیت گفته‌شده جواب بده]") if False else None
+            except Exception:
+                reply = None
+            # Use a direct AI call with the custom system prompt so persona is honored
+            try:
+                from selfbot.plugins import jesus_ai as _jai
+                # Build a one-shot prompt with the persona as system instruction
+                from selfbot.plugins.jesus_ai import (
+                    get_gemini_response, get_grok_response, get_groq_response,
+                    get_openai_response, get_pollinations_response,
+                    GEMINI_API_KEY, XAI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY,
+                )
+                import asyncio as _aio2
+                prompt = f"پیام ورودی: {incoming}\n\nجواب کوتاه بده (۱ تا ۳ جمله)."
+                tasks = []
+                if GEMINI_API_KEY:
+                    tasks.append(_aio2.create_task(get_gemini_response(prompt, system)))
+                if XAI_API_KEY:
+                    tasks.append(_aio2.create_task(get_grok_response(prompt, system)))
+                if GROQ_API_KEY:
+                    tasks.append(_aio2.create_task(get_groq_response(prompt, system)))
+                if OPENAI_API_KEY:
+                    tasks.append(_aio2.create_task(get_openai_response(prompt, system)))
+                reply = None
+                if tasks:
+                    for coro in _aio2.as_completed(tasks):
+                        try:
+                            r = await coro
+                        except Exception:
+                            r = None
+                        if r:
+                            reply = r.strip()
+                            for t in tasks:
+                                if not t.done():
+                                    t.cancel()
+                            break
+                if not reply:
+                    reply = await get_pollinations_response(prompt, system)
+            except Exception as e:
+                log.warning(f"smart secretary AI error: {e}")
+                reply = None
+            if not reply:
+                return False
+            if len(reply) > 1500:
+                reply = reply[:1500] + "..."
+            try:
+                await event.reply(reply)
+                return True
+            except Exception as e:
+                log.warning(f"smart secretary reply failed: {e}")
+                return False
+        except Exception as e:
+            log.warning(f"smart secretary pipeline error: {e}")
+            return False
+
     @client.on(events.NewMessage(incoming=True))
     async def on_incoming(event: events.NewMessage.Event) -> None:
         uid = await _own_id()
@@ -551,7 +671,7 @@ def register(client) -> None:
         if not sender or sender == uid:
             return
         try:
-            from bot.database import is_muted, get_setting
+            from bot.database import is_muted, get_setting, get_secretary_smart
             if event.is_private and await is_muted(uid, sender):
                 try:
                     await event.delete()
@@ -564,12 +684,22 @@ def register(client) -> None:
                 except Exception:
                     pass
                 return
-            if event.is_private and await get_setting(uid, "secretary_on", 0):
-                txt = await get_setting(uid, "secretary_text")
-                if txt:
-                    try:
-                        await event.reply(txt)
-                    except Exception:
-                        pass
+            if event.is_private:
+                # Priority: smart secretary (AI) → plain secretary (fixed text)
+                smart_on = False
+                try:
+                    smart_on = await get_secretary_smart(uid)
+                except Exception:
+                    smart_on = False
+                if smart_on:
+                    if await _reply_smart_private(client, uid, event):
+                        return
+                if await get_setting(uid, "secretary_on", 0):
+                    txt = await get_setting(uid, "secretary_text")
+                    if txt:
+                        try:
+                            await event.reply(txt)
+                        except Exception:
+                            pass
         except Exception as e:
             log.warning(f"incoming enforcement failed: {e}")
