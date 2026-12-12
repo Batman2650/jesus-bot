@@ -584,20 +584,16 @@ async def inline_panel(query: InlineQuery):
         except Exception as e:
             logging.debug(f"[PANEL] thumb cache read: {e}")
 
-        # If the composed template+avatar thumbnail is not ready yet, build it
-        # synchronously (with a short timeout) so the FIRST `.پنل` already
-        # carries the operator's photo. Inline queries have ~10s budget.
+        # NEVER block the inline query on thumbnail generation. Telegram gives
+        # inline bots only ~10s; composing + uploading a template thumbnail can
+        # easily exceed that on Render and make the whole `.پنل` fail with an
+        # empty response. Build it in the background instead; the FIRST panel
+        # opens as a text card and the next one (or a refresh) shows the photo.
         if not thumb_url and not thumb_fid:
             try:
-                await asyncio.wait_for(_ensure_thumb_file_id(user_id), timeout=8.0)
+                _schedule_thumb_build(user_id)
             except Exception as e:
-                logging.debug(f"[PANEL] sync thumb build failed: {e}")
-            try:
-                from bot.thumb import cached_file_id as _cf2, get_url_for_user as _guf2
-                thumb_url = _guf2(user_id)
-                thumb_fid = _cf2(user_id)
-            except Exception:
-                pass
+                logging.debug(f"[PANEL] background thumb schedule failed: {e}")
 
         # NEVER pass an external photo_url to Telegram: its servers fetch it
         # with cURL and a slow/asleep URL breaks the inline send entirely.
@@ -654,7 +650,22 @@ async def inline_panel(query: InlineQuery):
         )
         results_out.append(article_result)
 
-        await query.answer(results_out, cache_time=0)
+        try:
+            await query.answer(results_out, cache_time=0, is_personal=True)
+        except Exception as _ans_err:
+            logging.warning(f"[PANEL] inline answer failed: {type(_ans_err).__name__}: {_ans_err}")
+            try:
+                # Last resort: return the plain article without thumbnail
+                fallback = InlineQueryResultArticle(
+                    id=hashlib.md5(text.encode()).hexdigest(),
+                    title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
+                    description="برای ارسال پنل کلیک کنید",
+                    input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
+                    reply_markup=clean_kb,
+                )
+                await query.answer([fallback], cache_time=0, is_personal=True)
+            except Exception as _ans_err2:
+                logging.warning(f"[PANEL] inline fallback answer failed: {type(_ans_err2).__name__}: {_ans_err2}")
     else:
         await query.answer([], cache_time=0)
 
