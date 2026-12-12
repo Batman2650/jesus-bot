@@ -59,10 +59,12 @@ async def billing_loop():
                                 pass
                     else:
                         await deduct_yaqoot(uid, 2)
-                        # Reset warning when user is healthy again
-                        if new_bal >= 48:
+                        # Reset warning as soon as the balance is back above 0, so a
+                        # future drop below 48 will warn again (previously only
+                        # resetting at >=48 hid the warning after a small recharge).
+                        if new_bal >= 1:
                             _LOW_BAL_WARNED.discard(uid)
-                        elif uid not in _LOW_BAL_WARNED:
+                        if new_bal < 48 and uid not in _LOW_BAL_WARNED:
                             _LOW_BAL_WARNED.add(uid)
                             try:
                                 await _mgmt_bot.send_message(uid, f"⚠️ **هشدار موجودی**\n\nموجودی یاقوت شما به **{new_bal}** رسیده است.\nکمتر از ۲۴ ساعت تا پایان موجودی شما باقی مانده است. لطفاً شارژ کنید.", parse_mode="Markdown")
