@@ -81,6 +81,16 @@ WATCHDOG_TASKS = {}
 # a genuinely dead client / ghost claim (panel shows ON but selfbot is silent).
 _PROBE_FAILS = {}    # user_id -> consecutive liveness probe failures
 _OWNED_BLOCKED = {}  # user_id -> consecutive "owned elsewhere" cycles
+_START_LOCKS = {}    # user_id -> asyncio.Lock (prevents concurrent start)
+_LAST_ACTIVE_CACHE = {"list": [], "ts": 0.0}  # survives DB hiccups
+
+
+def _start_lock(uid):
+    lock = _START_LOCKS.get(uid)
+    if lock is None:
+        lock = asyncio.Lock()
+        _START_LOCKS[uid] = lock
+    return lock
 
 
 async def _is_alive(client, timeout=8.0):
@@ -115,7 +125,7 @@ async def _watch_client(user_id, client):
     async def _liveness():
         try:
             while True:
-                await asyncio.sleep(60)
+                await asyncio.sleep(30)  # probe every 30s
                 if await _is_alive(client):
                     _PROBE_FAILS.pop(user_id, None)
                     continue
@@ -163,6 +173,11 @@ async def _watch_client(user_id, client):
         log.warning(f"Selfbot for user {user_id} dropped; will be auto-restarted by manager_loop")
 
 async def start_user_client(user_id, session_string, force_claim=False):
+    async with _start_lock(user_id):
+        await _start_user_client_impl(user_id, session_string, force_claim)
+
+
+async def _start_user_client_impl(user_id, session_string, force_claim=False):
     LAST_START_ERRORS.pop(user_id, None)
     if user_id in ACTIVE_CLIENTS:
         client = ACTIVE_CLIENTS[user_id]
@@ -409,7 +424,17 @@ async def manager_loop():
                 users = []
                 active_ids = {ADMIN_ID} if ADMIN_ID else set()
             else:
-                users = await get_all_active_users()
+                # Cache active users so a transient Neon hiccup does not
+                # silently stop every client ("panel says ON but it's dead").
+                try:
+                    _fresh = await get_all_active_users()
+                    _LAST_ACTIVE_CACHE["list"] = list(_fresh or [])
+                    import time as _tt
+                    _LAST_ACTIVE_CACHE["ts"] = _tt.time()
+                    users = list(_fresh or [])
+                except Exception as _e:
+                    log.warning(f"[SELF-HEAL] get_all_active_users failed ({_e}); using cache")
+                    users = list(_LAST_ACTIVE_CACHE["list"])
                 active_ids = {u['user_id'] for u in users}
                 active_ids.add(ADMIN_ID)
             
@@ -446,9 +471,21 @@ async def manager_loop():
                         _OWNED_BLOCKED.pop(uid, None)
                 except Exception:
                     pass
-                decrypted_session = await get_decrypted_session(uid)
+                # Retry session fetch a few times on DB hiccups.
+                decrypted_session = None
+                for _try in range(3):
+                    try:
+                        decrypted_session = await get_decrypted_session(uid)
+                    except Exception as _de:
+                        log.warning(f"[SELF-HEAL] get_decrypted_session({uid}) failed (try {_try+1}): {_de}")
+                        decrypted_session = None
+                    if decrypted_session:
+                        break
+                    await asyncio.sleep(0.5)
                 if decrypted_session:
                     await start_user_client(uid, decrypted_session, force_claim=force_claim)
+                else:
+                    log.warning(f"[SELF-HEAL] no session for {uid} after retries; will retry next cycle (NOT deactivating)")
                         
             # 4. Stop inactive clients.
             # Guard: only stop a client if the DB row REALLY says is_active=0.

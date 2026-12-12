@@ -2029,21 +2029,24 @@ async def cb_toggle_on(callback: CallbackQuery):
                     pass
                 await _start(user_id, _sess)
             except Exception as _se:
-                await set_user_active(user_id, 0)
+                # Do NOT flip is_active to 0 here: a transient network/DB hiccup
+                # must never look like the user turned their selfbot off.
+                # Keep is_active=1 so manager_loop keeps retrying.
                 try:
                     await _stop(user_id)
                 except Exception:
                     pass
                 await callback.answer(
-                    f"❌ سلف روشن نشد: {str(_se)[:160]}", show_alert=True
+                    f"⏳ در حال تلاش مجدد... ({str(_se)[:120]})", show_alert=True
                 )
                 return
             if user_id not in _AC:
                 from selfbot.manager import LAST_START_ERRORS as _ERRS
                 _err = _ERRS.get(user_id) or "خطای نامشخص — لاگ‌های Render را ببینید"
-                await set_user_active(user_id, 0)
+                # Keep is_active=1: manager_loop will retry. Deactivating here
+                # was the silent \"random auto-off\" users complained about.
                 await callback.answer(
-                    f"❌ سلف روشن نشد:\n{_err}",
+                    f"⏳ تلاش مجدد در حال انجام است.\n{_err}",
                     show_alert=True,
                 )
                 return
