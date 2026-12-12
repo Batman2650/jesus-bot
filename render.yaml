@@ -5,6 +5,7 @@ services:
     plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: python start_all.py
+    healthCheckPath: /
     autoDeploy: true
     envVars:
       # tgcalls C++ extension has NO cp311 wheels → use 3.10.x

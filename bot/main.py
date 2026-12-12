@@ -54,8 +54,37 @@ else:
 dp = Dispatcher()
 
 
+def _strip_live_buttons(kb):
+    """Defensively remove any leftover 'پنل زنده' / live_* button from a keyboard."""
+    if kb is None:
+        return kb
+    try:
+        rows = getattr(kb, "inline_keyboard", None)
+        if not rows:
+            return kb
+        new_rows = []
+        changed = False
+        for row in rows:
+            new_row = []
+            for b in row:
+                txt = getattr(b, "text", "") or ""
+                cb = getattr(b, "callback_data", "") or ""
+                if "زنده" in txt or "live" in cb.lower():
+                    changed = True
+                    continue
+                new_row.append(b)
+            if new_row:
+                new_rows.append(new_row)
+        if changed:
+            return InlineKeyboardMarkup(inline_keyboard=new_rows)
+    except Exception:
+        pass
+    return kb
+
+
 async def _edit_panel(callback, text, kb=None, parse_mode="HTML"):
     """Edit an inline-query panel message safely. Inline messages MUST use inline_message_id."""
+    kb = _strip_live_buttons(kb)
     kb = _apply_glass_styles(kb)
     try:
         if getattr(callback, "inline_message_id", None):
@@ -529,7 +558,6 @@ def _panel_main(user_id, balance):
         [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success")],
         [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success")],
         [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary")],
-        [_btn("📸 پنل زنده", "cat_live_open", user_id, style="accent", color="primary")],
         [_btn("🔄 بروزرسانی", "refresh_panel", user_id, style="primary", color="success"), _btn("❌ بستن", "feat_close", user_id, style="danger", color="danger")]
     ])
     return text, kb
@@ -590,6 +618,7 @@ async def inline_panel(query: InlineQuery):
                 ))
             clean_rows.append(clean_row)
         clean_kb = InlineKeyboardMarkup(inline_keyboard=clean_rows)
+        clean_kb = _strip_live_buttons(clean_kb)
 
         results_out = []
         # Prefer the composed PHOTO panel (template + user's avatar) so the
@@ -1470,49 +1499,37 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
-    if data_str == "tool_translate_info":
+    if data_str == "tool_translate_info" or data_str == "tog_translate":
+        if data_str == "tog_translate":
+            TRANS_ENABLED["on"] = not TRANS_ENABLED.get("on", True)
         st = "🟢 روشن" if TRANS_ENABLED.get("on", True) else "🔴 خاموش"
-        info_text = (
-            "🌐 <b>مترجم هوشمند (تشخیص زبان)</b>\n\n"
-            f"وضعیت: <b>{st}</b>\n\n"
-            "<blockquote>متن انگلیسی بفرست → به فارسی ترجمه می‌شود.\n"
-            "متن فارسی بفرست → به انگلیسی ترجمه می‌شود.\n"
-            "روی ریپلای هم کار می‌کند و پیام خودت را ویرایش می‌کند.</blockquote>\n\n"
-            "<b>دستور:</b>\n"
-            "<code>.ترجمه Hello World</code>\n"
-            "<code>.ترجمه سلام دنیا</code>\n\n"
-            "👇 دکمه پایین برای روشن/خاموش کردن:"
-        )
         btn = "🔴 خاموش کن" if TRANS_ENABLED.get("on", True) else "🟢 روشن کن"
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=btn, callback_data=_cb("tog_translate", callback.from_user.id))],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
-        ])
-        try:
-            await _edit_panel(callback, info_text, kb)
-            await callback.answer()
-        except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
-        return
-
-    if data_str == "tog_translate":
-        TRANS_ENABLED["on"] = not TRANS_ENABLED.get("on", True)
-        st = "🟢 روشن" if TRANS_ENABLED["on"] else "🔴 خاموش"
-        btn = "🔴 خاموش کن" if TRANS_ENABLED["on"] else "🟢 روشن کن"
         info_text = (
-            "🌐 <b>مترجم هوشمند</b>\n\n"
-            f"وضعیت: <b>{st}</b>\n\n"
-            "<blockquote>متن انگلیسی بفرست → فارسی.\n"
-            "متن فارسی بفرست → انگلیسی.</blockquote>\n\n"
-            "<b>دستور:</b>\n"
-            "<code>.ترجمه Hello World</code>\n"
-            "<code>.ترجمه سلام دنیا</code>\n\n"
-            "👇 دکمه پایین برای روشن/خاموش کردن:"
+            "🌐 <b>مترجم هوشمند (تشخیص خودکار زبان)</b>\n\n"
+            f"📊 وضعیت: <b>{st}</b>\n\n"
+            "<blockquote>متن انگلیسی ← فارسی، متن فارسی ← انگلیسی. "
+            "خروجی به‌صورت <b>مونو (Code Block)</b> ارسال می‌شود؛ کافی است روی آن بزنی تا کامل کپی شود. "
+            "اموجی‌ها هم حفظ می‌شوند.</blockquote>\n\n"
+            "🎯 <b>دو روش استفاده:</b>\n"
+            "1️⃣ تایپ مستقیم: <code>.ترجمه Hello World</code>\n"
+            "2️⃣ ریپلای: روی هر پیام (انگلیسی یا فارسی) ریپلای کن و بنویس <code>.ترجمه</code>\n\n"
+            "💡 <b>نکته‌ها:</b>\n"
+            "• تشخیص زبان خودکار است؛ لازم نیست بگویی از چه زبانی.\n"
+            "• پیام خودِ دستور با ترجمه جایگزین می‌شود.\n"
+            "• متن‌های طولانی در چند پیام پشت‌سرهم می‌آیند.\n"
+            "• برای کپی، فقط روی بلوک مونو ضربه بزن.\n\n"
+            "👇 دکمه‌های کپی و روشن/خاموش:"
         )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=btn, callback_data=_cb("tog_translate", callback.from_user.id))],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
-        ])
+        rows = []
+        try:
+            from aiogram.types import CopyTextButton
+            rows.append([InlineKeyboardButton(text="📋 .ترجمه Hello World", copy_text=CopyTextButton(text=".ترجمه Hello World"), style="primary")])
+            rows.append([InlineKeyboardButton(text="📋 .ترجمه سلام دنیا", copy_text=CopyTextButton(text=".ترجمه سلام دنیا"), style="primary")])
+        except Exception:
+            pass
+        rows.append([InlineKeyboardButton(text=btn, callback_data=_cb("tog_translate", callback.from_user.id), style=("danger" if TRANS_ENABLED.get("on", True) else "success"))])
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer()
@@ -1670,66 +1687,11 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
-    if data_str == "cat_live_open":
-        from bot.live_panel import start_live
+    if data_str == "cat_live_open" or data_str.startswith("live_refresh:") or data_str.startswith("live_close:"):
         try:
-            from bot.database import get_panel_chat_id
-            chat_id = await get_panel_chat_id(callback.from_user.id)
-            if not chat_id:
-                chat_id = callback.from_user.id
-            await start_live(callback.from_user.id, chat_id=chat_id)
-            await callback.answer("📸 پنل زنده به پیوی شما ارسال شد.")
-        except Exception as e:
-            logging.exception("[LIVE] open failed")
-            try:
-                await callback.answer(f"خطا: {str(e)[:150]}", show_alert=True)
-            except Exception:
-                pass
-        return
-
-    if data_str.startswith("live_refresh:"):
-        try:
-            uid_str = data_str.split(":", 1)[1]
-            owner_id = int(uid_str)
+            await callback.answer("این بخش حذف شده است.", show_alert=True)
         except Exception:
-            owner_id = None
-        if owner_id and callback.from_user.id != owner_id:
-            await callback.answer("🚫 این پنل مخصوص شخص دیگری است.", show_alert=True)
-            return
-        from bot.live_panel import refresh_once
-        try:
-            await refresh_once(callback.from_user.id, inline_message_id=callback.inline_message_id)
-            await callback.answer("✅ بروزرسانی شد")
-        except Exception as e:
-            logging.exception("[LIVE] refresh failed")
-            try:
-                await callback.answer(f"خطا: {str(e)[:150]}", show_alert=True)
-            except Exception:
-                pass
-        return
-
-    if data_str.startswith("live_close:"):
-        try:
-            uid_str = data_str.split(":", 1)[1]
-            owner_id = int(uid_str)
-        except Exception:
-            owner_id = None
-        if owner_id and callback.from_user.id != owner_id:
-            await callback.answer("🚫 این پنل مخصوص شخص دیگری است.", show_alert=True)
-            return
-        from bot.live_panel import stop_live
-        stop_live(callback.from_user.id)
-        try:
-            if getattr(callback, "inline_message_id", None):
-                await callback.bot.edit_message_reply_markup(
-                    inline_message_id=callback.inline_message_id,
-                    reply_markup=None,
-                )
-            elif callback.message:
-                await callback.message.delete()
-        except Exception as _e:
-            logging.warning(f"[LIVE] close cleanup failed: {_e}")
-        await callback.answer("❌ پنل زنده بسته شد")
+            pass
         return
 
     if data_str == "feat_close":

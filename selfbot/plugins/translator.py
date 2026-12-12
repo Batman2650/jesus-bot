@@ -1,9 +1,10 @@
-"""Translator: independent of AI providers (uses free Google Translate endpoint).
+"""Translator: free Google/MyMemory/LibreTranslate, no AI keys.
 
-- `.ترجمه` (reply or inline text) → auto-detect:
-    Latin/English text → Persian
-    Persian text → English
-Edits the user's own message in-place.
+Features:
+- `.ترجمه` (reply or inline text) → auto-detect Persian↔English
+- Emojis are preserved across translation via placeholder tokens
+- Concurrent provider race (fastest answer wins) with short timeouts
+- Output is wrapped in a monospace block so one tap copies everything
 """
 import re
 import asyncio
@@ -16,16 +17,28 @@ from selfbot.config import config
 
 _PERSIAN = re.compile(r"[\u0600-\u06FF]")
 
+# Broad emoji matcher (symbols, emoticons, pictographs, dingbats, flags, ZWJ).
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0001F000-\U0001F2FF"
+    "\U00002190-\U000021FF"
+    "\U00002B00-\U00002BFF"
+    "\U0000FE0F"
+    "\U0000200D"
+    "]+",
+    flags=re.UNICODE,
+)
 
 _TRANSLATION_CACHE = {}
 _CACHE_TTL = 1800
 _CACHE_MAX = 512
 _CHUNK_SIZE = 2800
-_TRANSLATION_SEMAPHORE = asyncio.Semaphore(4)
+_TRANSLATION_SEMAPHORE = asyncio.Semaphore(6)
 
 
 def _split_text(text: str, limit: int = _CHUNK_SIZE):
-    """Split long text without dropping words or characters."""
     remaining = (text or "").strip()
     chunks = []
     while len(remaining) > limit:
@@ -41,6 +54,35 @@ def _split_text(text: str, limit: int = _CHUNK_SIZE):
     if remaining:
         chunks.append(remaining)
     return chunks
+
+
+def _mask_emojis(text: str):
+    """Replace emojis with stable placeholders so translation cannot drop them."""
+    if not text:
+        return text, {}
+    stash = {}
+
+    def _sub(m):
+        token = f"[[E{len(stash)}]]"
+        stash[token] = m.group(0)
+        return f" {token} "
+
+    masked = _EMOJI_RE.sub(_sub, text)
+    return masked, stash
+
+
+def _restore_emojis(text: str, stash: dict) -> str:
+    if not stash:
+        return text or ""
+    out = text or ""
+    for token, emoji in stash.items():
+        # Some providers add/remove surrounding spaces around tokens; be forgiving.
+        out = out.replace(f" {token} ", emoji)
+        out = out.replace(token, emoji)
+        # Tolerate spaces/digits localized around the token id: [[E0]] variants.
+        core = token.strip("[]")  # e.g. E0
+        out = re.sub(r"[\[\(\{\s]*" + re.escape(core) + r"[\]\)\}\s]*", emoji, out)
+    return out
 
 
 def _cache_get(target_lang: str, text: str):
@@ -62,7 +104,6 @@ def _cache_put(target_lang: str, text: str, result: str):
 
 
 async def _gtranslate(session, text: str, target_lang: str) -> str:
-    """Google's public translation endpoint; no API key or AI SDK required."""
     for host in ("translate.googleapis.com", "translate.google.com"):
         try:
             params = {"client": "gtx", "sl": "auto", "tl": target_lang, "dt": "t", "q": text}
@@ -76,13 +117,12 @@ async def _gtranslate(session, text: str, target_lang: str) -> str:
                 result = "".join(part[0] for part in data[0] if part and part[0]).strip()
                 if result:
                     return html.unescape(result)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError) as exc:
-            print(f"[TRANSLATE] Google {host} failed: {type(exc).__name__}")
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
+            continue
     return ""
 
 
 async def _mymemory(session, text: str, target_lang: str) -> str:
-    """Secondary public translation provider."""
     try:
         pair = "fa|en" if target_lang == "en" else "en|fa"
         async with session.get(
@@ -95,25 +135,56 @@ async def _mymemory(session, text: str, target_lang: str) -> str:
             result = (data.get("responseData", {}).get("translatedText") or "").strip()
             if result and not result.lower().startswith("warning:"):
                 return html.unescape(result)
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError) as exc:
-        print(f"[TRANSLATE] MyMemory failed: {type(exc).__name__}")
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
+        pass
     return ""
 
 
 async def _libretranslate(session, text: str, target_lang: str) -> str:
-    """Last-resort public LibreTranslate provider."""
-    try:
-        payload = {"q": text, "source": "auto", "target": target_lang, "format": "text"}
-        url = "https" + chr(58) + chr(47) * 2 + "libretranslate.com/translate"
-        async with session.post(url, json=payload) as response:
-            if response.status != 200:
-                return ""
-            data = await response.json(content_type=None)
-            result = (data.get("translatedText") or "").strip()
-            return html.unescape(result) if result else ""
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError) as exc:
-        print(f"[TRANSLATE] LibreTranslate failed: {type(exc).__name__}")
+    for url in (
+        "https" + chr(58) + chr(47) * 2 + "libretranslate.de/translate",
+        "https" + chr(58) + chr(47) * 2 + "translate.argosopentech.com/translate",
+    ):
+        try:
+            payload = {"q": text, "source": "auto", "target": target_lang, "format": "text"}
+            async with session.post(url, json=payload) as response:
+                if response.status != 200:
+                    continue
+                data = await response.json(content_type=None)
+                result = (data.get("translatedText") or "").strip()
+                if result:
+                    return html.unescape(result)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
+            continue
     return ""
+
+
+async def _race_providers(session, text: str, target_lang: str) -> str:
+    """Fire all providers concurrently; return the FIRST non-empty answer.
+    Cancel the rest so the user never waits on the slowest provider."""
+    tasks = [
+        asyncio.create_task(_gtranslate(session, text, target_lang)),
+        asyncio.create_task(_mymemory(session, text, target_lang)),
+        asyncio.create_task(_libretranslate(session, text, target_lang)),
+    ]
+    try:
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                try:
+                    result = task.result()
+                except Exception:
+                    result = ""
+                if result:
+                    for p in pending:
+                        p.cancel()
+                    return result
+        return ""
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
 
 
 async def _translate_chunk(session, text: str, target_lang: str) -> str:
@@ -121,21 +192,21 @@ async def _translate_chunk(session, text: str, target_lang: str) -> str:
     if cached is not None:
         return cached
     async with _TRANSLATION_SEMAPHORE:
-        for provider in (_gtranslate, _mymemory, _libretranslate):
-            result = await provider(session, text, target_lang)
-            if result:
-                _cache_put(target_lang, text, result)
-                return result
-    return ""
+        result = await _race_providers(session, text, target_lang)
+    if result:
+        _cache_put(target_lang, text, result)
+    return result
 
 
 async def _translate(text: str, target_lang: str) -> str:
-    """Translate long text concurrently in chunks, without an AI API key."""
-    chunks = _split_text(text)
+    if not text or not text.strip():
+        return ""
+    masked, stash = _mask_emojis(text)
+    chunks = _split_text(masked)
     if not chunks:
         return ""
-    timeout = aiohttp.ClientTimeout(total=10, connect=4, sock_read=8)
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; JesusSelfTranslator/1.0)"}
+    timeout = aiohttp.ClientTimeout(total=5, connect=2, sock_read=3)
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; JesusSelfTranslator/1.1)"}
     try:
         async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
             results = await asyncio.gather(*(
@@ -143,10 +214,17 @@ async def _translate(text: str, target_lang: str) -> str:
             ))
         if any(not result for result in results):
             return ""
-        return "".join(results)
+        joined = "".join(results)
+        return _restore_emojis(joined, stash)
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         print(f"[TRANSLATE] request failed: {type(exc).__name__}: {exc}")
         return ""
+
+
+def _to_mono(text: str) -> str:
+    """Wrap in an HTML <pre> block so Telegram renders a tap-to-copy monospace block."""
+    safe = (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return "<pre>" + safe + "</pre>"
 
 
 def register(client) -> None:
@@ -161,11 +239,20 @@ def register(client) -> None:
         if not body and event.is_reply:
             try:
                 replied = await event.get_reply_message()
-                body = (replied.raw_text or "").strip() if replied else ""
+                body = (replied.raw_text or replied.text or replied.caption or "").strip() if replied else ""
             except Exception:
                 body = ""
         if not body:
-            await event.edit(f"❌ متنی برای ترجمه پیدا نشد.\n\nمثال: <code>{p}ترجمه Hello world</code>", parse_mode="html")
+            await event.edit(
+                "❌ متنی برای ترجمه پیدا نشد.\n\n"
+                "📖 <b>روش استفاده:</b>\n"
+                f"1️⃣ تایپ مستقیم: <code>{p}ترجمه Hello World</code>\n"
+                f"2️⃣ ریپلای: روی هر پیام (فارسی یا انگلیسی) ریپلای کن و بنویس <code>{p}ترجمه</code>\n\n"
+                "🌐 زبان خودکار تشخیص داده می‌شود (فارسی ↔ انگلیسی).\n"
+                "📋 خروجی در یک بلوک مونو ارسال می‌شود؛ با یک ضربه کپی می‌شود.\n"
+                "😀 اموجی‌ها حفظ می‌شوند.",
+                parse_mode="html",
+            )
             return
 
         target = "fa" if not _PERSIAN.search(body) else "en"
@@ -176,21 +263,34 @@ def register(client) -> None:
             await event.edit("❌ سرویس‌های ترجمه فعلاً پاسخ نمی‌دهند. کمی بعد دوباره تلاش کن.")
             return
 
-        # Telegram message size is limited; send the complete result in consecutive parts.
-        parts = _split_text(result, 3500)
-        first = f"🌐 ترجمه ({label}):\n\n{parts[0]}"
+        parts = _split_text(result, 3200)
+        # Header as HTML so the direction is readable, body as monospace for tap-to-copy.
+        first = f"🌐 <b>ترجمه ({label})</b>\n<blockquote>برای کپی، روی بلوک زیر ضربه بزن.</blockquote>\n{_to_mono(parts[0])}"
         try:
-            await event.edit(first, parse_mode=None)
+            await event.edit(first, parse_mode="html")
         except Exception as exc:
             print(f"[TRANSLATE] edit failed: {type(exc).__name__}: {exc}")
             try:
-                await event.reply(first, parse_mode=None)
+                await event.reply(first, parse_mode="html")
             except Exception as send_exc:
                 print(f"[TRANSLATE] first part failed: {type(send_exc).__name__}: {send_exc}")
                 return
-        for part in parts[1:]:
+        for i, part in enumerate(parts[1:], start=2):
             try:
-                await event.reply(part, parse_mode=None)
+                await event.reply(f"<b>ادامه ({i}/{len(parts)})</b>\n\n{_to_mono(part)}", parse_mode="html")
             except Exception as exc:
                 print(f"[TRANSLATE] continuation failed: {type(exc).__name__}: {exc}")
                 break
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}راهنمای ترجمه"))
+    async def translate_help(event: events.NewMessage.Event) -> None:
+        await event.edit(
+            "📖 <b>راهنمای مترجم</b>\n\n"
+            f"1️⃣ تایپ مستقیم: <code>{p}ترجمه Hello World</code>\n"
+            f"2️⃣ ریپلای: روی هر پیام (فارسی یا انگلیسی) ریپلای کن و بنویس <code>{p}ترجمه</code>\n\n"
+            "🌐 زبان خودکار تشخیص داده می‌شود (فارسی ↔ انگلیسی).\n"
+            "📋 خروجی در یک بلوک مونو ارسال می‌شود؛ با یک ضربه کپی می‌شود.\n"
+            "😀 اموجی‌ها حفظ می‌شوند.\n"
+            "⏱ سرعت ترجمه بهینه شده است.",
+            parse_mode="html",
+        )
