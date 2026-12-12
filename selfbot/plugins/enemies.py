@@ -22,6 +22,11 @@ def register(client) -> None:
     p = config.PREFIX
     _ep = _re.escape(p)
     _me_id = {"v": None}
+    # Shared caches so add/remove handlers can invalidate them.
+    _curse_cache = {}  # uid -> (list, ts)
+    _ENEMY_CACHE = {}  # (uid, sender_id) -> (bool, ts)
+    _CURSE_CACHE_TTL = 120
+    _ENEMY_CACHE_TTL = 300
 
     async def _own_id():
         if _me_id["v"] is None:
@@ -78,6 +83,10 @@ def register(client) -> None:
                 return
             from bot.database import add_enemy
             await add_enemy(uid, target, tname)
+            try:
+                _ENEMY_CACHE.pop((uid, target), None)
+            except Exception:
+                pass
             await event.edit(
                 f"☠️ <b>{tname}</b> (<code>{target}</code>) به لیست دشمنان اضافه شد.\n\n"
                 f"{SIGNATURE}",
@@ -143,6 +152,7 @@ def register(client) -> None:
         try:
             from bot.database import clear_curses
             await clear_curses(uid)
+            _curse_cache.pop(uid, None)
             await event.edit(f"🧹 تمام فحش‌های شما از لیست پاک شد.\n\n{SIGNATURE}", parse_mode="html")
         except Exception as e:
             await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
@@ -190,6 +200,7 @@ def register(client) -> None:
                 added += 1
             except Exception:
                 skipped += 1
+        _curse_cache.pop(uid, None)
         await event.edit(
             f"✅ <b>پک {n} اضافه شد</b>\n\n"
             f"➕ افزوده‌شده: <b>{added}</b>\n"
@@ -209,6 +220,7 @@ def register(client) -> None:
         from bot.database import add_curse
         try:
             await add_curse(uid, text)
+            _curse_cache.pop(uid, None)
             await event.edit(
                 f"✅ فحش به لیست شما اضافه شد:\n<blockquote>{text}</blockquote>\n\n{SIGNATURE}",
                 parse_mode="html",
@@ -217,6 +229,39 @@ def register(client) -> None:
             await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
 
     _last_curse = {"t": 0.0}
+    # Per-sender cooldown so different enemies do not share a single throttle.
+    _last_by_user = {}
+
+    async def _is_enemy_cached(uid, sender_id):
+        import time as _t
+        key = (uid, sender_id)
+        hit = _ENEMY_CACHE.get(key)
+        if hit and (_t.time() - hit[1]) < _ENEMY_CACHE_TTL:
+            return hit[0]
+        try:
+            from bot.database import is_enemy
+            val = bool(await is_enemy(uid, sender_id))
+        except Exception as e:
+            log.warning(f"enemy check failed: {e}")
+            return False
+        _ENEMY_CACHE[key] = (val, _t.time())
+        if len(_ENEMY_CACHE) > 5000:
+            _ENEMY_CACHE.clear()
+        return val
+
+    async def _get_curses_cached(uid):
+        import time as _t
+        hit = _curse_cache.get(uid)
+        if hit and (_t.time() - hit[1]) < _CURSE_CACHE_TTL:
+            return hit[0]
+        try:
+            from bot.database import get_curses
+            lst = list(await get_curses(uid) or [])
+        except Exception as e:
+            log.warning(f"curse load failed: {e}")
+            return []
+        _curse_cache[uid] = (lst, _t.time())
+        return lst
 
     @client.on(events.NewMessage(incoming=True))
     async def on_enemy_msg(event: events.NewMessage.Event) -> None:
@@ -226,25 +271,22 @@ def register(client) -> None:
         sender_id = event.sender_id
         if not sender_id or sender_id == uid:
             return
-        try:
-            from bot.database import is_enemy, get_curses
-            if not await is_enemy(uid, sender_id):
-                return
-            curses = await get_curses(uid)
-            if not curses:
-                return
-            curse = random.choice(curses)
-        except Exception as e:
-            log.warning(f"enemy check failed: {e}")
+        if not await _is_enemy_cached(uid, sender_id):
             return
+        curses = await _get_curses_cached(uid)
+        if not curses:
+            return
+        curse = random.choice(curses)
         try:
             import time as _t
             now = _t.time()
-            if now - _last_curse["t"] < 15:
+            # 2s per-sender cooldown: fast but avoids spamming the same chat.
+            last = _last_by_user.get(sender_id, 0.0)
+            if now - last < 2.0:
                 return
-            _last_curse["t"] = now
-            import random as _r
-            await asyncio.sleep(_r.uniform(3, 12))
+            _last_by_user[sender_id] = now
+            # Tiny anti-flood jitter (0.15–0.5s) — enough to look natural but not slow.
+            await asyncio.sleep(random.uniform(0.15, 0.5))
             await event.reply(curse)
         except Exception as e:
             log.warning(f"enemy reply failed: {e}")
