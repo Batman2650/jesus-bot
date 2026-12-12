@@ -614,14 +614,22 @@ def register(client) -> None:
 
             # Persona-aware system prompt.
             system = (
-                "You are acting as a personal secretary / auto-reply on behalf of an offline Telegram user. "
-                "Answer in fluent Persian, 100% inside the personality below — same tone, style, and vibe. "
-                "Be conversational and natural (2-5 sentences, sometimes more if the topic needs it). "
+                "You are replying to a private message, staying 100% inside the personality below. "
+                "Answer in fluent Persian — same tone, style, and vibe as the personality. "
+                "Be conversational and natural (2-5 sentences, more if the topic needs it). "
                 "NOT terse, NOT robotic, NOT one-liner. Chat like a real person would. "
-                "You have access to live web results, real date/time, and prior conversation memory. "
-                "If the user sends media, describe/answer based on the image content. "
-                "If you cannot do something, say so naturally — do not fake it, do not say 'as an AI'. "
-                "Never use fillers like 'البته' or 'حتماً کمک می‌کنم'.\n\n"
+                "\n"
+                "HARD RULES — read carefully:"
+                "\n"
+                "- NEVER say the person you are replying for is offline, unavailable, away, busy, 'will reply later', 'when he comes back', or anything like that."
+                "- NEVER call yourself a secretary, assistant, auto-reply, or bot. You are just chatting."
+                "- NEVER repeat the same sentence or the same opening twice. Vary your phrasing every single time — different words, different structure."
+                "- NEVER use the same template like 'راستش رو بخوای' or 'خیالت راحت باشه' over and over. If you catch yourself reusing a phrase, change it."
+                "- Keep the personality's warmth but never get stuck in 'I'll tell him' mode."
+                "- You have live web results, real date/time, and prior conversation memory — use them naturally."
+                "- If the user sends media (photo/sticker/GIF/video), react to it naturally based on the vision analysis."
+                "- If you cannot do something, say so naturally. Never say 'as an AI'."
+                "- Never use fillers like 'البته' or 'حتماً کمک می‌کنم'.\n\n"
                 f"[Personality: {persona}]"
             )
 
@@ -647,7 +655,11 @@ def register(client) -> None:
                     _doc = getattr(m, "document", None)
                     if _doc is not None:
                         _m = (getattr(_doc, "mime_type", "") or "").lower()
-                        if _m.startswith("video/") or _m == "image/gif":
+                        if _m == "image/webp":
+                            return "sticker"
+                        if _m == "image/gif":
+                            return "gif"
+                        if _m.startswith("video/"):
                             return "video"
                     return None
                 _k = _kind(event.message)
@@ -662,42 +674,86 @@ def register(client) -> None:
                 pass
 
             if media_msg is not None:
-                import io as _io
-                _bio = _io.BytesIO()
+                # Use file=bytes (more reliable than BytesIO in Telethon across versions)
                 try:
-                    await media_msg.download_media(file=_bio)
-                    _img = _bio.getvalue()
+                    _img = await media_msg.download_media(file=bytes)
                 except Exception as _de:
-                    log.warning(f"[SEC-VISION] download failed: {_de}")
-                    return False
+                    log.warning(f"[SEC-VISION] download_media(bytes) failed: {_de}")
+                    _img = None
+                if not _img:
+                    # Retry with BytesIO
+                    try:
+                        import io as _io
+                        _bio = _io.BytesIO()
+                        await media_msg.download_media(file=_bio)
+                        _img = _bio.getvalue()
+                    except Exception as _de2:
+                        log.warning(f"[SEC-VISION] download_media(BytesIO) failed: {_de2}")
+                        _img = None
+                if not _img:
+                    log.warning(f"[SEC-VISION] could not download media kind={media_kind}")
+                    try:
+                        await event.reply("(نتونستم این فایل رو دانلود کنم، دوباره بفرستش)")
+                    except Exception:
+                        pass
+                    return True
+
+                log.info(f"[SEC-VISION] kind={media_kind} bytes={len(_img)}")
+
+                # Determine MIME
                 _mime = "image/jpeg"
+                _doc = getattr(media_msg, "document", None)
+                _mm = (getattr(_doc, "mime_type", "") or "").lower() if _doc else ""
                 if media_kind == "sticker":
-                    _doc = getattr(media_msg, "document", None)
-                    _mm = (getattr(_doc, "mime_type", "") or "").lower() if _doc else ""
-                    if _mm == "application/x-tgsticker":
+                    if _mm == "application/x-tgsticker" or _mm.endswith(".tgs"):
                         try:
                             await event.reply("(این استیکر متحرکه و قابل خوندن نیست، یک عکس یا گیف بفرست)")
                         except Exception:
                             pass
                         return True
                     _mime = _mm or "image/webp"
-                elif media_kind in ("gif", "video", "video_note"):
+                elif media_kind == "gif":
+                    _mime = "image/gif" if _mm == "image/gif" else "video/mp4"
+                elif media_kind in ("video", "video_note"):
                     _mime = "video/mp4"
+                elif media_kind == "photo":
+                    _mime = "image/jpeg"
+
                 _label = {"photo": "عکس", "sticker": "استیکر", "gif": "گیف", "video": "ویدیو", "video_note": "ویدیو نوت"}.get(media_kind, "مدیا")
-                _q = incoming or f"این {_label} رو توصیف کن."
-                _vision_prompt = f"[کاربر این {_label} رو فرستاد یا روی آن ریپلای کرد]\nسؤال/پیام: {_q}"
+                _q = incoming or f"این {_label} رو ببین و واکنش طبیعی بده."
+                _vision_prompt = (
+                    f"[کاربر این {_label} رو فرستاد]\n"
+                    f"سؤال/پیام: {_q}\n\n"
+                    f"با همان لحن شخصیت بالا واکنش طبیعی بده (۲ تا ۴ جمله). "
+                    f"اگر سؤالی داخلش هست جواب بده. اگر توصیف می‌خواهد توضیح بده. "
+                    f"اگر خنده‌دار/بامزه بود واکنش بامزه بده. هرگز نگو که صاحب اکانت آفلاین است یا بعداً جواب می‌دهد."
+                )
                 reply = None
                 try:
                     reply = await _jai.get_gemini_vision(_img, _mime, _vision_prompt, system)
                 except Exception as _ve:
-                    log.warning(f"[SEC-VISION] gemini: {_ve}")
+                    log.warning(f"[SEC-VISION] gemini error: {_ve}")
                 if not reply:
                     try:
                         reply = await _jai.get_openai_vision(_img, _mime, _vision_prompt, system)
                     except Exception as _ve2:
-                        log.warning(f"[SEC-VISION] openai: {_ve2}")
+                        log.warning(f"[SEC-VISION] openai error: {_ve2}")
                 if not reply:
-                    return False
+                    # Fallback: AI text-only reaction mentioning media kind
+                    try:
+                        _fb = await _jai.get_ai_response(
+                            f"کاربر یک {_label} فرستاد. با لحن شخصیت بالا یک واکنش طبیعی و کوتاه بده.",
+                            system=system,
+                        )
+                        reply = _fb if _fb and not _fb.startswith("❌") else None
+                    except Exception:
+                        reply = None
+                if not reply:
+                    try:
+                        await event.reply(f"(این {_label} رو دیدم ولی نتونستم تحلیلش کنم — دوباره بفرست یا توضیح بده چی هست)")
+                    except Exception:
+                        pass
+                    return True
                 reply = reply.strip()
                 if len(reply) > 2000:
                     reply = reply[:2000] + "..."
