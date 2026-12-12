@@ -138,9 +138,13 @@ async def start_user_client(user_id, session_string):
         log.error(f"build_client failed for {user_id}: {build_err}")
         return
     # Claim ownership in DB before connecting — refuse if another live host owns it.
+    # Exception: the admin selfbot is force-claimed by the process that holds the
+    # polling lock (by design only one such process exists), so a ghost claim left
+    # by a dead replica can never block the admin forever.
     try:
-        from bot.database import claim_selfbot as _claim
-        if not await _claim(user_id, HOST_ID):
+        from bot.database import claim_selfbot as _claim, has_poll_lock as _has_lock
+        _force = (user_id == ADMIN_ID and _has_lock())
+        if not await _claim(user_id, HOST_ID, force=_force):
             LAST_START_ERRORS[user_id] = (
                 "این سلف همین حالا روی نمونهٔ دیگری از سرور در حال اجراست. "
                 "چند لحظه صبر کن و دوباره تلاش کن."
@@ -271,6 +275,20 @@ async def stop_user_client(user_id):
                     mt = _MEOW.pop(cid, None)
                     if mt and not mt.done():
                         mt.cancel()
+        except Exception:
+            pass
+        try:
+            from selfbot.plugins.fridge import FRIDGE_TASKS as _FR
+            from bot.database import get_all_fridge_active_users as _gfr
+            for fu in await _gfr():
+                if fu['user_id'] == user_id:
+                    try:
+                        fcid = int(fu['meow_chat_id'])
+                    except (TypeError, ValueError):
+                        continue
+                    ft = _FR.pop(fcid, None)
+                    if ft and not ft.done():
+                        ft.cancel()
         except Exception:
             pass
         try:
@@ -434,7 +452,41 @@ async def manager_loop():
                         del MEOW_TASKS[cid]
                 except Exception:
                     pass
-                    
+
+            # 5.5 Restore active fridge tasks
+            try:
+                from selfbot.plugins.fridge import FRIDGE_TASKS as _FRIDGE, fridge_loop_wrapper as _frlw
+                from bot.database import get_all_fridge_active_users as _gfr, get_fridge_interval as _gfri
+                _fridge_users = [] if role == "manage" else await _gfr()
+                _active_fridge_ids = set()
+                for _fu in _fridge_users:
+                    try:
+                        _fcid = int(_fu['meow_chat_id'])
+                    except (TypeError, ValueError):
+                        continue
+                    _fuid = _fu['user_id']
+                    _active_fridge_ids.add(_fcid)
+                    if _fcid not in _FRIDGE:
+                        _fclient = ACTIVE_CLIENTS.get(_fuid)
+                        if _fclient and _fclient.is_connected():
+                            _finterval = await _gfri(_fuid)
+                            if _finterval:
+                                _FRIDGE[_fcid] = asyncio.create_task(
+                                    _frlw(_fclient, _fcid, _finterval, _fuid, immediate=False)
+                                )
+                for _fcid in list(_FRIDGE.keys()):
+                    if _fcid not in _active_fridge_ids:
+                        try:
+                            _FRIDGE[_fcid].cancel()
+                        except Exception:
+                            pass
+                        try:
+                            del _FRIDGE[_fcid]
+                        except KeyError:
+                            pass
+            except Exception as _fre:
+                log.warning(f"Fridge restore failed: {_fre}")
+
         except asyncio.CancelledError:
             raise
         except Exception as e:

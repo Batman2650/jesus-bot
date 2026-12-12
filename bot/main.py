@@ -1160,6 +1160,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text="🤖 میو خودکار", callback_data=_cb("cat_meow_auto", callback.from_user.id))],
             [InlineKeyboardButton(text="🐈 نجات پیشی", callback_data=_cb("cat_save_cat", callback.from_user.id))],
             [InlineKeyboardButton(text="🎣 ماهیگیری", callback_data=_cb("cat_fishing", callback.from_user.id))],
+            [InlineKeyboardButton(text="❄️ یخچال", callback_data=_cb("cat_fridge", callback.from_user.id), style="primary")],
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_games", callback.from_user.id))]
         ])
         try:
@@ -1280,6 +1281,56 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id))]
         ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "cat_fridge":
+        from bot.database import get_meow_target_db, get_fridge_active, get_fridge_interval
+        try:
+            _tgt = await get_meow_target_db(callback.from_user.id)
+            _active = await get_fridge_active(callback.from_user.id)
+            _interval = await get_fridge_interval(callback.from_user.id)
+            _tname = _tgt['chat_title'] if _tgt else None
+        except Exception:
+            _tgt, _active, _interval, _tname = None, False, None, None
+
+        target_line = f"📍 <b>مقصد:</b> <b>{_tname}</b>" if _tname else "⚠️ مقصدی تنظیم نشده است."
+        status = "🟢 روشن" if _active else "🔴 خاموش"
+        interval_display = _interval if _interval else "تنظیم نشده"
+        info_text = (
+            "❄️ <b>یخچال میویی</b>\n\n"
+            f"{target_line}\n"
+            f"⏱ <b>تایم تنظیم شده:</b> <code>{interval_display}</code>\n"
+            f"📊 <b>وضعیت:</b> {status}\n\n"
+            "<blockquote>وقتی روشن باشد، سلف‌بات در تایم تعیین‌شده به گروه مقصد می‌رود و دستور <code>یخچال میویی</code> را ارسال می‌کند. ماهی‌های خام را می‌پزد و ماهی‌های پخته‌شده را طبق تنظیمات ماهیگیری (فروش یا دادن به پیشی) مدیریت می‌کند.</blockquote>\n\n"
+            "<b>دستورات:</b>\n"
+            "<code>.تنظیم زمان یخچال 1:0</code> (دقیقه:ثانیه)\n"
+            "<code>.یخچال روشن</code>\n"
+            "<code>.یخچال خاموش</code>\n\n"
+            "👇 برای کپی، روی هر دستور کلیک کنید:"
+        )
+        try:
+            from aiogram.types import CopyTextButton
+            _cp = lambda t, s="primary": InlineKeyboardButton(
+                text=f"📋 {t}",
+                copy_text=CopyTextButton(text=t),
+                style=s,
+            )
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [_cp(".تنظیم زمان یخچال 1:0", "primary")],
+                [_cp(".یخچال روشن", "success"), _cp(".یخچال خاموش", "danger")],
+                [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_fridge", callback.from_user.id), style="primary")],
+                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id), style="primary")],
+            ])
+        except Exception:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_fridge", callback.from_user.id))],
+                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id))],
+            ])
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer()
@@ -2161,6 +2212,14 @@ async def cb_toggle_on(callback: CallbackQuery):
                 return
             await set_user_active(user_id, 1)
             try:
+                # User explicitly pressed Start → force-claim ownership so a ghost
+                # claim from a dead replica cannot block this attempt.
+                try:
+                    from bot.database import claim_selfbot as _force_claim
+                    from selfbot.manager import HOST_ID as _HID
+                    await _force_claim(user_id, _HID, force=True)
+                except Exception:
+                    pass
                 await _start(user_id, _sess)
             except Exception as _se:
                 await set_user_active(user_id, 0)

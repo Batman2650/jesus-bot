@@ -116,6 +116,8 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_deleted INTEGER DEFAULT 1')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_selfdestruct INTEGER DEFAULT 1')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_edited INTEGER DEFAULT 1')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_interval TEXT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_on INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_text TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_pv INTEGER DEFAULT 0')
@@ -326,6 +328,43 @@ async def get_fishing_interval(user_id):
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT fishing_interval FROM users WHERE user_id = $1', user_id)
         return row['fishing_interval'] if row and row['fishing_interval'] else None
+
+
+# ── Fridge (یخچال) auto-pilot settings ──────────────────────────
+async def set_fridge_interval(user_id, interval_str):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_interval TEXT')
+        await conn.execute('UPDATE users SET fridge_interval = $1 WHERE user_id = $2', interval_str, user_id)
+
+
+async def get_fridge_interval(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT fridge_interval FROM users WHERE user_id = $1', user_id)
+        return row['fridge_interval'] if row and row['fridge_interval'] else None
+
+
+async def set_fridge_active(user_id, is_active):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
+        await conn.execute('UPDATE users SET fridge_active = $1 WHERE user_id = $2', int(is_active), user_id)
+
+
+async def get_fridge_active(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
+        row = await conn.fetchrow('SELECT fridge_active FROM users WHERE user_id = $1', user_id)
+        return bool(row['fridge_active']) if row and row['fridge_active'] else False
+
+
+async def get_all_fridge_active_users():
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
+        return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM users WHERE fridge_active = 1')
 
 # ── Ocean auto-player settings ────────────────────────────────────
 async def set_ocean_active(user_id, is_active):
@@ -929,6 +968,14 @@ async def try_acquire_poll_lock():
         return False
 
 
+def has_poll_lock() -> bool:
+    """Return True if this process currently holds the management polling lock."""
+    try:
+        return POLL_LOCK_CONN is not None and not POLL_LOCK_CONN.is_closed()
+    except Exception:
+        return False
+
+
 async def release_poll_lock():
     global POLL_LOCK_CONN
     if POLL_LOCK_CONN is None:
@@ -946,24 +993,30 @@ async def release_poll_lock():
 
 # 2) Selfbot ownership: only one host may run each user's session at a time.
 # A row is 'owned' if the heartbeat is fresh (< STALE_AFTER seconds).
-SELFBOT_OWNER_STALE = 90
+SELFBOT_OWNER_STALE = 45
 
 
-async def claim_selfbot(user_id, host_id):
-    """Claim (or renew) this user's selfbot. Returns True if we now own it."""
+async def claim_selfbot(user_id, host_id, force=False):
+    """Claim (or renew) this user's selfbot. Returns True if we now own it.
+
+    If force=True, ignore any existing owner. Used when:
+      - the admin selfbot is started by the process that holds the polling lock
+        (by design only one such process exists), or
+      - a user explicitly presses the Start button in the panel."""
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner TEXT')
         await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner_ts TIMESTAMPTZ')
-        row = await conn.fetchrow(
-            'SELECT selfbot_owner, selfbot_owner_ts, EXTRACT(EPOCH FROM (NOW() - selfbot_owner_ts)) AS age '
-            'FROM users WHERE user_id = $1',
-            user_id,
-        )
-        if row and row['selfbot_owner'] and row['selfbot_owner'] != host_id:
-            age = row['age'] if row['age'] is not None else 999999
-            if age < SELFBOT_OWNER_STALE:
-                return False
+        if not force:
+            row = await conn.fetchrow(
+                'SELECT selfbot_owner, selfbot_owner_ts, EXTRACT(EPOCH FROM (NOW() - selfbot_owner_ts)) AS age '
+                'FROM users WHERE user_id = $1',
+                user_id,
+            )
+            if row and row['selfbot_owner'] and row['selfbot_owner'] != host_id:
+                age = row['age'] if row['age'] is not None else 999999
+                if age < SELFBOT_OWNER_STALE:
+                    return False
         await conn.execute(
             'UPDATE users SET selfbot_owner = $1, selfbot_owner_ts = NOW() WHERE user_id = $2',
             host_id, user_id,
