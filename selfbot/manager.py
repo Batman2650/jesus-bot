@@ -94,16 +94,14 @@ def _start_lock(uid):
 
 
 async def _is_alive(client, timeout=15.0):
-    """Lightweight liveness probe. Detects half-dead sockets where
-    is_connected() still returns True but no RPC can complete — the classic
-    cause of \"panel says ON but nothing runs\".
-
-    NOTE: timeout was 8s and probe interval 20s — too aggressive and caused
-    false-positive disconnects on slow Render CPU. Now 15s timeout, 90s interval,
-    and 3 consecutive failures required before forcing disconnect.
-    """
+    """Real network roundtrip. get_me() caches, so we send a lightweight RPC
+    (updates.GetStateRequest) that ALWAYS hits the server."""
     try:
-        await asyncio.wait_for(client.get_me(), timeout=timeout)
+        from telethon.tl import functions as _tlf
+        await asyncio.wait_for(
+            client(_tlf.updates.GetStateRequest()),
+            timeout=timeout,
+        )
         return True
     except Exception:
         return False
@@ -135,10 +133,13 @@ async def _watch_client(user_id, client):
             return
 
     async def _liveness():
-        """Detect half-dead sockets. Force-reconnect in place when needed."""
+        """Detect half-dead sockets. ONLY calls disconnect() — the outer
+        supervisor loop is responsible for reconnecting. Calling connect()
+        here as well would race with the outer loop and cause AuthKeyDuplicated.
+        """
         try:
             while True:
-                await asyncio.sleep(60)
+                await asyncio.sleep(90)
                 try:
                     if not client.is_connected():
                         continue
@@ -150,15 +151,11 @@ async def _watch_client(user_id, client):
                     log.warning(f"[KEEP-ALIVE] liveness fail #{fails}/3 for user {user_id}")
                     if fails >= 3:
                         _PROBE_FAILS.pop(user_id, None)
-                        log.warning(f"[KEEP-ALIVE] half-dead socket for {user_id}; forcing in-place reconnect")
+                        log.warning(f"[KEEP-ALIVE] half-dead socket for {user_id}; forcing disconnect (supervisor will reconnect)")
                         try:
                             await client.disconnect()
                         except Exception:
                             pass
-                        try:
-                            await client.connect()
-                        except Exception as ce:
-                            log.warning(f"[KEEP-ALIVE] immediate reconnect failed: {ce}")
                 except asyncio.CancelledError:
                     raise
                 except Exception as le:
@@ -244,13 +241,13 @@ async def start_user_client(user_id, session_string, force_claim=False):
 async def _start_user_client_impl(user_id, session_string, force_claim=False):
     LAST_START_ERRORS.pop(user_id, None)
     if user_id in ACTIVE_CLIENTS:
-        client = ACTIVE_CLIENTS[user_id]
-        if client.is_connected() and await _is_alive(client):
-            # Truly healthy — nothing to do.
+        # A supervisor owns this client. Do NOT kill it based on a single probe
+        # failure — the supervisor handles reconnection in place. Only take over
+        # if the supervisor task is dead (crashed).
+        wd = WATCHDOG_TASKS.get(user_id)
+        if wd is not None and not wd.done():
             return
-        # Exists but disconnected OR half-dead -> force full restart so the
-        # panel's \"روشن\" button never lies about the state.
-        log.warning(f"[SELF-HEAL] user {user_id} client was half-dead/disconnected; restarting")
+        log.warning(f"[SELF-HEAL] user {user_id} has client but dead supervisor; restarting")
         await stop_user_client(user_id)
     if not session_string:
         LAST_START_ERRORS[user_id] = "سشن خالی است (دوباره «✨ ساخت سلف» را انجام دهید)"

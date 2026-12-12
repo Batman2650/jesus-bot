@@ -2007,6 +2007,14 @@ async def build_manage_text(user_id):
         status_text = "🟢 سلف شما روشن و متصل است"
     elif db_active and not live_client:
         status_text = "🟡 سلف در حال اتصال/بازیابی..."
+        # Surface the last start error (if any) so the user knows why.
+        try:
+            from selfbot.manager import LAST_START_ERRORS as _ERRS
+            _e = _ERRS.get(user_id)
+            if _e:
+                status_text += f"\n⚠️ <i>آخرین خطا:</i> <code>{str(_e)[:180]}</code>"
+        except Exception:
+            pass
     else:
         status_text = "🔴 سلف شما خاموش است"
     total_seconds = balance * 1800

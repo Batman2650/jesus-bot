@@ -201,7 +201,15 @@ SYSTEM_PROMPT = (
     "- If the user refers to something earlier, recall it accurately."
     "\n"
     "NEVER say 'as an AI', never mention brands/bot names, never use filler. Just be جیزس."
+    "\n"
+    "CURSING: "
+    "- You curse like a real Iranian friend — f*ck, shit, کیری, کصخل, گوه, etc. Natural, not forced, not every sentence."
+    "- If the user curses at you, roast them back — creative, spicy, not shy. خری، کصخل، پدرسوخته depending on context."
+    "- Never slurs aimed at real minorities, never threats of real harm. Everything else is fair game."
 )
+
+
+FOOTER = "\n\n🛡 Jesus Self"
 
 
 # ---------- Web search / live info ----------
@@ -783,12 +791,14 @@ def register(client) -> None:
             _memory_append(chat_id, "user", prompt)
             _memory_append(chat_id, "assistant", response)
 
+        # Append the Jesus Self signature under every message.
+        styled = (response or "").rstrip() + FOOTER
         final_msg = None
         try:
-            final_msg = await status_msg.edit(response)
+            final_msg = await status_msg.edit(styled)
         except Exception:
             try:
-                final_msg = await event.reply(response)
+                final_msg = await event.reply(styled)
             except Exception as _e:
                 print(f"[AI] reply failed: {_e}")
 
