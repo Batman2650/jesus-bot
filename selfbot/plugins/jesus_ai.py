@@ -529,6 +529,33 @@ async def _ddg_snippets(query: str, proxy) -> str | None:
     return out or None
 
 
+async def _tgju_profile_price(proxy, profile: str, label: str) -> str | None:
+    """Fetch a TGJU profile page (e.g. geram18, sekee, price_dollar_rl) and extract the price."""
+    raw = await _fetch(f"https://www.tgju.org/profile/{profile}", proxy, timeout=8)
+    if not raw:
+        return None
+    import re as _re
+    # TGJU page has the live price inside <td class="nf">...</td>
+    # Patterns seen across TGJU versions:
+    #   <td class="nf">2,376,590,000</td>
+    #   data-col="info.last_trade.PDrCotVal" ... class="nf">...
+    candidates = _re.findall(r'class="nf"[^>]*>([\d,]{4,})<', raw)
+    if not candidates:
+        return None
+    rial = 0
+    for c in candidates:
+        try:
+            v = int(c.replace(",", ""))
+        except Exception:
+            continue
+        if v > rial:
+            rial = v
+    if rial <= 0:
+        return None
+    toman = rial // 10
+    return f"{label} (TGJU، لحظه‌ای): {toman:,} تومان — منبع: https://www.tgju.org/profile/{profile}"
+
+
 async def _fx_usd_irr(proxy) -> str | None:
     # Fast free FX sources; try in parallel, first that yields wins
     async def _erapi():
@@ -639,20 +666,67 @@ async def _weather(query: str, proxy) -> str | None:
 
 
 async def _web_search(query: str) -> str:
-    """Fast parallel web digest: FX + weather + DDG snippets, hard-capped to ~8s."""
+    """Fast parallel web digest: TGJU direct prices + FX + weather + DDG snippets."""
     s = await _get_session()
     proxy = getattr(s, "_magnum_proxy", None)
     ql = query.lower()
     jobs = []
-    if any(w in ql for w in ("دلار", "ریال", "تومان", "usd", "irr", "price", "نرخ", "یورو", "eur")):
+
+    # ── Direct TGJU price extraction for Iran-market metals/currency.
+    # This is the ONLY reliable way to get a real number for gold/coin/dollar
+    # (DDG snippets don't include live prices). Order matters: most-specific first.
+    tgju_targets = []  # (keywords, profile, label)
+    tgju_targets.append((
+        ("طلای ۱۸", "طلای18", "طلای هجده", "گرم طلا", "مثقال", "طلا ۱۸", "طلای 18"),
+        "geram18", "طلای ۱۸ عیار (گرم)",
+    ))
+    tgju_targets.append((
+        ("سکه امامی", "سکه تمام", "سکه جدید"),
+        "sekee", "سکه امامی",
+    ))
+    tgju_targets.append((
+        ("نیم سکه",), "nim", "نیم سکه",
+    ))
+    tgju_targets.append((
+        ("ربع سکه",), "rob", "ربع سکه",
+    ))
+    tgju_targets.append((
+        ("دلار", "دلار آمریکا", "usd"),
+        "price_dollar_rl", "دلار آمریکا (بازار آزاد)",
+    ))
+    tgju_targets.append((
+        ("یورو", "eur"), "price_eur", "یورو",
+    ))
+    tgju_targets.append((
+        ("پوند", "gbp"), "price_gbp", "پوند",
+    ))
+    tgju_targets.append((
+        ("درهم", "aed"), "price_aed", "درهم امارات",
+    ))
+
+    matched_tgju = False
+    for kws, profile, label in tgju_targets:
+        if any(k in ql for k in kws):
+            jobs.append(asyncio.create_task(_tgju_profile_price(proxy, profile, label)))
+            matched_tgju = True
+            break  # pick the most specific one only
+
+    # If user asked about gold/coin without specific type, default to geram18
+    if not matched_tgju and ("طلا" in ql or "سکه" in ql or "gold" in ql):
+        jobs.append(asyncio.create_task(_tgju_profile_price(proxy, "geram18", "طلای ۱۸ عیار (گرم)")))
+
+    # Fallback FX extractor for USD/EUR when TGJU profile page is blocked
+    if any(w in ql for w in ("دلار", "یورو", "eur", "usd", "نرخ ارز")):
         jobs.append(asyncio.create_task(_fx_usd_irr(proxy)))
+
     if any(w in ql for w in ("هوا", "آب و هوا", "weather", "دما", "باران", "برف")):
         jobs.append(asyncio.create_task(_weather(query, proxy)))
+
     jobs.append(asyncio.create_task(_ddg_snippets(query, proxy)))
 
     parts = []
     try:
-        done, pending = await asyncio.wait(jobs, timeout=6.0)
+        done, pending = await asyncio.wait(jobs, timeout=12.0)
         for t in pending:
             t.cancel()
         for t in jobs:
@@ -665,7 +739,7 @@ async def _web_search(query: str) -> str:
                     parts.append(r)
     except Exception as e:
         print(f"[AI-web] search error: {e}")
-    return "\n\n".join(parts)[:2600]
+    return "\n\n".join(parts)[:2800]
 
 
 async def get_ai_response(prompt: str, system: str | None = None) -> str:
@@ -1058,9 +1132,9 @@ def register(client) -> None:
         except Exception:
             pass
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}جیزس (.+)$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}جیزس(?:\s+(.+))?$"))
     async def jesus_ai_cmd(event: events.NewMessage.Event) -> None:
-        prompt = event.pattern_match.group(1).strip()
+        prompt = (event.pattern_match.group(1) or "").strip()
         try:
             await _handle_jesus(event, prompt, is_continuation=False)
         except Exception as e:
