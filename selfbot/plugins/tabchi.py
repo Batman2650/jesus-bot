@@ -109,6 +109,8 @@ async def _loop(client, me_id):
         get_tabchi_active, get_tabchi_text, get_tabchi_interval, get_tabchi_target,
         get_tabchi_banner, get_tabchi_targets,
     )
+    loop = asyncio.get_event_loop()
+    next_send = None  # monotonic deadline for the NEXT full cycle
     while True:
         try:
             if not client.is_connected():
@@ -120,6 +122,7 @@ async def _loop(client, me_id):
                 log.debug(f"[tabchi] DB active read: {e}")
                 active = False
             if not active:
+                next_send = None
                 await asyncio.sleep(4)
                 continue
 
@@ -135,11 +138,33 @@ async def _loop(client, me_id):
                 continue
 
             if not interval_str:
+                next_send = None
                 await asyncio.sleep(5)
                 continue
             if not text and not banner:
+                next_send = None
                 await asyncio.sleep(5)
                 continue
+
+            try:
+                parts = interval_str.strip().split(":")
+                cooldown = int(parts[0]) * 60 + int(parts[1])
+                if cooldown < 20:
+                    cooldown = 20
+            except Exception:
+                cooldown = 60
+
+            # Wait only until the scheduled moment — NOT cooldown after sending.
+            # This guarantees that the user's interval is respected end-to-end
+            # (previously send time was added on top of cooldown).
+            now = loop.time()
+            if next_send is None:
+                next_send = now  # first fire immediately
+            if next_send > now:
+                await asyncio.sleep(next_send - now)
+            cycle_start = loop.time()
+            # Schedule the NEXT cycle relative to the start of this one.
+            next_send = cycle_start + cooldown
 
             # Build the list of resolved target ids
             resolved = []
@@ -154,14 +179,6 @@ async def _loop(client, me_id):
                     resolved.append(int(legacy_target))
                 except (TypeError, ValueError):
                     pass
-
-            try:
-                parts = interval_str.strip().split(":")
-                cooldown = int(parts[0]) * 60 + int(parts[1])
-                if cooldown < 20:
-                    cooldown = 20
-            except Exception:
-                cooldown = 60
 
             # Priority: coded targets list > legacy single target > legacy broadcast.
             if resolved:
@@ -189,10 +206,13 @@ async def _loop(client, me_id):
                 except Exception as e:
                     log.debug(f"[tabchi] broadcast: {e}")
             else:
+                next_send = None
                 await asyncio.sleep(5)
                 continue
 
-            await asyncio.sleep(cooldown)
+            # If sending took longer than cooldown, do not wait extra; simply
+            # let the next iteration fire immediately (no drift, no double-sleep).
+            log.info(f"[tabchi] cycle done in {loop.time() - cycle_start:.1f}s (interval {cooldown}s)")
         except asyncio.CancelledError:
             raise
         except Exception as e:
