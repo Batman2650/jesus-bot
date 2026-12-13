@@ -1,0 +1,294 @@
+"""Premium (custom) emoji triggers for the selfbot.
+
+UX flow
+  1. In Saved Messages, reply to a message that contains the premium emoji
+     you want, then send:
+        .پرمیوم 😁😁
+     The selfbot reads the replied message's `MessageEntityCustomEmoji` and
+     stores `{trigger: document_id}` for this account in Postgres.
+  2. From then on, whenever YOU send a message containing the trigger
+     (in any normal chat), the selfbot edits that message in place and swaps
+     the trigger for the same premium emoji — one copy per emoji in the
+     trigger, so `😁😁` becomes two premium 😁.
+
+Commands
+  .پرمیوم / .premium             -> help
+  .پرمیوم ها / .premium list     -> list your triggers
+  .پرمیوم حذف <trigger>          -> delete a trigger
+
+Offset note: Telethon's `html.parse` emits UTF-16 offsets (TL standard). We
+hand Telethon the final HTML + parse_mode="html" and let it do the offset
+math, instead of hand-rolling surrogate arithmetic.
+"""
+import logging
+import re
+import time
+
+from telethon import events
+from telethon.extensions.html import escape as _esc
+from telethon.helpers import add_surrogate, del_surrogate
+from telethon.tl.types import MessageEntityCustomEmoji
+
+from selfbot.config import config
+
+log = logging.getLogger("selfbot.premium_trigger")
+
+_TTL = 15.0        # seconds before mappings are re-read from the DB
+_CACHE = {}        # user_id -> (mappings, monotonic_ts)
+_MAX_TEXT = 3500   # don't touch giant messages (avoid heavy re-parse)
+
+
+def _invalidate(user_id):
+    _CACHE.pop(user_id, None)
+
+
+async def _load(user_id):
+    now = time.monotonic()
+    cached = _CACHE.get(user_id)
+    if cached and (now - cached[1]) < _TTL:
+        return cached[0]
+    try:
+        from bot.database import get_premium_emojis, get_premium_trigger_on
+        if not await get_premium_trigger_on(user_id):
+            data = {}
+        else:
+            data = await get_premium_emojis(user_id)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("premium_emoji load failed: %s", exc)
+        data = {}
+    _CACHE[user_id] = (data, now)
+    return data
+
+
+def _find_premium_entity(msg):
+    """Return (document_id, emoji_char) for the first custom emoji in msg."""
+    try:
+        raw = msg.raw_text or ""
+        if not raw:
+            return None
+        # Entity offsets are UTF-16, so slice the surrogate-expanded string.
+        raw16 = add_surrogate(raw)
+        for ent in (msg.entities or []):
+            if isinstance(ent, MessageEntityCustomEmoji):
+                emoji_char = del_surrogate(raw16[ent.offset:ent.offset + ent.length])
+                return int(ent.document_id), (emoji_char or "✨")
+    except Exception as exc:  # noqa: BLE001
+        log.debug("find premium entity failed: %s", exc)
+    return None
+
+
+def _repeat_count(trigger, emoji_char):
+    """How many premium copies to emit for this trigger.
+
+    `😁😁` + premium `😁` -> 2 copies. A non-emoji trigger (e.g. `lol`)
+    -> 1 copy, which is the sane default.
+    """
+    if emoji_char and emoji_char in trigger:
+        n = trigger.count(emoji_char)
+        if n > 0:
+            return n
+    return 1
+
+
+def register(client) -> None:
+    p = re.escape(config.PREFIX)
+    me = {"id": None}
+
+    async def _me_id():
+        if me["id"] is None:
+            try:
+                m = await client.get_me()
+                me["id"] = m.id
+            except Exception:
+                return None
+        return me["id"]
+
+    _help_text = (
+        "🌟 <b>ایموجی پریمیوم (Selfbot Inline)</b>\n\n"
+        "<blockquote>هر ایموجی پریمیوم تلگرام رو یه‌بار ثبت کن، بعد هر جا trigger رو "
+        "تایپ کنی خودکار به همون ایموجی پریمیوم تبدیل می‌شه.</blockquote>\n\n"
+        "<b>① ثبت</b> — روی یه پیام حاوی <b>ایموجی پریمیوم</b> ریپلای کن و بنویس:\n"
+        f"<code>{config.PREFIX}پرمیوم 😁😁</code>\n\n"
+        "<b>② مشاهده</b>\n"
+        f"<code>{config.PREFIX}پرمیوم ها</code>\n\n"
+        "<b>③ حذف</b>\n"
+        f"<code>{config.PREFIX}پرمیوم حذف 😁😁</code>\n\n"
+        "<blockquote>ثبت در <b>Saved Messages</b> انجام می‌شه. بعد از ثبت، trigger در چت‌های "
+        "عادی خودکار تبدیل می‌شه.</blockquote>"
+    )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}(?:پرمیوم|premium)(?:\s+([\s\S]*))?$"))
+    async def _cmd(event: events.NewMessage.Event) -> None:
+        uid = await _me_id()
+        if uid is None:
+            return
+        args = (event.pattern_match.group(1) or "").strip()
+
+        # ── help ──
+        if not args or args.lower() in ("help", "راهنما", "?"):
+            try:
+                await event.edit(_help_text, parse_mode="html", link_preview=False)
+            except Exception:
+                pass
+            return
+
+        # ── list ──
+        if args in ("ها", "list", "لیست"):
+            data = await _load(uid)
+            if not data:
+                try:
+                    await event.edit("📭 هیچ trigger ثبت نشده.", parse_mode="html")
+                except Exception:
+                    pass
+                return
+            lines = ["🌟 <b>Trigger های ایموجی پریمیوم تو:</b>", ""]
+            for trig, (doc_id, emo) in list(data.items())[:50]:
+                preview = f'<tg-emoji emoji-id="{doc_id}">{_esc(emo or "✨")}</tg-emoji>'
+                lines.append(f"• <code>{_esc(trig)}</code> → {preview}")
+            try:
+                await event.edit("\n".join(lines), parse_mode="html", link_preview=False)
+            except Exception:
+                pass
+            return
+
+        # ── delete ──
+        if args.startswith("حذف ") or args.startswith("del "):
+            trig = args.split(" ", 1)[1].strip()
+            if not trig:
+                try:
+                    await event.edit("❌ trigger خالیه.", parse_mode="html")
+                except Exception:
+                    pass
+                return
+            try:
+                from bot.database import remove_premium_emoji
+                await remove_premium_emoji(uid, trig)
+                _invalidate(uid)
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    await event.edit(f"❌ حذف نشد: {_esc(str(exc))}", parse_mode="html")
+                except Exception:
+                    pass
+                return
+            try:
+                await event.edit(f"✅ حذف شد: <code>{_esc(trig)}</code>", parse_mode="html")
+            except Exception:
+                pass
+            return
+
+        # ── register ──
+        trig = args
+        replied = await event.get_reply_message()
+        if not replied:
+            try:
+                await event.edit(
+                    "❌ باید روی یه پیام حاوی <b>ایموجی پریمیوم</b> ریپلای کنی.\n\n"
+                    f"مثال: <code>{config.PREFIX}پرمیوم 😁😁</code>",
+                    parse_mode="html",
+                )
+            except Exception:
+                pass
+            return
+        target = _find_premium_entity(replied)
+        if not target:
+            try:
+                await event.edit("❌ پیام ریپلای‌شده <b>ایموجی پریمیوم</b> نداره.", parse_mode="html")
+            except Exception:
+                pass
+            return
+        doc_id, emoji_char = target
+        try:
+            from bot.database import add_premium_emoji
+            await add_premium_emoji(uid, trig, doc_id, emoji_char)
+            _invalidate(uid)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                await event.edit(f"❌ ذخیره نشد: {_esc(str(exc))}", parse_mode="html")
+            except Exception:
+                pass
+            return
+        preview = f'<tg-emoji emoji-id="{doc_id}">{_esc(emoji_char)}</tg-emoji>'
+        try:
+            await event.edit(
+                "✅ <b>ثبت شد</b>\n\n"
+                f"Trigger: <code>{_esc(trig)}</code>\n"
+                f"ایموجی: {preview}\n\n"
+                "<blockquote>از این به بعد هر جا این trigger رو تایپ کنی، خودکار تبدیل می‌شه.</blockquote>",
+                parse_mode="html",
+                link_preview=False,
+            )
+        except Exception:
+            pass
+
+    @client.on(events.NewMessage(outgoing=True))
+    async def _on_outgoing(event: events.NewMessage.Event) -> None:
+        uid = await _me_id()
+        if uid is None:
+            return
+        # Never rewrite our own Saved Messages: guardian logs live there.
+        try:
+            if event.is_private and int(event.chat_id) == int(uid):
+                return
+        except Exception:
+            return
+        msg = event.message
+        # Media messages carry captions; editing would drop the media.
+        if msg.media or msg.gif:
+            return
+        text = event.raw_text or ""
+        if not text or len(text) > _MAX_TEXT:
+            return
+        if text.lstrip().startswith(config.PREFIX):
+            return
+
+        mappings = await _load(uid)
+        if not mappings:
+            return
+
+        hits = []
+        for trig, (doc_id, emo) in mappings.items():
+            if not trig:
+                continue
+            start = 0
+            while True:
+                i = text.find(trig, start)
+                if i < 0:
+                    break
+                hits.append((i, i + len(trig), doc_id, emo))
+                start = i + len(trig)
+        if not hits:
+            return
+
+        # Earliest start wins; on tie the longer match wins.
+        hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
+        clean = []
+        last_end = -1
+        for hit in hits:
+            if hit[0] < last_end:
+                continue
+            clean.append(hit)
+            last_end = hit[1]
+
+        parts = []
+        last = 0
+        for s, e, doc_id, emo in clean:
+            parts.append(_esc(text[last:s]))
+            n = _repeat_count(text[s:e], emo)
+            safe_emo = _esc(emo or "✨")
+            parts.append(
+                "".join(
+                    f'<tg-emoji emoji-id="{doc_id}">{safe_emo}</tg-emoji>'
+                    for _ in range(n)
+                )
+            )
+            last = e
+        parts.append(_esc(text[last:]))
+        new_html = "".join(parts)
+
+        try:
+            await event.edit(new_html, parse_mode="html", link_preview=False)
+        except Exception as exc:  # noqa: BLE001
+            msg_l = str(exc).lower()
+            if "not modified" in msg_l:
+                return
+            log.debug("premium edit failed (%s)", exc)

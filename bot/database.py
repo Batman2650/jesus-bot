@@ -116,6 +116,7 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_deleted INTEGER DEFAULT 1')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_selfdestruct INTEGER DEFAULT 1')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_edited INTEGER DEFAULT 1')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_trigger_on INTEGER DEFAULT 1')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_interval TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_on INTEGER DEFAULT 0')
@@ -176,6 +177,16 @@ async def init_db():
                     user_id BIGINT NOT NULL,
                     text TEXT NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS premium_emoji_map (
+                    user_id BIGINT NOT NULL,
+                    trigger TEXT NOT NULL,
+                    document_id BIGINT NOT NULL,
+                    emoji TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, trigger)
                 )
             ''')
 
@@ -631,6 +642,62 @@ async def get_all_active_users():
     await init_db()
     async with pool.acquire() as conn:
         return await conn.fetch('SELECT * FROM users WHERE is_active = 1')
+
+
+# ── Premium emoji triggers (selfbot inline premium emoji) ──
+async def add_premium_emoji(user_id, trigger, document_id, emoji):
+    """Register/replace trigger -> premium emoji mapping."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            INSERT INTO premium_emoji_map (user_id, trigger, document_id, emoji)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (user_id, trigger) DO UPDATE
+            SET document_id = EXCLUDED.document_id, emoji = EXCLUDED.emoji
+        ''', user_id, trigger, int(document_id), emoji or '')
+    _invalidate_cache(user_id)
+
+
+async def remove_premium_emoji(user_id, trigger):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('DELETE FROM premium_emoji_map WHERE user_id = $1 AND trigger = $2', user_id, trigger)
+    _invalidate_cache(user_id)
+
+
+async def get_premium_trigger_on(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_trigger_on INTEGER DEFAULT 1')
+        row = await conn.fetchrow('SELECT premium_trigger_on FROM users WHERE user_id = $1', user_id)
+        return bool(row['premium_trigger_on']) if row and row['premium_trigger_on'] is not None else True
+
+
+async def toggle_premium_trigger(user_id):
+    _invalidate_cache(user_id)
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_trigger_on INTEGER DEFAULT 1')
+        row = await conn.fetchrow('SELECT premium_trigger_on FROM users WHERE user_id = $1', user_id)
+        cur = row['premium_trigger_on'] if row and row['premium_trigger_on'] is not None else 1
+        new = 0 if cur else 1
+        await conn.execute('UPDATE users SET premium_trigger_on = $1 WHERE user_id = $2', new, user_id)
+        return bool(new)
+
+
+async def get_premium_emojis(user_id):
+    """Return {trigger: (document_id, emoji_char)} for a user."""
+    await init_db()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch('SELECT trigger, document_id, emoji FROM premium_emoji_map WHERE user_id = $1', user_id)
+    out = {}
+    for r in rows:
+        try:
+            out[r['trigger']] = (int(r['document_id']), r['emoji'] or '')
+        except Exception:
+            continue
+    return out
 
 async def deduct_yaqoot(user_id, amount):
     await init_db()

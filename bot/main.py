@@ -1174,6 +1174,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🤖 منشی", callback_data=_cb("tool_secretary_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🌟 ایموجی پریمیوم", callback_data=_cb("tool_premium_info", callback.from_user.id))],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
             [InlineKeyboardButton(text="📡 پینگ", callback_data=_cb("tool_ping_info", callback.from_user.id), style="primary")],
@@ -1842,17 +1843,26 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         return
 
     if data_str in ("tool_guardian_info", "tog_g_deleted", "tog_g_selfdestruct", "tog_g_edited"):
-        if data_str == "tog_g_deleted":
-            GUARDIAN["deleted"] = not GUARDIAN.get("deleted", True)
-        elif data_str == "tog_g_selfdestruct":
-            GUARDIAN["selfdestruct"] = not GUARDIAN.get("selfdestruct", True)
-        elif data_str == "tog_g_edited":
-            GUARDIAN["edited"] = not GUARDIAN.get("edited", True)
+        # CRITICAL: persist in DB (not in-memory), because the selfbot reads flags from DB.
+        from bot.database import get_feature_flags, toggle_feature
+        try:
+            if data_str == "tog_g_deleted":
+                await toggle_feature(callback.from_user.id, "g_deleted")
+            elif data_str == "tog_g_selfdestruct":
+                await toggle_feature(callback.from_user.id, "g_selfdestruct")
+            elif data_str == "tog_g_edited":
+                await toggle_feature(callback.from_user.id, "g_edited")
+            _flags = await get_feature_flags(callback.from_user.id)
+        except Exception as _fe:
+            await callback.answer(f"خطا در دیتابیس: {_fe}", show_alert=True)
+            return
         def _st(v):
             return "🟢 روشن" if v else "🔴 خاموش"
         def _lbl(v):
             return "🔴 خاموش کن" if v else "🟢 روشن کن"
-        d, s, e = GUARDIAN.get("deleted", True), GUARDIAN.get("selfdestruct", True), GUARDIAN.get("edited", True)
+        d = _flags.get("g_deleted", True)
+        s = _flags.get("g_selfdestruct", True)
+        e = _flags.get("g_edited", True)
         info_text = (
             "🛡 <b>نگهبان چت (Chat Guardian)</b>\n\n"
             "<blockquote>از پیام‌هایت محافظت می‌کند: پیام‌های حذف‌شده، رسانه‌های نابودشونده و پیام‌های ویرایش‌شده را در «پیام‌های ذخیره‌شده» نگه می‌دارد.</blockquote>\n\n"
@@ -1869,15 +1879,71 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "━━━━━━━━━━━━━━\n"
             "👇 برای روشن/خاموش کردن هر بخش روی دکمه‌اش بزن:"
         )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"🗑 سیو پیام حذف شده — {_lbl(d)}", callback_data=_cb("tog_g_deleted", callback.from_user.id))],
-            [InlineKeyboardButton(text=f"💥 سیو مدیای نابود شونده — {_lbl(s)}", callback_data=_cb("tog_g_selfdestruct", callback.from_user.id))],
-            [InlineKeyboardButton(text=f"✏️ سیو پیام ویرایش شده — {_lbl(e)}", callback_data=_cb("tog_g_edited", callback.from_user.id))],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
-        ])
+        # رنگ دکمه‌ها بر اساس وضعیت: روشن → دکمه قرمز (خاموش کن)، خاموش → دکمه سبز (روشن کن)
+        try:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"🗑 سیو پیام حذف شده — {_lbl(d)}", callback_data=_cb("tog_g_deleted", callback.from_user.id), style=("danger" if d else "success"))],
+                [InlineKeyboardButton(text=f"💥 سیو مدیای نابود شونده — {_lbl(s)}", callback_data=_cb("tog_g_selfdestruct", callback.from_user.id), style=("danger" if s else "success"))],
+                [InlineKeyboardButton(text=f"✏️ سیو پیام ویرایش شده — {_lbl(e)}", callback_data=_cb("tog_g_edited", callback.from_user.id), style=("danger" if e else "success"))],
+                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")]
+            ])
+        except Exception:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"🗑 سیو پیام حذف شده — {_lbl(d)}", callback_data=_cb("tog_g_deleted", callback.from_user.id))],
+                [InlineKeyboardButton(text=f"💥 سیو مدیای نابود شونده — {_lbl(s)}", callback_data=_cb("tog_g_selfdestruct", callback.from_user.id))],
+                [InlineKeyboardButton(text=f"✏️ سیو پیام ویرایش شده — {_lbl(e)}", callback_data=_cb("tog_g_edited", callback.from_user.id))],
+                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
+            ])
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer("✅ ذخیره شد" if data_str != "tool_guardian_info" else "")
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str in ("tool_premium_info", "tog_premium_trigger"):
+        from bot.database import get_premium_trigger_on, toggle_premium_trigger, get_premium_emojis
+        try:
+            if data_str == "tog_premium_trigger":
+                await toggle_premium_trigger(callback.from_user.id)
+            on = await get_premium_trigger_on(callback.from_user.id)
+            _maps = await get_premium_emojis(callback.from_user.id) if on else {}
+        except Exception as _pe:
+            await callback.answer(f"خطا: {_pe}", show_alert=True)
+            return
+        _st = "🟢 روشن" if on else "🔴 خاموش"
+        _btn = "🔴 خاموش کن" if on else "🟢 روشن کن"
+        _p = config.PREFIX if 'config' in globals() else '.'
+        info_text = (
+            "🌟 <b>ایموجی پریمیوم (Selfbot Inline)</b>\n\n"
+            "<blockquote>ایموجی پریمیوم تلگرام رو یه‌بار ثبت می‌کنی، بعد هر جا trigger رو تایپ کنی خودکار "
+            "به همون ایموجی پریمیوم تبدیل می‌شه — بدون ربات، با خود سلف‌بات.</blockquote>\n\n"
+            f"وضعیت: <b>{_st}</b>\n"
+            f"تعداد triggerهای ثبت‌شده: <b>{len(_maps)}</b>\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "<b>① ثبت</b>\n"
+            "توی Saved Messages روی یه پیام حاوی <b>ایموجی پریمیوم</b> ریپلای کن و بنویس:\n"
+            f"<code>{_p}پرمیوم 😁😁</code>\n\n"
+            "<b>② مشاهده لیست</b>\n"
+            f"<code>{_p}پرمیوم ها</code>\n\n"
+            "<b>③ حذف</b>\n"
+            f"<code>{_p}پرمیوم حذف 😁😁</code>\n\n"
+            "<blockquote>مثال: با ثبت trigger <code>😁😁</code>، از این به بعد هر جا دو تا ایموجی خنده "
+            "پشت سر هم بنویسی، خودکار به دو ایموجی پریمیوم تبدیل می‌شه.</blockquote>"
+        )
+        try:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"🌟 ایموجی پریمیوم — {_btn}", callback_data=_cb("tog_premium_trigger", callback.from_user.id), style=("danger" if on else "success"))],
+                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")]
+            ])
+        except Exception:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"🌟 ایموجی پریمیوم — {_btn}", callback_data=_cb("tog_premium_trigger", callback.from_user.id))],
+                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id))]
+            ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer("✅ تغییر کرد" if data_str == "tog_premium_trigger" else None)
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
