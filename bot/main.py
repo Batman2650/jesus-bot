@@ -432,15 +432,15 @@ async def _serve_secure_inline(query: InlineQuery) -> bool:
     _target_name = (_info.get("target_name") or "کاربر").strip() or "کاربر"
     # Escape target name for HTML
     _safe_name = _target_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    # ── Designed card (clean, single-purpose) ──
+    # ── Designed card: header with brand, tag recipient clearly ──
     _card_text = (
-        "┏━━━━━━━━━━━━━━━━━━┓\n"
-        "   🔐 <b>پیام امن</b>\n"
-        "┗━━━━━━━━━━━━━━━━━━┛\n\n"
-        f"👤 <b>گیرنده:</b> <a href=\"tg://user?id={_target_id}\">{_safe_name}</a>\n"
-        "🔒 <b>محرمانه:</b> <i>فقط گیرنده</i>\n\n"
-        "<blockquote>این پیام رمزنگاری‌شده است. هیچ متنی داخل گروه ذخیره نمی‌شود. "
-        "برای مشاهده، گیرنده باید روی دکمهٔ زیر بزند.</blockquote>"
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "      🔐 <b>پیام امن</b>\n"
+        "      ⚡ <i>Jesus Self</i>\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"👤 <b>مخاطب:</b> <a href=\"tg://user?id={_target_id}\">{_safe_name}</a>\n\n"
+        "<blockquote>🔒 این پیام <b>رمزنگاری‌شده</b> است. هیچ متنی داخل گروه ذخیره نمی‌شود.\n"
+        f"فقط <a href=\"tg://user?id={_target_id}\">{_safe_name}</a> می‌تواند محتوا را ببیند.</blockquote>"
     )
     try:
         from aiogram.types import InlineKeyboardMarkup as _IKM
@@ -2224,18 +2224,17 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<i>پیام بفرست بدون اینکه کسی جز گیرنده ببیند</i>\n\n"
             "<blockquote>در هر گروهی که سلف‌بات فعال باشد، این دستور یک کارت با دکمه‌های «مشاهده» و «حذف» می‌فرستد. "
             "متن پیام داخل گروه نمی‌آید — فقط گیرنده می‌تواند با کلیک روی «مشاهده» آن را در Saved Messages خود ببیند.</blockquote>\n\n"
-            "<b>📖 دو روش استفاده:</b>\n\n"
-            "<b>روش ۱ — با آیدی/یوزرنیم:</b>\n"
-            f"<code>{_p}چت مخفی @userid متن پیام</code>\n"
-            f"<code>{_p}چت امن @userid متن پیام</code>\n\n"
-            "<blockquote>مثال:\n"
-            f"<code>{_p}چت امن @ali سلام، این پیام محرمانه است</code></blockquote>\n\n"
-            "<b>روش ۲ — با ریپلای (بدون آیدی):</b>\n"
-            "روی پیام شخص موردنظر ریپلای کن و بنویس:\n"
-            f"<code>{_p}چت مخفی متن پیام</code>\n"
-            f"<code>{_p}چت امن متن پیام</code>\n\n"
-            "<blockquote>در این روش نیازی به نوشتن آیدی نیست — گیرنده از پیام ریپلای‌شده به‌طور خودکار تشخیص داده می‌شود. مثال:\n"
-            f"<code>{_p}چت امن سلام، این پیام محرمانه است</code> (ریپلای روی پیام @ali)</blockquote>\n\n"
+            "⚠️ <b>مهم‌ترین نکته امنیتی:</b>\n"
+            "<blockquote>تلگرام هر پیامی که در گروه تایپ کنی را <b>قبل از اینکه سلف‌بات ببیند</b> تحویل می‌دهد و در تاریخچه گروه ثبت می‌کند — "
+            "پس حتی اگر فوراً پاک شود، ادمین‌ها در Recent Actions دیده‌اند. "
+            "به همین دلیل، متن پیام امن <b>هرگز نباید در گروه تایپ شود</b>. فقط کارت بدون متن وارد گروه می‌شود.</blockquote>\n\n"
+            "<b>📖 روش صحیح — دو مرحله‌ای:</b>\n\n"
+            "<b>مرحله ۱ — در هر گروهی (فقط آیدی/ریپلای، بدون متن):</b>\n"
+            f"<code>{_p}چت امن @user</code>\n"
+            f"یا روی پیام طرف ریپلای کن و فقط بنویس: <code>{_p}چت امن</code>\n\n"
+            "<b>مرحله ۲ — در Saved Messages (فقط متن):</b>\n"
+            f"<code>{_p}چت امن متن محرمانه‌ات</code>\n\n"
+            "<blockquote>✅ متن هرگز وارد گروه نمی‌شود — فقط کارت با دکمه‌ها وارد گروه می‌شود.</blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "<b>👁 دکمه مشاهده</b>\n"
             "<blockquote>فقط گیرنده می‌تواند پیام را ببیند. پس از مشاهده، ارسال‌کننده در Saved Messages اعلان دریافت می‌کند: «کاربر مشاهده کرد».</blockquote>\n\n"
