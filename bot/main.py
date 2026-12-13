@@ -1255,6 +1255,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 InlineKeyboardButton(text="🌟 ایموجی پریمیوم", callback_data=_cb("tool_premium_info", callback.from_user.id))
             ])
         _tools_rows.extend([
+            [InlineKeyboardButton(text="🔐 چت امن", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="danger")],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
             [InlineKeyboardButton(text="📡 پینگ", callback_data=_cb("tool_ping_info", callback.from_user.id), style="primary")],
@@ -1747,8 +1748,26 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
-    if data_str == "cat_personalize" or data_str.startswith("pers_tog:"):
+    if data_str == "cat_personalize" or data_str.startswith("pers_tog:") or data_str.startswith("pers_profile:"):
         from bot.database import get_setting, toggle_setting
+        # ── profile rotation toggles ──
+        if data_str.startswith("pers_profile:"):
+            _pf = data_str.split(":", 1)[1]
+            try:
+                from bot.database import pool as _pool
+                async with _pool.acquire() as _conn:
+                    await _conn.execute("INSERT INTO users(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING", callback.from_user.id)
+                    if _pf == "font":
+                        _r = await _conn.fetchrow("SELECT rotating_font_on FROM users WHERE user_id=$1", callback.from_user.id)
+                        _cur = bool(_r["rotating_font_on"]) if _r else False
+                        await _conn.execute("UPDATE users SET rotating_font_on=$1 WHERE user_id=$2", 0 if _cur else 1, callback.from_user.id)
+                    elif _pf == "clock":
+                        _r = await _conn.fetchrow("SELECT clock_name_on FROM users WHERE user_id=$1", callback.from_user.id)
+                        _cur = bool(_r["clock_name_on"]) if _r else False
+                        await _conn.execute("UPDATE users SET clock_name_on=$1 WHERE user_id=$2", 0 if _cur else 1, callback.from_user.id)
+                await callback.answer("✅ تغییر کرد — سلف‌بات حداکثر ۳۰ ثانیه بعد اعمال می‌کند")
+            except Exception as e:
+                await callback.answer(f"خطا: {e}", show_alert=True)
         if data_str.startswith("pers_tog:"):
             col = data_str.split(":", 1)[1]
             try:
@@ -1759,6 +1778,17 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         ao = await get_setting(callback.from_user.id, "always_online", 0)
         at = await get_setting(callback.from_user.id, "always_typing", 0)
         asn = await get_setting(callback.from_user.id, "auto_seen", 0)
+        try:
+            from bot.database import pool as _pp
+            async with _pp.acquire() as _cc:
+                _rr = await _cc.fetchrow(
+                    "SELECT COALESCE(rotating_font_on,0) AS f, COALESCE(clock_name_on,0) AS c FROM users WHERE user_id=$1",
+                    callback.from_user.id,
+                )
+                _fo = bool(_rr["f"]) if _rr else False
+                _co = bool(_rr["c"]) if _rr else False
+        except Exception:
+            _fo, _co = False, False
         def _st(v):
             return "روشن ✅" if v else "خاموش ❌"
         info_text = (
@@ -1766,7 +1796,9 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             f"📊 <b>وضعیت فعلی:</b>\n"
             f"├ 🟢 همیشه آنلاین: {_st(ao)}\n"
             f"├ ✍️ همیشه در حال نوشتن: {_st(at)}\n"
-            f"└ 👀 خواندن خودکار: {_st(asn)}\n\n"
+            f"├ 👀 خواندن خودکار: {_st(asn)}\n"
+            f"├ 🎨 فونت چرخشی: {_st(_fo)}\n"
+            f"└ ⏰ ساعت در اسم: {_st(_co)}\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "📖 <b>راهنمای قابلیت‌ها:</b>\n\n"
             "🟢 <b>همیشه آنلاین</b>\n"
@@ -1778,15 +1810,23 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "👀 <b>خواندن خودکار</b>\n"
             "<blockquote>تمام پیام‌های دریافتی خودکار خوانده و تیک می‌خورند.\n"
             "دستور: <code>.خواندن خودکار</code></blockquote>\n\n"
+            "🎨 <b>فونت چرخشی</b>\n"
+            "<blockquote>هر ۱۰ دقیقه نام پروفایل شما با یک فونت جدید یونیکد عوض می‌شود.\n"
+            "دستور: <code>.فونت چرخشی روشن</code> / <code>.فونت چرخشی خاموش</code></blockquote>\n\n"
+            "⏰ <b>ساعت در اسم</b>\n"
+            "<blockquote>ساعت تهران هر دقیقه به انتهای نام پروفایل اضافه می‌شود.\n"
+            "دستور: <code>.ساعت اسم روشن</code> / <code>.ساعت اسم خاموش</code></blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "👇 برای تغییر وضعیت روی دکمه‌ها کلیک کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"🟢 همیشه آنلاین: {_st(ao)}", callback_data=_cb("pers_tog:always_online", callback.from_user.id))],
-            [InlineKeyboardButton(text=f"✍️ همیشه در حال نوشتن: {_st(at)}", callback_data=_cb("pers_tog:always_typing", callback.from_user.id))],
-            [InlineKeyboardButton(text=f"👀 خواندن خودکار: {_st(asn)}", callback_data=_cb("pers_tog:auto_seen", callback.from_user.id))],
-            [InlineKeyboardButton(text="🔄 بروزرسانی وضعیت", callback_data=_cb("cat_personalize", callback.from_user.id))],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
+            [InlineKeyboardButton(text=f"🟢 همیشه آنلاین: {_st(ao)}", callback_data=_cb("pers_tog:always_online", callback.from_user.id), style=("danger" if ao else "success"))],
+            [InlineKeyboardButton(text=f"✍️ همیشه در حال نوشتن: {_st(at)}", callback_data=_cb("pers_tog:always_typing", callback.from_user.id), style=("danger" if at else "success"))],
+            [InlineKeyboardButton(text=f"👀 خواندن خودکار: {_st(asn)}", callback_data=_cb("pers_tog:auto_seen", callback.from_user.id), style=("danger" if asn else "success"))],
+            [InlineKeyboardButton(text=f"🎨 فونت چرخشی: {_st(_fo)}", callback_data=_cb("pers_profile:font", callback.from_user.id), style=("danger" if _fo else "success"))],
+            [InlineKeyboardButton(text=f"⏰ ساعت در اسم: {_st(_co)}", callback_data=_cb("pers_profile:clock", callback.from_user.id), style=("danger" if _co else "success"))],
+            [InlineKeyboardButton(text="🔄 بروزرسانی وضعیت", callback_data=_cb("cat_personalize", callback.from_user.id), style="primary")],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id), style="primary")]
         ])
         try:
             await _edit_panel(callback, info_text, kb)
@@ -1980,6 +2020,41 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer("✅ ذخیره شد" if data_str != "tool_guardian_info" else "")
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "tool_secure_chat_info":
+        _p = config.PREFIX if 'config' in globals() else '.'
+        info_text = (
+            "🔐 <b>چت امن — پیام مخفی در گروه</b>\n"
+            "<i>پیام بفرست بدون اینکه کسی جز گیرنده ببیند</i>\n\n"
+            "<blockquote>در هر گروهی که سلف‌بات فعال باشد، این دستور یک کارت با دکمه‌های «مشاهده» و «حذف» می‌فرستد. "
+            "متن پیام داخل گروه نمی‌آید — فقط گیرنده می‌تواند با کلیک روی «مشاهده» آن را در Saved Messages خود ببیند.</blockquote>\n\n"
+            "<b>📖 روش استفاده:</b>\n"
+            f"<code>{_p}چت مخفی @userid متن پیام</code>\n\n"
+            "<blockquote>مثال:\n"
+            f"<code>{_p}چت مخفی @ali سلام، این پیام محرمانه است</code></blockquote>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<b>👁 دکمه مشاهده</b>\n"
+            "<blockquote>فقط گیرنده می‌تواند پیام را ببیند. پس از مشاهده، ارسال‌کننده در Saved Messages اعلان دریافت می‌کند: «کاربر مشاهده کرد».</blockquote>\n\n"
+            "<b>🗑 دکمه حذف</b>\n"
+            "<blockquote>فقط ارسال‌کننده می‌تواند کارت را از گروه حذف کند.</blockquote>\n\n"
+            "<b>🔒 امنیت</b>\n"
+            "<blockquote>متن پیام در گروه ذخیره نمی‌شود. کارت فقط یک اعلان است. بقیه کاربران با کلیک روی دکمه هشدار «این پیام برای شما نیست» دریافت می‌کنند.</blockquote>\n\n"
+            "<b>⏱ انقضا:</b> پیام پس از ۲۴ ساعت خودکار پاک می‌شود.\n\n"
+            "👇 برای کپی، روی دستور کلیک کنید:"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="primary")],
+            [InlineKeyboardButton(text="🔙 بازگشت به ابزارها", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")],
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            try:
+                await callback.answer(f"خطا: {e}", show_alert=True)
+            except Exception:
+                pass
         return
 
     if data_str in ("tool_premium_info", "tog_premium_trigger"):

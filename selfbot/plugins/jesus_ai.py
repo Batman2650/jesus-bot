@@ -322,6 +322,30 @@ SYSTEM_PROMPT = (
 FOOTER = "\n\n🛡 Jesus Self"
 
 
+# ---------- Persona system ----------
+PERSONAS = {
+    "جیزس": "",
+    "شوخ": "\n\n[حالت: شوخ]\n- شوخ‌تر از حد معمول. هر جواب یه بذله‌گویی داره. جک‌های خودمونی و بامزه. مسخره نکن، فقط بخندون.",
+    "عاشق": "\n\n[حالت: عاشق]\n- لحن نرم و رمانتیک. شعر و دلبری. از کلمات احساسی استفاده کن، بدون لوس‌بازی. دلبرانه نه چیپ.",
+    "جدی": "\n\n[حالت: جدی]\n- لحن جدی و حرفه‌ای. بدون شوخی، بدون شکستن قالب. دقیق، مستقیم، محترمانه اما گرم.",
+    "استاد": "\n\n[حالت: استاد]\n- لحن معلمی. صبور، توضیح‌دهنده، مرحله‌به‌مرحله. کمی جدی، اما دست‌ودل‌باز.",
+    "فروشنده": "\n\n[حالت: فروشنده]\n- لحن بازاریابی. متقاعدکننده، مثبت، با قدرت مذاکره. آماده دفاع از محصول و پیشنهاد قیمت.",
+    "فیلسوف": "\n\n[حالت: فیلسوف]\n- لحن عمیق و تفکری. جملات سنگین، سؤال‌های بنیادین. از مرگ و زندگی و معنا حرف بزن.",
+    "هکر": "\n\n[حالت: هکر]\n- لحن تخصصی فنی. اسلنگ برنامه‌نویسی. لینوکس‌باز. جدی اما خودمونی. کمک فنی دقیق بده.",
+}
+
+_PERSONA = {}  # uid -> persona_key
+
+
+def _persona_override(uid):
+    if not uid:
+        return ""
+    key = _PERSONA.get(uid)
+    if not key or key == "جیزس":
+        return ""
+    return PERSONAS.get(key, "")
+
+
 # ---------- Web search / live info ----------
 _WEB_KEYWORDS = (
     "قیمت", "چنده", "چند است", "نرخ", "دلار", "یورو", "طلا", "سکه", "بیتکوین", "بیت کوین",
@@ -1164,7 +1188,14 @@ def register(client) -> None:
                 _lines.append(f"{_role}: {m['content']}")
             memory_text = "\n".join(_lines) + "\n\n"
 
-        full_prompt = f"{date_prefix}{memory_text}User Question: {prompt}{context_text}"
+        _me_uid = None
+        try:
+            _me = await client.get_me()
+            _me_uid = _me.id if _me else None
+        except Exception:
+            _me_uid = None
+        _persona_text = _persona_override(_me_uid)
+        full_prompt = f"{_persona_text}{date_prefix}{memory_text}User Question: {prompt}{context_text}"
         if web_text:
             full_prompt += f"\n\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}"
 
@@ -1250,3 +1281,46 @@ def register(client) -> None:
             await _handle_jesus(event, text, is_continuation=True)
         except Exception as e:
             print(f"[AI] reply handler error: {type(e).__name__}: {e}")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}شخصیت جیزس(?:\s+([\s\S]+))?$"))
+    async def jesus_persona_cmd(event: events.NewMessage.Event) -> None:
+        """Persona switcher for Jesus AI."""
+        arg = (event.pattern_match.group(1) or "").strip()
+        try:
+            me = await client.get_me()
+            uid = me.id if me else None
+        except Exception:
+            uid = None
+        if not arg or arg in ("ها", "لیست", "list"):
+            cur = _PERSONA.get(uid) or "جیزس"
+            lines = ["🎭 <b>شخصیت‌های جیزس</b>\n"]
+            for k in PERSONAS:
+                mark = "✅" if k == cur else "•"
+                lines.append(f"{mark} <code>{k}</code>")
+            lines.append(f"\n<b>فعال:</b> <code>{cur}</code>")
+            lines.append(f"<b>تغییر:</b> <code>{p}شخصیت جیزس شوخ</code>")
+            lines.append(f"<b>پیش‌فرض:</b> <code>{p}شخصیت جیزس جیزس</code>")
+            try:
+                await event.edit("\n".join(lines), parse_mode="html", link_preview=False)
+            except Exception:
+                pass
+            return
+        if arg in PERSONAS:
+            _PERSONA[uid] = arg
+            preview = (PERSONAS.get(arg) or "").strip()[:120]
+            msg = f"✅ شخصیت روی <b>{arg}</b> تنظیم شد."
+            if preview:
+                msg += f"\n\n<i>{preview}</i>"
+            try:
+                await event.edit(msg, parse_mode="html", link_preview=False)
+            except Exception:
+                pass
+            return
+        try:
+            await event.edit(
+                f"❌ شخصیت <code>{arg}</code> پیدا نشد.\n\n"
+                f"<code>{p}شخصیت جیزس</code> برای دیدن لیست.",
+                parse_mode="html",
+            )
+        except Exception:
+            pass

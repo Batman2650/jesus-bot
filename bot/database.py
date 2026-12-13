@@ -679,6 +679,65 @@ async def store_premium_send(user_id, text, entities):
     return token
 
 
+async def store_secure_msg(token, sender_id, target_id, text):
+    """Persist a secure-chat message (one-shot, TTL 24h)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS secure_msgs (
+                token TEXT PRIMARY KEY,
+                sender_id BIGINT NOT NULL,
+                target_id BIGINT NOT NULL,
+                text TEXT NOT NULL,
+                views INT DEFAULT 0,
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            )
+        ''')
+        await conn.execute(
+            'INSERT INTO secure_msgs(token, sender_id, target_id, text) VALUES($1,$2,$3,$4)',
+            token, int(sender_id), int(target_id), text,
+        )
+        # opportunistic TTL cleanup
+        try:
+            await conn.execute(
+                "DELETE FROM secure_msgs WHERE created_at < NOW() - INTERVAL '24 hours'"
+            )
+        except Exception:
+            pass
+
+
+async def get_secure_msg(token):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT sender_id, target_id, text, views FROM secure_msgs WHERE token = $1',
+            token,
+        )
+    if not row:
+        return None
+    return {
+        'sender_id': int(row['sender_id']),
+        'target_id': int(row['target_id']),
+        'text': row['text'],
+        'views': int(row['views'] or 0),
+    }
+
+
+async def mark_secure_viewed(token):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            'UPDATE secure_msgs SET views = COALESCE(views, 0) + 1 WHERE token = $1',
+            token,
+        )
+
+
+async def delete_secure_msg(token):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('DELETE FROM secure_msgs WHERE token = $1', token)
+
+
 async def pop_premium_send(token):
     """Retrieve + delete a pending premium send (one-shot)."""
     import json as _json
