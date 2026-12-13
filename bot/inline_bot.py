@@ -108,19 +108,50 @@ async def handle_premium_inline(query: InlineQuery) -> bool:
 
 
 def build_premium_inline_dispatcher() -> Dispatcher | None:
-    """Return a Dispatcher with the premium-inline handler, or None if disabled."""
+    """Return a Dispatcher with the premium-inline and secure-chat handlers."""
     if not (os.getenv("PREMIUM_BOT_TOKEN") or "").strip():
         return None
     dp2 = Dispatcher()
 
     @dp2.inline_query()
     async def _on_premium_inline(query: InlineQuery) -> None:
+        q = (query.query or "").strip()
+        # Delegate secure-chat inline results to the management bot's
+        # handler so we don't duplicate the logic here.
+        if q.startswith("secure:"):
+            try:
+                from bot.main import _serve_secure_inline  # type: ignore
+                handled = await _serve_secure_inline(query)
+                if handled:
+                    return
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[secure-inline] delegation failed: %s", exc)
         consumed = await handle_premium_inline(query)
         if not consumed:
             try:
                 await query.answer([], cache_time=0)
             except Exception:
                 pass
+
+    @dp2.callback_query()
+    async def _on_premium_callback(callback) -> None:
+        """Handle secure-chat card callbacks on the dedicated bot."""
+        data = callback.data or ""
+        if data.startswith("sec_view:") or data.startswith("sec_del:"):
+            try:
+                from bot.main import _secure_cb_impl  # type: ignore
+                await _secure_cb_impl(callback)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[secure-inline] callback failed: %s", exc)
+                try:
+                    await callback.answer("خطای داخلی", show_alert=True)
+                except Exception:
+                    pass
+            return
+        try:
+            await callback.answer()
+        except Exception:
+            pass
 
     return dp2
 
@@ -144,7 +175,7 @@ async def start_premium_inline_bot(delete_webhook: bool = True) -> None:
     try:
         await dp2.start_polling(
             bot2,
-            allowed_updates=["inline_query"],
+            allowed_updates=["inline_query", "callback_query"],
             handle_signals=False,
         )
     finally:

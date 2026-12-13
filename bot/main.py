@@ -413,6 +413,169 @@ def _panel_main(user_id, balance):
 
 _LIVE_INLINE_CACHE = {}  # user_id -> (timestamp, photo_url)
 
+async def _serve_secure_inline(query: InlineQuery) -> bool:
+    """Handle `secure:<token>` inline queries. Returns True if handled."""
+    _token = (query.query or "")[len("secure:"):].strip()
+    _info = None
+    try:
+        from bot.database import get_secure_msg as _gsm
+        _info = await _gsm(_token)
+    except Exception as _se:
+        logging.warning(f"[SEC] get_secure_msg failed: {_se}")
+    if not _info:
+        try:
+            await query.answer([], cache_time=0, is_personal=True)
+        except Exception:
+            pass
+        return True
+    _target_id = int(_info["target_id"])
+    _card_text = (
+        "🔐 <b>پیام امن</b>\n\n"
+        "<i>این پیام فقط برای شخص موردنظر قابل مشاهده است.</i>\n\n"
+        f"👤 گیرنده: <a href=\"tg://user?id={_target_id}\">مشاهده گیرنده</a>"
+    )
+    try:
+        from aiogram.types import InlineKeyboardMarkup as _IKM
+        _kb = _IKM(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="👁 مشاهده پیام",
+                callback_data=f"sec_view:{_token}",
+                style="success",
+            ),
+            InlineKeyboardButton(
+                text="🗑 حذف پیام",
+                callback_data=f"sec_del:{_token}",
+                style="danger",
+            ),
+        ]])
+    except Exception:
+        from aiogram.types import InlineKeyboardMarkup as _IKM
+        _kb = _IKM(inline_keyboard=[[
+            InlineKeyboardButton(text="👁 مشاهده پیام", callback_data=f"sec_view:{_token}"),
+            InlineKeyboardButton(text="🗑 حذف پیام", callback_data=f"sec_del:{_token}"),
+        ]])
+    _result = InlineQueryResultArticle(
+        id=hashlib.md5(_token.encode("utf-8")).hexdigest(),
+        title="🔐 ارسال پیام امن",
+        description="فقط فرد موردنظر می‌تواند محتوا را ببیند",
+        input_message_content=InputTextMessageContent(
+            message_text=_card_text,
+            parse_mode="HTML",
+        ),
+        reply_markup=_kb,
+    )
+    try:
+        await query.answer([_result], cache_time=0, is_personal=True)
+    except Exception as _ans_err:
+        logging.warning(f"[SEC] inline answer failed: {_ans_err}")
+        try:
+            await query.answer([_result], cache_time=0)
+        except Exception:
+            pass
+    return True
+
+
+async def _secure_cb_impl(callback: CallbackQuery) -> None:
+    """Handle secure-chat card callbacks (shared between main + inline bot)."""
+    data = callback.data or ""
+    action, _, token = data.partition(":")
+    token = token.strip()
+    from bot.database import (
+        get_secure_msg, mark_secure_viewed, delete_secure_msg,
+    )
+    info = await get_secure_msg(token)
+    if not info:
+        try:
+            await callback.answer("⌛️ این پیام منقضی شده یا حذف شده است.", show_alert=True)
+        except Exception:
+            pass
+        return
+    sender_id = int(info["sender_id"])
+    target_id = int(info["target_id"])
+    body = info["text"] or ""
+    clicker = callback.from_user.id
+
+    if action == "sec_del":
+        if clicker != sender_id:
+            try:
+                await callback.answer("❌ فقط ارسال‌کننده می‌تواند این پیام را حذف کند.", show_alert=True)
+            except Exception:
+                pass
+            return
+        try:
+            await callback.message.delete()
+        except Exception:
+            try:
+                await callback.bot.edit_message_reply_markup(
+                    inline_message_id=getattr(callback, "inline_message_id", None),
+                    reply_markup=None,
+                )
+            except Exception:
+                pass
+        try:
+            await delete_secure_msg(token)
+        except Exception:
+            pass
+        try:
+            await callback.answer("🗑 حذف شد")
+        except Exception:
+            pass
+        return
+
+    if clicker == target_id:
+        try:
+            await callback.bot.send_message(
+                target_id,
+                f"🔐 <b>پیام امن جدید</b>\n\n"
+                f"از طرف: <a href=\"tg://user?id={sender_id}\">ارسال‌کننده</a>\n\n{body}",
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+        except Exception as _dm_err:
+            logging.warning(f"[SEC] DM to target failed: {_dm_err}")
+            try:
+                await callback.answer(
+                    "⚠️ نمی‌توانم پیام را برای شما بفرستم. لطفاً ابتدا یک‌بار به این بات /start بدهید.",
+                    show_alert=True,
+                )
+            except Exception:
+                pass
+            return
+        try:
+            await mark_secure_viewed(token)
+        except Exception:
+            pass
+        try:
+            await callback.bot.send_message(
+                sender_id,
+                f"👁 <b>پیام امن شما دیده شد</b>\n\n"
+                f"گیرنده: <a href=\"tg://user?id={target_id}\">مشاهده</a>\n"
+                f"متن: <i>{body[:120]}</i>",
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+        except Exception:
+            pass
+        try:
+            await callback.answer("✅ پیام برای شما ارسال شد.")
+        except Exception:
+            pass
+        return
+
+    if clicker == sender_id:
+        preview = body if len(body) <= 180 else body[:180] + "..."
+        try:
+            await callback.answer(f"👁 متن پیام شما:\n\n{preview}", show_alert=True)
+        except Exception:
+            pass
+        return
+
+    try:
+        await callback.answer("🚫 این پیام برای شما نیست.", show_alert=True)
+    except Exception:
+        pass
+
+
 @dp.inline_query()
 async def inline_panel(query: InlineQuery):
     # ── Premium-emoji resend trick ─────────────────────────────────
@@ -422,6 +585,11 @@ async def inline_panel(query: InlineQuery):
     # clicks the returned result — message is delivered via_bot with
     # real premium (custom) emoji entities intact.
     _q = (query.query or "").strip()
+    if _q.startswith("secure:"):
+        handled = await _serve_secure_inline(query)
+        if handled:
+            return
+
     if _q.startswith("prem:"):
         _token = _q[len("prem:"):].strip()
         _payload = None
@@ -510,6 +678,11 @@ async def inline_panel(query: InlineQuery):
                 logging.warning(f"[PANEL] inline fallback answer failed: {type(_ans_err2).__name__}: {_ans_err2}")
     else:
         await query.answer([], cache_time=0)
+
+
+@dp.callback_query(F.data.startswith("sec_view:") | F.data.startswith("sec_del:"))
+async def process_secure_chat_cb(callback: CallbackQuery):
+    await _secure_cb_impl(callback)
 
 
 @dp.callback_query(F.data.startswith("refresh_panel"))
