@@ -415,6 +415,64 @@ _LIVE_INLINE_CACHE = {}  # user_id -> (timestamp, photo_url)
 
 @dp.inline_query()
 async def inline_panel(query: InlineQuery):
+    # ── Premium-emoji resend trick ─────────────────────────────────
+    # Non-premium selfbot accounts cannot attach MessageEntityCustomEmoji
+    # to their own sends (Telegram downgrades to plain emoji). Bots CAN.
+    # The selfbot stores {text, entities}, queries `prem:<token>`, and
+    # clicks the returned result — message is delivered via_bot with
+    # real premium (custom) emoji entities intact.
+    _q = (query.query or "").strip()
+    if _q.startswith("prem:"):
+        _token = _q[len("prem:"):].strip()
+        _payload = None
+        try:
+            from bot.database import pop_premium_send
+            _payload = await pop_premium_send(_token)
+        except Exception as _pe:
+            logging.warning(f"[PREM] pop_premium_send failed: {_pe}")
+        if not _payload:
+            try:
+                await query.answer([], cache_time=0, is_personal=True)
+            except Exception:
+                pass
+            return
+        _text = _payload.get("t", "") or " "
+        _ents_raw = _payload.get("e", []) or []
+        try:
+            # aiogram 3.x uses a single generic MessageEntity class with a
+            # `custom_emoji_id` field (there is NO MessageEntityCustomEmoji
+            # subclass in aiogram — that name is a Telethon type).
+            from aiogram.types import MessageEntity as _ME
+            _ents = []
+            for _e in _ents_raw:
+                _ents.append(_ME(
+                    type="custom_emoji",
+                    offset=int(_e["offset"]),
+                    length=int(_e["length"]),
+                    custom_emoji_id=str(_e["document_id"]),
+                ))
+        except Exception as _ee:
+            logging.warning(f"[PREM] building entities failed: {_ee}")
+            _ents = []
+        try:
+            _result = InlineQueryResultArticle(
+                id=hashlib.md5((_token + _text).encode("utf-8", "ignore")).hexdigest(),
+                title="✨ ارسال با ایموجی پریمیوم",
+                description=_text[:60],
+                input_message_content=InputTextMessageContent(
+                    message_text=_text,
+                    entities=_ents if _ents else None,
+                ),
+            )
+            await query.answer([_result], cache_time=0, is_personal=True)
+        except Exception as _ans_err:
+            logging.warning(f"[PREM] inline answer failed: {type(_ans_err).__name__}: {_ans_err}")
+            try:
+                await query.answer([_result], cache_time=0)
+            except Exception as _ans_err2:
+                logging.warning(f"[PREM] inline fallback answer failed: {_ans_err2}")
+        return
+
     if query.query == "panel" or query.query == "پنل":
         user_id = query.from_user.id
         

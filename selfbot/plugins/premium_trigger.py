@@ -384,6 +384,14 @@ def register(client) -> None:
         except Exception:
             return
         msg = event.message
+        # Loop guard: skip messages sent via an inline bot (our own premium
+        # resend path sets via_bot). Otherwise the replacement text could
+        # match the trigger again and produce an infinite send/delete loop.
+        try:
+            if getattr(msg, "via_bot_id", None) or getattr(msg, "via_bot", None):
+                return
+        except Exception:
+            pass
         # Media messages carry captions; editing would drop the media.
         if msg.media or msg.gif:
             return
@@ -457,7 +465,50 @@ def register(client) -> None:
         except Exception:
             reply_to = None
 
-        # ── Resolve input peer (the real reason sends were failing) ──
+        # ── Try inline-bot route first (works for NON-premium accounts) ──
+        # Telegram only accepts MessageEntityCustomEmoji from premium accounts
+        # (or bots). For non-premium accounts, direct sends get downgraded to
+        # plain emoji. The workaround used by real selfbots: send via an inline
+        # bot (via_bot). Our own management bot serves an inline result with
+        # real custom-emoji entities; the selfbot queries + clicks it, so the
+        # message arrives with `via_bot` set and premium emoji intact.
+        import os as _os
+        bot_user = (_os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
+        via_bot_sent = False
+        if bot_user:
+            token = None
+            try:
+                from bot.database import store_premium_send
+                ent_json = [
+                    {"offset": int(e.offset), "length": int(e.length),
+                     "document_id": int(e.document_id)}
+                    for e in new_entities
+                ]
+                token = await store_premium_send(uid, new_text, ent_json)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[premium] store_premium_send failed: %s", exc)
+                token = None
+            if token:
+                results = None
+                try:
+                    results = await client.inline_query(bot_user, f"prem:{token}")
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("[premium] inline_query failed: %s", exc)
+                if results:
+                    try:
+                        await results[0].click(event.chat_id)
+                        via_bot_sent = True
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("[premium] inline click failed: %s", exc)
+            if via_bot_sent:
+                try:
+                    await event.delete()
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("[premium] delete original failed: %s", exc)
+                log.info("[premium] resent via inline bot %s", bot_user)
+                return
+
+        # ── Resolve input peer (fallback for premium accounts) ──
         # Sending to a raw chat_id can fail with
         #   "Could not find the input entity for PeerUser(...)"
         # when Telethon has not cached that chat's access_hash. For

@@ -645,6 +645,57 @@ async def get_all_active_users():
 
 
 # ── Premium emoji triggers (selfbot inline premium emoji) ──
+async def store_premium_send(user_id, text, entities):
+    """Store a pending premium-emoji resend for the bot inline trick.
+
+    Non-premium accounts cannot attach MessageEntityCustomEmoji to their
+    own outgoing messages — Telegram downgrades them to plain emoji. Bots,
+    however, CAN send custom-emoji entities via inline results (via_bot).
+    So the selfbot stores {text, entities} here, then queries the inline
+    bot with a short token; the bot fetches it and returns an inline result
+    whose input_message_content carries the custom-emoji entities.
+    """
+    import json as _json, secrets as _secrets
+    await init_db()
+    token = _secrets.token_urlsafe(16)
+    payload = _json.dumps({"t": text, "e": entities}, ensure_ascii=False)
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS premium_resend (
+                token TEXT PRIMARY KEY,
+                user_id BIGINT,
+                payload TEXT NOT NULL,
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            )
+        ''')
+        await conn.execute(
+            'INSERT INTO premium_resend(token, user_id, payload) VALUES($1,$2,$3)',
+            token, int(user_id), payload,
+        )
+        # Lightweight TTL cleanup (only runs when we store; cheap)
+        await conn.execute(
+            "DELETE FROM premium_resend WHERE created_at < NOW() - INTERVAL '5 minutes'"
+        )
+    return token
+
+
+async def pop_premium_send(token):
+    """Retrieve + delete a pending premium send (one-shot)."""
+    import json as _json
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT payload FROM premium_resend WHERE token = $1', token
+        )
+        if not row:
+            return None
+        await conn.execute('DELETE FROM premium_resend WHERE token = $1', token)
+    try:
+        return _json.loads(row['payload'])
+    except Exception:
+        return None
+
+
 async def add_premium_emoji(user_id, trigger, document_id, emoji):
     """Register/replace trigger -> premium emoji mapping."""
     await init_db()
