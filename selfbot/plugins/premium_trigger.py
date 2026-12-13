@@ -10,9 +10,10 @@ Primary flow (one message, no reply needed)
   for this account in Postgres.
 
   From then on, whenever YOU send a message containing the trigger in any
-  normal chat, the selfbot edits that message in place and swaps the trigger
-  for the same premium emoji — one copy per emoji in the trigger, so typing
-  `😁😁` yields two premium 😁.
+  normal chat, the selfbot DELETES that message and RESENDS it with real
+  MessageEntityCustomEmoji entities (Telegram renders <tg-emoji> reliably
+  only when SENT, not when edited). One copy per emoji in the trigger, so
+  typing `😁😁` yields two premium emojis.
 
 Alternative flow (reply-based, kept for convenience)
   Reply to a message that contains a premium emoji and send `.پرمیوم 😁😁`.
@@ -87,14 +88,29 @@ def _find_premium_entity(msg):
 def _repeat_count(trigger, emoji_char):
     """How many premium copies to emit for this trigger.
 
-    `😁😁` + premium `😁` -> 2 copies. A non-emoji trigger (e.g. `lol`)
-    -> 1 copy, which is the sane default.
+    Rules, in order:
+      1) If the trigger literally contains the premium emoji char
+         (legacy flow: trigger `😁😁` + premium `😁`), emit one premium
+         per occurrence -> 2.
+      2) If the trigger is a pure emoji run (no letters/digits/spaces,
+         e.g. `😂😂` mapped to a DIFFERENT premium emoji `👁`), emit one
+         premium per codepoint -> 2.
+      3) Otherwise (e.g. `lol`) emit exactly one premium emoji.
     """
+    if not trigger:
+        return 1
     if emoji_char and emoji_char in trigger:
         n = trigger.count(emoji_char)
         if n > 0:
             return n
+    if all((not ch.isalnum()) and (not ch.isspace()) for ch in trigger):
+        return max(1, len(trigger))
     return 1
+
+
+def _utf16_len(s: str) -> int:
+    """Length of `s` in UTF-16 code units (Telegram entity offsets)."""
+    return len(add_surrogate(s))
 
 
 def register(client) -> None:
@@ -415,11 +431,65 @@ def register(client) -> None:
             clean.append(hit)
             last_end = hit[1]
 
+        # Build the replacement as plain text + real custom-emoji entities.
+        # Telegram only renders <tg-emoji> reliably when the message is SENT
+        # with MessageEntityCustomEmoji entities — editing an existing
+        # message often silently drops the custom emoji. So we delete the
+        # original and send a fresh message with proper formatting_entities.
+        out_parts = []
+        new_entities = []
+        u16 = 0
+        last = 0
+        for s, e, doc_id, emo in clean:
+            chunk = text[last:s]
+            out_parts.append(chunk)
+            u16 += _utf16_len(chunk)
+            emo_char = emo or "✨"
+            L = _utf16_len(emo_char)
+            n = _repeat_count(text[s:e], emo_char)
+            for _ in range(n):
+                out_parts.append(emo_char)
+                new_entities.append(MessageEntityCustomEmoji(
+                    offset=u16, length=L, document_id=int(doc_id),
+                ))
+                u16 += L
+            last = e
+        out_parts.append(text[last:])
+        new_text = "".join(out_parts)
+
+        if not new_entities or new_text == text:
+            return
+
+        # Preserve reply linkage, if any.
+        reply_to = None
+        try:
+            reply_to = msg.reply_to_msg_id
+        except Exception:
+            reply_to = None
+
+        # Send first (so nothing is lost if it fails), then delete original.
+        sent = None
+        try:
+            send_kwargs = {"formatting_entities": new_entities}
+            if reply_to:
+                send_kwargs["reply_to"] = reply_to
+            sent = await client.send_message(event.chat_id, new_text, **send_kwargs)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("premium resend failed (%s), falling back to edit", exc)
+
+        if sent is not None:
+            try:
+                await event.delete()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("premium delete failed (%s)", exc)
+            return
+
+        # Fallback: legacy HTML edit path (kept for older clients/servers).
         parts = []
         last = 0
         for s, e, doc_id, emo in clean:
             parts.append(_esc(text[last:s]))
-            n = _repeat_count(text[s:e], emo)
+            n = _repeat_count(text[s:e], emo or "✨")
             safe_emo = _esc(emo or "✨")
             parts.append(
                 "".join(
