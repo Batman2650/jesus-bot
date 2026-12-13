@@ -875,45 +875,54 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "۴) دکمهٔ «🟢 روشن کن» را بزن.\n"
             "برای توقف هم «🔴 خاموش کن» را بزن."
         )
-        rows = []
-        # Master on/off
-        rows.append([InlineKeyboardButton(
-            text="🔴 خاموش کردن سلف‌بات" if active else "🟢 روشن کردن سلف‌بات",
-            callback_data=_cb("cat_ocean_master", callback.from_user.id),
-            style="danger" if active else "success",
-        )])
-        # Task toggles in 2-col grid
-        grid = []
-        for name in TASK_ORDER:
-            cfg = TASKS.get(name)
-            if not cfg:
-                continue
-            is_on = name in enabled
-            grid.append(InlineKeyboardButton(
-                text=f"{'🟢' if is_on else '🔴'} {cfg['emoji']} {cfg['label']}",
-                callback_data=_cb(f"cat_ocean_toggle:{name}", callback.from_user.id),
-                style="success" if is_on else "danger",
-            ))
-        for i in range(0, len(grid), 2):
-            rows.append(grid[i:i + 2])
-        if not grid:
-            rows.append([InlineKeyboardButton(
-                text="⚠️ لیست تسک‌ها بارگذاری نشد",
-                callback_data=_cb("cat_ocean", callback.from_user.id),
-                style="danger",
-            )])
-        # Bulk actions
-        rows.append([
-            InlineKeyboardButton(text="✅ همهٔ تسک‌ها روشن", callback_data=_cb("cat_ocean_all_on", callback.from_user.id), style="success"),
-            InlineKeyboardButton(text="❌ همهٔ تسک‌ها خاموش", callback_data=_cb("cat_ocean_all_off", callback.from_user.id), style="danger"),
-        ])
-        # Nav
-        rows.append([
-            InlineKeyboardButton(text="📖 راهنمای کامل", callback_data=_cb("cat_ocean_guide", callback.from_user.id), style="primary"),
-            InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_ocean", callback.from_user.id), style="success"),
-        ])
-        rows.append([InlineKeyboardButton(text="🔙 بازگشت به بازی‌ها", callback_data=_cb("cat_games", callback.from_user.id), style="primary")])
+        # Safe button builder: `style=` is only supported on newer aiogram/
+        # Bot API 9.4+; on older versions it raises TypeError. If any button
+        # here raised, the whole handler would die BEFORE callback.answer()
+        # and the «🌊 اوشن» button would look dead. So we degrade gracefully.
+        def _obtn(text, data, style=None):
+            cb_data = _cb(data, callback.from_user.id)
+            if style:
+                try:
+                    return InlineKeyboardButton(text=text, callback_data=cb_data, style=style)
+                except Exception:
+                    pass
+            return InlineKeyboardButton(text=text, callback_data=cb_data)
+
         try:
+            rows = []
+            # Master on/off
+            rows.append([_obtn(
+                "🔴 خاموش کردن سلف‌بات" if active else "🟢 روشن کردن سلف‌بات",
+                "cat_ocean_master",
+                "danger" if active else "success",
+            )])
+            # Task toggles in 2-col grid
+            grid = []
+            for name in TASK_ORDER:
+                cfg = TASKS.get(name)
+                if not cfg:
+                    continue
+                is_on = name in enabled
+                grid.append(_obtn(
+                    f"{'🟢' if is_on else '🔴'} {cfg.get('emoji', '•')} {cfg.get('label', name)}",
+                    f"cat_ocean_toggle:{name}",
+                    "success" if is_on else "danger",
+                ))
+            for i in range(0, len(grid), 2):
+                rows.append(grid[i:i + 2])
+            if not grid:
+                rows.append([_obtn("⚠️ لیست تسک‌ها بارگذاری نشد", "cat_ocean", "danger")])
+            # Bulk actions
+            rows.append([
+                _obtn("✅ همهٔ تسک‌ها روشن", "cat_ocean_all_on", "success"),
+                _obtn("❌ همهٔ تسک‌ها خاموش", "cat_ocean_all_off", "danger"),
+            ])
+            # Nav
+            rows.append([
+                _obtn("📖 راهنمای کامل", "cat_ocean_guide", "primary"),
+                _obtn("🔄 بروزرسانی", "cat_ocean", "success"),
+            ])
+            rows.append([_obtn("🔙 بازگشت به بازی‌ها", "cat_games", "primary")])
             await _edit_panel(callback, info, InlineKeyboardMarkup(inline_keyboard=rows))
             await callback.answer()
         except Exception as e:
@@ -1914,25 +1923,43 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         _st = "🟢 روشن" if on else "🔴 خاموش"
         _btn = "🔴 خاموش کن" if on else "🟢 روشن کن"
         _p = config.PREFIX if 'config' in globals() else '.'
+        _map_lines = ""
+        try:
+            for _trig, _val in list(_maps.items())[:8]:
+                _doc = _val[0] if isinstance(_val, (list, tuple)) else _val
+                _emo = (_val[1] if isinstance(_val, (list, tuple)) and len(_val) > 1 else "✨")
+                _map_lines += f"   • <code>{_trig}</code> → <tg-emoji emoji-id=\"{_doc}\">{_emo}</tg-emoji>\n"
+        except Exception:
+            _map_lines = ""
         info_text = (
-            "🌟 <b>ایموجی پریمیوم (Selfbot Inline)</b>\n\n"
-            "<blockquote>ایموجی پریمیوم تلگرام رو یه‌بار ثبت می‌کنی، بعد هر جا trigger رو تایپ کنی خودکار "
-            "به همون ایموجی پریمیوم تبدیل می‌شه — بدون ربات، با خود سلف‌بات.</blockquote>\n\n"
+            "🌟 <b>ایموجی پریمیوم (Selfbot Inline)</b>\n"
+            "<i>ایموجی پریمیوم تلگرام، خودکار در هر چت</i>\n\n"
+            "<blockquote>یک ایموجی پریمیوم (ستاره‌دار) تلگرام را یک‌بار ثبت می‌کنی؛ از آن به بعد هر جا "
+            "ایموجی معمولیِ جایگزین را تایپ کنی، سلف‌بات همان پیام را ویرایش می‌کند و ایموجی پریمیوم "
+            "را جایگزین می‌کند — بدون ربات، با خودِ سلف‌بات.</blockquote>\n\n"
             f"وضعیت: <b>{_st}</b>\n"
-            f"تعداد triggerهای ثبت‌شده: <b>{len(_maps)}</b>\n\n"
-            "━━━━━━━━━━━━━━\n"
-            "⚠️ <b>مهم:</b> ثبت فقط در <b>Saved Messages</b> (پیام‌های ذخیره‌شده) کار می‌کنه!\n\n"
-            "<b>① ثبت</b>\n"
-            "برو Saved Messages، یه ایموجی پریمیوم از <b>پنل ایموجی پریمیوم تلگرام</b> انتخاب کن "
-            "(نه اینکه تایپش کنی) و بلافاصله بعدش ایموجی معمولی جایگزین رو بنویس، بعد بفرست:\n"
-            f"<code>{_p}افزودن ایموجی پریمیوم ✨ 😁</code>\n\n"
-            "<blockquote>ترتیب: اول دستور، بعد ایموجی پریمیوم (از پنل ستاره‌دار)، بعد ایموجی معمولی جایگزین.</blockquote>\n\n"
-            "<b>② مشاهده لیست</b>\n"
+            f"تعداد triggerهای ثبت‌شده: <b>{len(_maps)}</b>\n"
+            + (_map_lines if _map_lines else "")
+            + "\n━━━━━━━━━━━━━━\n"
+            "⚠️ <b>مهم‌ترین نکته:</b> ثبت فقط در <b>Saved Messages</b> (پیام‌های ذخیره‌شده) کار می‌کند، "
+            "و ایموجی اول باید از <b>پنل ایموجی پریمیوم تلگرام (ستاره‌دار)</b> انتخاب شود — نه تایپ‌شده.\n\n"
+            "<b>① ثبت یک ایموجی پریمیوم</b>\n"
+            "در Saved Messages این ترتیب را بنویس و بفرست:\n"
+            "   1️⃣ دستور\n"
+            "   2️⃣ یک ایموجی پریمیوم از پنل ستاره‌دار\n"
+            "   3️⃣ ایموجی معمولیِ جایگزین\n"
+            f"<code>{_p}افزودن ایموجی پریمیوم ✨ 😁</code>\n"
+            "<blockquote>در این مثال: «✨» از پنل پریمیوم انتخاب می‌شود و «😁» ایموجی معمولی است که "
+            "بعداً هر جا بنویسی، خودکار به ✨ پریمیوم تبدیل می‌شود.</blockquote>\n\n"
+            "<b>② دیدن لیست ثبت‌شده‌ها</b>\n"
             f"<code>{_p}پرمیوم ها</code>\n\n"
-            "<b>③ حذف</b>\n"
+            "<b>③ حذف یک trigger</b>\n"
             f"<code>{_p}پرمیوم حذف 😁</code>\n\n"
-            "<blockquote>مثال: با ثبت ایموجی پریمیوم ✨ و ایموجی معمولی 😁، از این به بعد هر جا "
-            "😁 بنویسی، خودکار به ✨ پریمیوم تبدیل می‌شه.</blockquote>"
+            "<b>④ روش جایگزین (با ریپلای)</b>\n"
+            "روی یک پیام حاوی ایموجی پریمیوم ریپلای کن و بفرست:\n"
+            f"<code>{_p}پرمیوم 😁😁</code>\n\n"
+            "<blockquote>💡 هر trigger تنها یک ایموجی پریمیوم را جایگزین می‌کند؛ برای چند ایموجی، "
+            "چند trigger متفاوت بساز. پس از ثبت، حتماً وضعیت بالا را روی «روشن» بگذار.</blockquote>"
         )
         try:
             kb = InlineKeyboardMarkup(inline_keyboard=[
