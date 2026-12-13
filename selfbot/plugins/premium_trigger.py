@@ -12,8 +12,10 @@ Primary flow (one message, no reply needed)
   From then on, whenever YOU send a message containing the trigger in any
   normal chat, the selfbot DELETES that message and RESENDS it with real
   MessageEntityCustomEmoji entities (Telegram renders <tg-emoji> reliably
-  only when SENT, not when edited). One copy per emoji in the trigger, so
-  typing `😁😁` yields two premium emojis.
+  only when SENT, not when edited). The trigger is just a MARKER: each
+  match is replaced by exactly ONE copy of the registered premium emoji,
+  and the rest of the original text (if any) is kept as-is. A message
+  consisting only of the trigger is re-sent as just the premium emoji.
 
 Alternative flow (reply-based, kept for convenience)
   Reply to a message that contains a premium emoji and send `.پرمیوم 😁😁`.
@@ -86,25 +88,13 @@ def _find_premium_entity(msg):
 
 
 def _repeat_count(trigger, emoji_char):
-    """How many premium copies to emit for this trigger.
+    """How many premium copies to emit for this trigger match.
 
-    Rules, in order:
-      1) If the trigger literally contains the premium emoji char
-         (legacy flow: trigger `😁😁` + premium `😁`), emit one premium
-         per occurrence -> 2.
-      2) If the trigger is a pure emoji run (no letters/digits/spaces,
-         e.g. `😂😂` mapped to a DIFFERENT premium emoji `👁`), emit one
-         premium per codepoint -> 2.
-      3) Otherwise (e.g. `lol`) emit exactly one premium emoji.
+    The trigger is only a MARKER: regardless of how many emoji characters
+    it contains (e.g. `😂😂`) it is replaced by exactly ONE copy of the
+    registered premium emoji. Any other text in the message is preserved
+    around it by the caller.
     """
-    if not trigger:
-        return 1
-    if emoji_char and emoji_char in trigger:
-        n = trigger.count(emoji_char)
-        if n > 0:
-            return n
-    if all((not ch.isalnum()) and (not ch.isspace()) for ch in trigger):
-        return max(1, len(trigger))
     return 1
 
 
