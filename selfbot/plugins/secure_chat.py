@@ -71,44 +71,77 @@ def register(client) -> None:
             log.debug(f"[secure] resolve {handle!r} failed: {e}")
             return None, None, None
 
-    # ── Command: `.چت مخفی @user <text>` ──
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:چت مخفی|secret chat)\s+([\s\S]+)$"))
+    # ── Command: `.چت مخفی` / `.چت امن` ──
+    # Two modes:
+    #   1) Explicit target:  .چت مخفی @user <text>
+    #   2) Reply mode:       (reply to target's message) .چت مخفی <text>
+    # In reply mode the FIRST word is the body and the target is inferred from
+    # the replied message's sender — no need to type the user id.
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:چت مخفی|چت امن|secret chat)(?:\\s+([\\s\\S]+))?$"))
     async def _secure_cmd(event: events.NewMessage.Event) -> None:
         uid = await _me_id()
         if uid is None:
             return
         raw = (event.pattern_match.group(1) or "").strip()
-        if not raw:
-            await event.edit(
-                f"📖 <b>راهنمای چت مخفی</b>\n\n"
-                f"<code>{p}چت مخفی @user پیامی که فقط اون ببینه</code>\n\n"
-                "<blockquote>فقط فرد موردنظر با کلیک روی «مشاهده» می‌تونه متن رو ببینه. "
-                "هیچ متنی داخل گروه نمی‌آید.</blockquote>",
-                parse_mode="html",
-                link_preview=False,
-            )
-            return
-        # split first token (target) from rest (text)
-        parts = raw.split(None, 1)
-        target_raw = parts[0]
-        body = parts[1].strip() if len(parts) > 1 else ""
-        if not body:
-            await event.edit(
-                f"❌ متن پیام خالی است.\n\nمثال: <code>{p}چت مخفی @user سلام، این پیام محرمانه است</code>",
-                parse_mode="html",
-            )
-            return
-        target_handle = _parse_target(target_raw)
-        if target_handle is None:
-            await event.edit("❌ آیدی یا یوزرنیم مقصد را درست وارد کن.")
-            return
-        peer, target_uid, target_name = await _resolve_target(target_handle)
-        if peer is None or target_uid is None:
-            await event.edit(
-                f"❌ کاربر <code>{target_raw}</code> پیدا نشد. اول یک‌بار به او پیام بده تا شناسایی شود.",
-                parse_mode="html",
-            )
-            return
+        # Detect reply mode FIRST so `.چت امن سلام` (reply) doesn't get
+        # misinterpreted as target='سلام'.
+        replied = await event.get_reply_message()
+        target_handle = None
+        target_uid = None
+        target_name = None
+        body = ""
+        if replied is not None:
+            # Reply mode — infer target from the replied message's sender
+            try:
+                rep_sender = await replied.get_sender()
+            except Exception:
+                rep_sender = None
+            if rep_sender is None or getattr(rep_sender, "bot", False):
+                await event.edit("❌ پیام ریپلای‌شده فرستندهٔ معتبری ندارد.")
+                return
+            target_uid = getattr(rep_sender, "id", None)
+            target_name = getattr(rep_sender, "first_name", None) or "کاربر"
+            if not target_uid or int(target_uid) == int(uid):
+                await event.edit("❌ نمی‌توانی به خودت پیام امن بفرستی.")
+                return
+            body = raw  # the whole arg is the message
+        else:
+            # Explicit mode — first token is target, rest is body
+            if not raw:
+                await event.edit(
+                    f"📖 <b>راهنمای چت امن</b>\\n\\n"
+                    f"<b>روش ۱ (آیدی):</b>\\n"
+                    f"<code>{p}چت امن @user پیام محرمانه</code>\\n\\n"
+                    f"<b>روش ۲ (ریپلای):</b>\\n"
+                    "روی پیام طرف ریپلای کن و بنویس:\\n"
+                    f"<code>{p}چت امن پیام محرمانه</code>\\n\\n"
+                    "<blockquote>در هر دو روش، فقط فرد موردنظر با کلیک روی «مشاهده» می‌تواند متن را ببیند. "
+                    "هیچ متنی داخل گروه نمی‌آید.</blockquote>",
+                    parse_mode="html",
+                    link_preview=False,
+                )
+                return
+            parts = raw.split(None, 1)
+            target_raw = parts[0]
+            body = parts[1].strip() if len(parts) > 1 else ""
+            if not body:
+                await event.edit(
+                    f"❌ متن پیام خالی است.\\n\\nمثال: <code>{p}چت امن @user سلام، این پیام محرمانه است</code>\n"
+                    f"یا روی پیام طرف ریپلای کن و بنویس: <code>{p}چت امن متن پیام</code>",
+                    parse_mode="html",
+                )
+                return
+            target_handle = _parse_target(target_raw)
+            if target_handle is None:
+                await event.edit("❌ آیدی یا یوزرنیم مقصد را درست وارد کن.")
+                return
+            peer, target_uid, target_name = await _resolve_target(target_handle)
+            if peer is None or target_uid is None:
+                await event.edit(
+                    f"❌ کاربر <code>{target_raw}</code> پیدا نشد. اول یک‌بار به او پیام بده تا شناسایی شود.",
+                    parse_mode="html",
+                )
+                return
         # Generate token, persist
         token = secrets.token_urlsafe(12)
         try:

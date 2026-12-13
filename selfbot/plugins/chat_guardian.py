@@ -12,7 +12,11 @@ from telethon.extensions.html import escape as _esc
 from selfbot.config import config
 from selfbot import premium_emoji
 
-log = logging.getLogger("selfbot.guardian")
+log = logging.getLogger("selfbot.chat_guardian")
+
+
+class _SkipMedia(Exception):
+    """Sentinel raised to skip media download for non-downloadable media (e.g. link previews)."""
 
 SIGNATURE_TEXT = "Jesus Self | نگهبان چت"
 SIGNATURE = "🛡 " + SIGNATURE_TEXT
@@ -108,25 +112,75 @@ def register(client) -> None:
             }
             # اگر گزینه ذخیره پیام حذف شده روشن است و مدیا دارد، همین حالا مدیا را دانلود و کش کن
             if msg.media and flags.get("g_deleted", True):
+                # ── Skip non-downloadable media (link previews / web pages) ──
+                # A message with a link preview has .media = MessageMediaWebPage,
+                # but download_media on it can return the HTML of the article,
+                # which was previously saved as a .html file. Skip those.
                 try:
-                    import io
-                    data = await client.download_media(msg, file=bytes)
-                    if data:
-                        cache_data["media_bytes"] = data
-                        if msg.photo:
-                            cache_data["media_type"] = "photo"
-                        elif msg.video:
-                            cache_data["media_type"] = "video"
-                        elif msg.voice:
-                            cache_data["media_type"] = "voice"
-                        elif msg.document:
-                            cache_data["media_type"] = "document"
-                        elif msg.audio:
-                            cache_data["media_type"] = "audio"
-                        else:
-                            cache_data["media_type"] = "file"
-                except Exception as e:
-                    log.warning(f"مدیا ذخیره نشد: {e}")
+                    from telethon.tl.types import MessageMediaWebPage as _MMWP
+                    if isinstance(msg.media, _MMWP):
+                        raise _SkipMedia()
+                except _SkipMedia:
+                    pass  # leave media_bytes=None → text-only save
+                except Exception:
+                    pass
+                else:
+                    try:
+                        data = await client.download_media(msg, file=bytes)
+                        if data:
+                            cache_data["media_bytes"] = data
+                            # Determine an explicit filename + mime so
+                            # `send_file` never has to guess (guessing was
+                            # producing .html files in some cases).
+                            fname = None
+                            mime = ""
+                            try:
+                                fobj = getattr(msg, "file", None)
+                                if fobj is not None:
+                                    fname = getattr(fobj, "name", None)
+                                    mime = (getattr(fobj, "mime_type", "") or "").lower()
+                            except Exception:
+                                pass
+                            if msg.photo:
+                                cache_data["media_type"] = "photo"
+                                if not fname:
+                                    fname = "photo.jpg"
+                                if not mime:
+                                    mime = "image/jpeg"
+                            elif msg.video:
+                                cache_data["media_type"] = "video"
+                                if not fname:
+                                    fname = "video.mp4"
+                                if not mime:
+                                    mime = "video/mp4"
+                            elif msg.voice:
+                                cache_data["media_type"] = "voice"
+                                if not fname:
+                                    fname = "voice.ogg"
+                                if not mime:
+                                    mime = "audio/ogg"
+                            elif msg.document:
+                                cache_data["media_type"] = "document"
+                            elif msg.audio:
+                                cache_data["media_type"] = "audio"
+                                if not fname:
+                                    fname = "audio.mp3"
+                                if not mime:
+                                    mime = "audio/mpeg"
+                            else:
+                                cache_data["media_type"] = "file"
+                            if not fname:
+                                _ext_map = {
+                                    "image/jpeg": ".jpg", "image/png": ".png",
+                                    "image/webp": ".webp", "image/gif": ".gif",
+                                    "video/mp4": ".mp4", "audio/mpeg": ".mp3",
+                                    "audio/ogg": ".ogg", "application/pdf": ".pdf",
+                                }
+                                fname = "file" + _ext_map.get(mime, ".bin")
+                            cache_data["filename"] = fname
+                            cache_data["mime"] = mime or None
+                    except Exception as e:
+                        log.warning(f"مدیا ذخیره نشد: {e}")
             _cache_put(event.chat_id, msg.id, cache_data)
         except Exception:
             pass
@@ -252,9 +306,23 @@ def register(client) -> None:
                 media_bytes = cached.get("media_bytes")
                 media_type = cached.get("media_type")
                 if media_bytes and media_type:
-                    # ارسال خود مدیا (عکس/ویدیو/ویس/فایل) به Saved Messages
-                    await client.send_file("me", media_bytes, caption=body, parse_mode="html")
-                    log.info(f"Saved deleted {media_type} from {cached['sender_id']}")
+                    # Send the media wrapped in a NAMED BytesIO so Telegram
+                    # receives an explicit filename+mime and never guesses.
+                    # Guessing was the root cause of the .html files.
+                    import io as _io
+                    bio = _io.BytesIO(media_bytes)
+                    bio.name = cached.get("filename") or "saved.bin"
+                    send_kwargs = {"caption": body, "parse_mode": "html"}
+                    _mime = cached.get("mime")
+                    if _mime:
+                        send_kwargs["mime_type"] = _mime
+                    try:
+                        await client.send_file("me", bio, **send_kwargs)
+                    except Exception as _send_err:
+                        log.warning(f"named send failed ({_send_err}); falling back to text-only")
+                        await client.send_message("me", body, parse_mode="html")
+                    else:
+                        log.info(f"Saved deleted {media_type} from {cached['sender_id']}")
                 else:
                     await client.send_message("me", body, parse_mode="html")
                     log.info("Saved deleted message from %s", cached['sender_id'])
