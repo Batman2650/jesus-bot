@@ -457,6 +457,42 @@ def register(client) -> None:
         except Exception:
             reply_to = None
 
+        # ── Resolve input peer (the real reason sends were failing) ──
+        # Sending to a raw chat_id can fail with
+        #   "Could not find the input entity for PeerUser(...)"
+        # when Telethon has not cached that chat's access_hash. For
+        # outgoing messages in a private chat, `from_id` is ourselves,
+        # so the *other* user never ends up in the cache. We must
+        # explicitly resolve (and thus cache) the peer before sending.
+        peer_input = None
+        try:
+            peer_input = event.input_chat
+        except Exception:
+            peer_input = None
+        if peer_input is None:
+            try:
+                peer_input = await client.get_input_entity(event.chat_id)
+                log.info(
+                    "[premium] resolved input peer via get_input_entity(%s)",
+                    event.chat_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                # Last attempt: resolve via the full peer_id (PeerUser/PeerChannel/PeerChat)
+                try:
+                    peer_input = await client.get_input_entity(event.peer_id)
+                    log.info(
+                        "[premium] resolved input peer via get_input_entity(%r)",
+                        event.peer_id,
+                    )
+                except Exception as exc2:  # noqa: BLE001
+                    log.warning(
+                        "[premium] cannot resolve input peer for chat_id=%s peer_id=%r: %s | %s",
+                        event.chat_id, event.peer_id, exc, exc2,
+                    )
+                    return
+
+        target = peer_input
+
         # ── Resend path (NEVER edit — Telegram cannot render custom emoji
         #    on edit; only SEND with MessageEntityCustomEmoji works) ──
         # Three attempts, each strictly "delete + send":
@@ -482,10 +518,10 @@ def register(client) -> None:
 
         sent = None
 
-        # 1) Raw MTProto (explicit entities, auto random_id by Telethon)
+        # 1) Raw MTProto (explicit entities, explicit input peer)
         try:
             req = SendMessageRequest(
-                peer=event.chat_id,
+                peer=target,
                 message=new_text,
                 entities=new_entities,
                 random_id=_random.randint(-(2 ** 63), 2 ** 63 - 1),
@@ -501,7 +537,7 @@ def register(client) -> None:
                 send_kwargs = {"formatting_entities": new_entities}
                 if reply_to:
                     send_kwargs["reply_to"] = reply_to
-                sent = await client.send_message(event.chat_id, new_text, **send_kwargs)
+                sent = await client.send_message(target, new_text, **send_kwargs)
             except Exception as exc:  # noqa: BLE001
                 log.warning("[premium] high-level send_message failed: %s", exc)
 
@@ -511,7 +547,7 @@ def register(client) -> None:
                 send_kwargs = {}
                 if reply_to:
                     send_kwargs["reply_to"] = reply_to
-                sent = await client.send_message(event.chat_id, new_text, **send_kwargs)
+                sent = await client.send_message(target, new_text, **send_kwargs)
                 log.warning("[premium] fell back to PLAIN resend (no custom emoji)")
             except Exception as exc:  # noqa: BLE001
                 log.warning("[premium] plain resend failed: %s", exc)
