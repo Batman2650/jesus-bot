@@ -76,22 +76,20 @@ def register(client) -> None:
             if not text and not getattr(event.message, "reply_markup", None):
                 return
 
-            # NEVER treat a fridge page as a fishing catch. Meowie's fridge LIST
-            # page has a «❄️ یخچال میویی» header; its DETAIL page (after clicking
-            # a fish) has these fields that a normal catch never has:
-            #   «سطح :»  «وزن :»  «ارزش :»  «ارزش غذایی :»  «(پخته شده 🐟)»
-            # The older check only matched exact «(خام)»/«(پخته)» strings, which
-            # miss decorated states like «(خام 🐟)» / «(پخته شده 🐟)» — that is
-            # how the fishing handler ended up selling RAW fish before fridge.py
-            # could cook it. Match broadly and unforgivingly.
+            # NEVER treat a fridge LIST page as a fishing catch. Meowie's fridge
+            # LIST header is «❄️ یخچال میویی ...». The DETAIL page (after clicking a
+            # fish) starts with the fish name followed by «|» and contains
+            # «ارزش غذایی» — a NORMAL catch message NEVER has either «یخچال» nor
+            # «ارزش غذایی».
+            #
+            # IMPORTANT: do NOT filter on generic fields like «سطح :», «وزن :»,
+            # or «(خام» — a normal catch message ALSO shows these, so filtering
+            # on them would block every legitimate fish click (which was the
+            # regression the user reported).
             fridge_markers = (
+                "یخچال میویی",
                 "یخچال",
-                "ارزش غذایی",
-                "ارزش :",
-                "وزن :",
-                "سطح :",
-                "پخته شده",
-                "(خام",
+                "❄️ یخچال",
             )
             if any(marker in text for marker in fridge_markers):
                 print(f"[FISH] skipping fridge page (contains marker): {text[:60]!r}")
