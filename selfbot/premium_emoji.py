@@ -16,6 +16,26 @@ from selfbot.config import config
 
 log = logging.getLogger("selfbot.premium_emoji")
 
+
+def _check_telethon_support() -> None:
+    """Warn loudly if the installed Telethon predates <tg-emoji> HTML support (v1.41)."""
+    try:
+        import telethon
+        from telethon.extensions import html as _html
+        import inspect as _inspect
+
+        if "tg-emoji" not in _inspect.getsource(_html):
+            log.error(
+                "Telethon %s has NO <tg-emoji> support: premium emoji will be sent "
+                "as plain emoji. Upgrade to telethon>=1.41.",
+                telethon.__version__,
+            )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not verify Telethon tg-emoji support: %s", exc)
+
+
+_check_telethon_support()
+
 # emoji -> custom emoji document_id
 _CACHE: dict = {}
 # emoji -> monotonic timestamp of last failed lookup (retried after _RETRY_AFTER)
