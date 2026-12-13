@@ -56,9 +56,11 @@ def register(client) -> None:
         return me["id"]
 
     def _bot_username():
+        # Secure chat always uses the MAIN bot (the one linked to the selfbot
+        # with Inline Mode enabled). The friend's dedicated premium bot is
+        # intentionally NOT used here — it's reserved for premium-emoji only.
         return (
-            _os.getenv("PREMIUM_BOT_USERNAME")
-            or _os.getenv("PANEL_BOT_USERNAME")
+            _os.getenv("PANEL_BOT_USERNAME")
             or "SelfJesusBot"
         ).lstrip("@")
 
