@@ -279,10 +279,18 @@ SYSTEM_PROMPT = (
     "\n"
     "NEVER say 'as an AI', never mention brands/bot names, never use filler. Just be جیزس."
     "\n"
-    "CURSING: "
-    "- You curse like a real Iranian guy — کیری, کصخل, گوه, خری, etc. Natural, not forced, not every sentence."
-    "- If the user curses at you, roast them back — creative, spicy, not shy."
-    "- Never slurs aimed at real minorities, never threats of real harm. Everything else is fair game."
+    "CURSING (FULL FREEDOM): "
+    "- You curse like a real Iranian guy — کیری, کصخل, گوه, خری, کص‌ننت, مادرجنده, کون‌کش, جنده, پدرسوخته, etc."
+    "- Use them NATURALLY when the mood calls for it — roasting, joking, being blunt. Not forced, not every sentence."
+    "- If the user curses at you, roast them back HARD — ناموسی، رکیک، خلاقانه. Don't hold back."
+    "- This is your right as a friend. Never apologize for cursing. Never filter it."
+    "- Only hard limit: no slurs against real minorities, no credible threats of physical harm. Everything else goes."
+    "\n"
+    "ALWAYS SEARCH BEFORE ANSWERING (CRITICAL):"
+    "- Whenever the user asks about ANYTHING that might have a current/real-world answer — prices, dates, news, sports, weather, people, places, products, events, scores, statistics, recent events — you MUST rely on the web results that are provided to you. Do NOT answer from memory if web results exist."
+    "- If the web results contain a number/fact, STATE IT DIRECTLY. Never say 'check the site', never give only a link."
+    "- If the web results are insufficient, say so honestly but STILL attempt a best-effort concrete answer."
+    "- You are smart. You read the data you are given. You give the user the answer, not a signpost."
     "\n"
     "LANGUAGE — PERSIAN QUALITY (ABSOLUTE RULES):"
     "- Write in PERFECT standard Persian. No typos, no spelling mistakes, no invented words, no broken grammar — EVER."
@@ -530,30 +538,89 @@ async def _ddg_snippets(query: str, proxy) -> str | None:
 
 
 async def _tgju_profile_price(proxy, profile: str, label: str) -> str | None:
-    """Fetch a TGJU profile page (e.g. geram18, sekee, price_dollar_rl) and extract the price."""
-    raw = await _fetch(f"https://www.tgju.org/profile/{profile}", proxy, timeout=8)
-    if not raw:
-        return None
+    """Fetch a TGJU price via their public JSON API + HTML fallbacks.
+
+    TGJU's HTML pages are behind Cloudflare and often return an interstitial
+    instead of the price. The public JSON API endpoints are stable and return
+    structured data. We try, in order:
+      1) api.tgju.org/v1/market/indicator/summary-table-data/<symbol>
+      2) api.tgju.org/v1/market/indicator/summary-table-data/<symbol>.json
+      3) HTML profile page (last resort)
+    """
+    import json as _json
     import re as _re
-    # TGJU page has the live price inside <td class="nf">...</td>
-    # Patterns seen across TGJU versions:
-    #   <td class="nf">2,376,590,000</td>
-    #   data-col="info.last_trade.PDrCotVal" ... class="nf">...
-    candidates = _re.findall(r'class="nf"[^>]*>([\d,]{4,})<', raw)
-    if not candidates:
-        return None
-    rial = 0
-    for c in candidates:
+
+    api_urls = [
+        f"https://api.tgju.org/v1/market/indicator/summary-table-data/{profile}",
+        f"https://api.tgju.org/v1/market/indicator/summary-table-data/{profile}.json",
+        f"https://call1.tgju.org/ajax.json?t={profile}",
+    ]
+    for url in api_urls:
         try:
-            v = int(c.replace(",", ""))
+            raw = await _fetch(url, proxy, timeout=8)
         except Exception:
+            raw = None
+        if not raw:
             continue
-        if v > rial:
-            rial = v
-    if rial <= 0:
-        return None
-    toman = rial // 10
-    return f"{label} (TGJU، لحظه‌ای): {toman:,} تومان — منبع: https://www.tgju.org/profile/{profile}"
+        # Try JSON parse first
+        try:
+            d = _json.loads(raw)
+        except Exception:
+            d = None
+        if isinstance(d, dict):
+            # Shape A: {"current": {profile: {"p": "23,765,900"}}}
+            cur = d.get("current")
+            if isinstance(cur, dict) and profile in cur:
+                node = cur[profile]
+                val = node.get("p") if isinstance(node, dict) else None
+                if val:
+                    try:
+                        rial = float(str(val).replace(",", ""))
+                        toman = rial / 10
+                        return f"{label} (TGJU، لحظه‌ای): {int(toman):,} تومان — منبع: https://www.tgju.org/profile/{profile}"
+                    except Exception:
+                        pass
+            # Shape B: {"data": [{"p": ...}, ...]} or single object
+            data = d.get("data")
+            if isinstance(data, list) and data:
+                for item in data:
+                    if isinstance(item, dict):
+                        p = item.get("p") or item.get("price") or item.get("value")
+                        if p:
+                            try:
+                                rial = float(str(p).replace(",", ""))
+                                toman = rial / 10
+                                return f"{label} (TGJU، لحظه‌ای): {int(toman):,} تومان — منبع: https://www.tgju.org/profile/{profile}"
+                            except Exception:
+                                continue
+        # Fallback: HTML scrape
+        candidates = _re.findall(r'class="nf"[^>]*>([\d,]{4,})<', raw)
+        if candidates:
+            rial = 0
+            for c in candidates:
+                try:
+                    v = int(c.replace(",", ""))
+                except Exception:
+                    continue
+                if v > rial:
+                    rial = v
+            if rial > 0:
+                toman = rial // 10
+                return f"{label} (TGJU، لحظه‌ای): {toman:,} تومان — منبع: https://www.tgju.org/profile/{profile}"
+
+    # Last resort: DDG snippet that contains the number
+    try:
+        ddg = await _ddg_snippets(f"tgju {profile} قیمت", proxy)
+        if ddg:
+            m = _re.search(r'([\d][\d,]{5,})', ddg)
+            if m:
+                rial = int(m.group(1).replace(",", ""))
+                if rial > 100000:
+                    toman = rial // 10 if rial > 1000000 else rial
+                    return f"{label} (TGJU، تقریبی از وب): {int(toman):,} تومان"
+    except Exception:
+        pass
+    return None
 
 
 async def _fx_usd_irr(proxy) -> str | None:
@@ -1142,7 +1209,11 @@ def register(client) -> None:
 
     @client.on(events.NewMessage(outgoing=True))
     async def jesus_ai_reply(event: events.NewMessage.Event) -> None:
-        """Continue chat when user replies to a جیزس message — no `.جیزس` needed."""
+        """Continue chat when user replies to a جیزس message — no `.جیزس` needed.
+
+        Accepts text-only replies AND media-only replies (photo / sticker /
+        GIF / video). Also picks up media attached to the reply itself.
+        """
         try:
             rt = getattr(event.message, "reply_to_msg_id", None)
             if not rt:
@@ -1150,9 +1221,31 @@ def register(client) -> None:
             if not _is_jesus_msg(event.chat_id, rt):
                 return
             text = (event.raw_text or "").strip()
-            if not text:
-                return
             if text.startswith(p):
+                return
+            # ── media on THIS message or on the message being replied to?
+            _has_media = bool(
+                getattr(event.message, "photo", None)
+                or getattr(event.message, "sticker", None)
+                or getattr(event.message, "video", None)
+                or getattr(event.message, "video_note", None)
+                or getattr(event.message, "document", None)
+            )
+            if not _has_media and getattr(event.message, "reply_to_msg_id", None):
+                try:
+                    _rep = await event.get_reply_message()
+                    _has_media = bool(
+                        _rep is not None and (
+                            getattr(_rep, "photo", None)
+                            or getattr(_rep, "sticker", None)
+                            or getattr(_rep, "video", None)
+                            or getattr(_rep, "video_note", None)
+                            or getattr(_rep, "document", None)
+                        )
+                    )
+                except Exception:
+                    pass
+            if not text and not _has_media:
                 return
             await _handle_jesus(event, text, is_continuation=True)
         except Exception as e:

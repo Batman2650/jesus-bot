@@ -1,12 +1,18 @@
 """Management plugin (fixed regex + topic-aware delete + proper mute/lock/secretary/spam)."""
 import asyncio
 import logging
+import time
 from telethon import events
 
 from selfbot.config import config
 
 log = logging.getLogger("selfbot.management")
 SIG = "🛡 Jesus Self | مدیریت"
+
+# Owner-activity tracker: uid -> unix timestamp of the last OUTGOING message.
+# Smart secretary uses this (plus Telegram user.status) to decide whether the
+# owner is online. If online, the secretary stays silent and lets the human reply.
+_OWNER_LAST_OUTGOING = {}
 
 
 def register(client) -> None:
@@ -587,6 +593,43 @@ def register(client) -> None:
         except Exception:
             pass
 
+    async def _is_owner_recently_online(client, uid, window_seconds=300):
+        """Return True if the owner was recently active (within the last N seconds).
+
+        Used to gate the smart secretary: only reply to incoming private
+        messages when the owner is actually away. Checking `user.status`
+        directly is unreliable (Telegram only updates it after activity), so
+        we combine two signals:
+          1) `user.status` is NOT a `UserStatusOffline` with a very recent `was_online`
+          2) We sent an outgoing message recently (the handler for outgoing
+             messages updates the last-seen timestamp in memory)
+        """
+        import time as _t
+        # Signal 1: our in-memory activity tracker
+        last_seen = _OWNER_LAST_OUTGOING.get(uid, 0)
+        if last_seen and (_t.time() - last_seen) < window_seconds:
+            return True
+        # Signal 2: user.status from Telegram
+        try:
+            from telethon.tl.types import UserStatusOffline, UserStatusOnline
+            ent = await client.get_entity(uid)
+            st = getattr(ent, "status", None)
+            if isinstance(st, UserStatusOnline):
+                return True
+            if isinstance(st, UserStatusOffline):
+                was = getattr(st, "was_online", None)
+                if was is not None:
+                    from datetime import datetime, timezone
+                    try:
+                        age = (datetime.now(timezone.utc) - was).total_seconds()
+                        if age < window_seconds:
+                            return True
+                    except Exception:
+                        pass
+        except Exception as _e:
+            log.debug(f"[SEC] owner status check failed: {_e}")
+        return False
+
     async def _reply_smart_private(client, uid, event):
         """Generate an AI reply using the user-defined persona.
 
@@ -599,6 +642,21 @@ def register(client) -> None:
             persona = await get_secretary_persona(uid)
             if not persona:
                 return False
+
+            # ONLY reply when the owner is actually offline. If they are online
+            # right now, they will respond themselves — the secretary would
+            # just steal the conversation and make it feel robotic.
+            try:
+                if await _is_owner_recently_online(client, uid, window_seconds=300):
+                    log.debug(f"[SEC] owner {uid} is online; secretary will not reply")
+                    return False
+            except Exception as _oe:
+                log.debug(f"[SEC] online-gate check failed: {_oe}")
+
+            # Small human-like delay BEFORE typing so the reply does not look
+            # instant/automated. 2-5s jitter.
+            import asyncio as _aio2, random as _rnd
+            await _aio2.sleep(_rnd.uniform(2.0, 5.0))
             try:
                 from selfbot.plugins import jesus_ai as _jai
             except Exception as _e:
@@ -849,6 +907,17 @@ def register(client) -> None:
         except Exception as e:
             log.warning(f"smart secretary pipeline error: {e}")
             return False
+
+    # Track when the owner last sent an OUTGOING message so `_is_owner_recently_online`
+    # can gate the smart secretary. Updated on every outgoing private message.
+    @client.on(events.NewMessage(outgoing=True))
+    async def _track_owner_activity(event: events.NewMessage.Event) -> None:
+        try:
+            uid = await _own_id()
+            if uid:
+                _OWNER_LAST_OUTGOING[uid] = time.time()
+        except Exception:
+            pass
 
     @client.on(events.NewMessage(incoming=True))
     async def on_incoming(event: events.NewMessage.Event) -> None:
