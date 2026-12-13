@@ -457,44 +457,73 @@ def register(client) -> None:
         except Exception:
             reply_to = None
 
-        # Send first (so nothing is lost if it fails), then delete original.
-        sent = None
+        # ── Resend path (NEVER edit — Telegram cannot render custom emoji
+        #    on edit; only SEND with MessageEntityCustomEmoji works) ──
+        # Three attempts, each strictly "delete + send":
+        #   1) Raw MTProto SendMessageRequest with MessageEntityCustomEmoji
+        #      (what official clients do; most reliable)
+        #   2) High-level client.send_message(formatting_entities=...)
+        #   3) Plain resend (fallback — no premium entities)
+        # The original message is deleted only after ONE send succeeds, so
+        # nothing is lost if every attempt fails.
+        import random as _random
+        from telethon.tl.functions.messages import SendMessageRequest
         try:
-            send_kwargs = {"formatting_entities": new_entities}
-            if reply_to:
-                send_kwargs["reply_to"] = reply_to
-            sent = await client.send_message(event.chat_id, new_text, **send_kwargs)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("premium resend failed (%s), falling back to edit", exc)
+            from telethon.tl.types import InputReplyToMessage
+        except Exception:  # noqa: BLE001
+            InputReplyToMessage = None  # type: ignore
 
+        _reply_obj = None
+        if reply_to and InputReplyToMessage is not None:
+            try:
+                _reply_obj = InputReplyToMessage(reply_to_msg_id=reply_to)
+            except Exception:
+                _reply_obj = None
+
+        sent = None
+
+        # 1) Raw MTProto (explicit entities, auto random_id by Telethon)
+        try:
+            req = SendMessageRequest(
+                peer=event.chat_id,
+                message=new_text,
+                entities=new_entities,
+                random_id=_random.randint(-(2 ** 63), 2 ** 63 - 1),
+                reply_to=_reply_obj,
+            )
+            sent = await client(req)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[premium] raw SendMessageRequest failed: %s", exc)
+
+        # 2) High-level send_message with formatting_entities
+        if sent is None:
+            try:
+                send_kwargs = {"formatting_entities": new_entities}
+                if reply_to:
+                    send_kwargs["reply_to"] = reply_to
+                sent = await client.send_message(event.chat_id, new_text, **send_kwargs)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[premium] high-level send_message failed: %s", exc)
+
+        # 3) Plain resend fallback (no premium entities — only if 1&2 failed)
+        if sent is None:
+            try:
+                send_kwargs = {}
+                if reply_to:
+                    send_kwargs["reply_to"] = reply_to
+                sent = await client.send_message(event.chat_id, new_text, **send_kwargs)
+                log.warning("[premium] fell back to PLAIN resend (no custom emoji)")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[premium] plain resend failed: %s", exc)
+
+        # Delete original only after a successful send.
         if sent is not None:
             try:
                 await event.delete()
             except Exception as exc:  # noqa: BLE001
-                log.debug("premium delete failed (%s)", exc)
+                log.debug("[premium] delete original failed: %s", exc)
             return
 
-        # Fallback: legacy HTML edit path (kept for older clients/servers).
-        parts = []
-        last = 0
-        for s, e, doc_id, emo in clean:
-            parts.append(_esc(text[last:s]))
-            n = _repeat_count(text[s:e], emo or "✨")
-            safe_emo = _esc(emo or "✨")
-            parts.append(
-                "".join(
-                    f'<tg-emoji emoji-id="{doc_id}">{safe_emo}</tg-emoji>'
-                    for _ in range(n)
-                )
-            )
-            last = e
-        parts.append(_esc(text[last:]))
-        new_html = "".join(parts)
-
-        try:
-            await event.edit(new_html, parse_mode="html", link_preview=False)
-        except Exception as exc:  # noqa: BLE001
-            msg_l = str(exc).lower()
-            if "not modified" in msg_l:
-                return
-            log.debug("premium edit failed (%s)", exc)
+        # If we get here, every send failed — leave the original message
+        # intact rather than editing it into a plain emoji.
+        log.warning("[premium] all resend attempts failed; original kept")
