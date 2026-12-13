@@ -7,14 +7,28 @@ import logging
 from datetime import datetime
 
 from telethon import events
+from telethon.extensions.html import escape as _esc
 
 from selfbot.config import config
+from selfbot import premium_emoji
 
 log = logging.getLogger("selfbot.guardian")
 
-SIGNATURE = "🛡 Jesus Self | نگهبان چت"
+SIGNATURE_TEXT = "Jesus Self | نگهبان چت"
+SIGNATURE = "🛡 " + SIGNATURE_TEXT
 _MSG_CACHE = {}
 _CACHE_MAX = 500
+
+
+async def _deco(client, *emojis) -> dict:
+    """Map each plain emoji to a premium-HTML fragment (falls back to itself)."""
+    out = {}
+    for emoji in emojis:
+        try:
+            out[emoji] = await premium_emoji.decorate(client, emoji)
+        except Exception:
+            out[emoji] = emoji
+    return out
 
 
 def _fmt_dt(dt) -> str:
@@ -135,12 +149,14 @@ def register(client) -> None:
                 name = getattr(snd, "first_name", None) or "نامشخص"
             except Exception:
                 pass
+            d = await _deco(client, "💥", "👤", "📅", "🛡")
+            signature = f"{d['🛡']} {SIGNATURE_TEXT}"
             caption = (
-                f"💥 <b>مدیای نابود شونده ذخیره شد</b>\n\n"
+                f"{d['💥']} <b>مدیای نابود شونده ذخیره شد</b>\n\n"
                 f"<blockquote>این رسانه پس از مشاهده نابود می‌شد و اکنون در امان است.</blockquote>\n\n"
-                f"👤 <b>از:</b> {name} (<code>{msg.sender_id}</code>)\n"
-                f"📅 <b>تاریخ:</b> {_fmt_dt(msg.date)}\n\n"
-                f"{SIGNATURE}"
+                f"{d['👤']} <b>از:</b> {_esc(name)} (<code>{msg.sender_id}</code>)\n"
+                f"{d['📅']} <b>تاریخ:</b> {_fmt_dt(msg.date)}\n\n"
+                f"{signature}"
             )
             await client.send_file("me", data, caption=caption, parse_mode="html")
             log.info("Saved self-destructing media from %s", msg.sender_id)
@@ -172,13 +188,15 @@ def register(client) -> None:
             name = getattr(sender, "first_name", None) or "نامشخص"
         except Exception:
             name = "نامشخص"
+        d = await _deco(client, "✏️", "👤", "📅", "🛡")
+        signature = f"{d['🛡']} {SIGNATURE_TEXT}"
         body = (
-            f"✏️ <b>پیام ویرایش شد</b>\n\n"
-            f"<blockquote><b>Original:</b>\n{old_text}</blockquote>\n\n"
-            f"<blockquote><b>Edited:</b>\n{new_text}</blockquote>\n\n"
-            f"👤 <b>از:</b> {name} (<code>{msg.sender_id}</code>)\n"
-            f"📅 <b>تاریخ:</b> {_fmt_dt(msg.date)}\n\n"
-            f"{SIGNATURE}"
+            f"{d['✏️']} <b>پیام ویرایش شد</b>\n\n"
+            f"<blockquote><b>Original:</b>\n{_esc(old_text)}</blockquote>\n\n"
+            f"<blockquote><b>Edited:</b>\n{_esc(new_text)}</blockquote>\n\n"
+            f"{d['👤']} <b>از:</b> {_esc(name)} (<code>{msg.sender_id}</code>)\n"
+            f"{d['📅']} <b>تاریخ:</b> {_fmt_dt(msg.date)}\n\n"
+            f"{signature}"
         )
         try:
             await client.send_message("me", body, parse_mode="html")
@@ -220,12 +238,15 @@ def register(client) -> None:
             text = cached["text"] or ""
             if not text and not cached["has_media"]:
                 continue
+            d = await _deco(client, "🗑", "👤", "📅", "🛡")
+            signature = f"{d['🛡']} {SIGNATURE_TEXT}"
+            safe_text = _esc(text) if text else '(فقط رسانه بود)'
             body = (
-                f"🗑 <b>پیام حذف شد</b>\n\n"
-                f"<blockquote>{text if text else '(فقط رسانه بود)'}</blockquote>\n\n"
-                f"👤 <b>از:</b> {cached['sender_name']} (<code>{cached['sender_id']}</code>)\n"
-                f"📅 <b>تاریخ:</b> {_fmt_dt(cached['date'])}\n\n"
-                f"{SIGNATURE}"
+                f"{d['🗑']} <b>پیام حذف شد</b>\n\n"
+                f"<blockquote>{safe_text}</blockquote>\n\n"
+                f"{d['👤']} <b>از:</b> {_esc(cached['sender_name'])} (<code>{cached['sender_id']}</code>)\n"
+                f"{d['📅']} <b>تاریخ:</b> {_fmt_dt(cached['date'])}\n\n"
+                f"{signature}"
             )
             try:
                 media_bytes = cached.get("media_bytes")

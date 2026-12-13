@@ -24,6 +24,12 @@ class Config:
     ENABLE_ANTI_DELETE = os.getenv("ENABLE_ANTI_DELETE", "true").lower() == "true"
     ENABLE_TIMED_SAVER = os.getenv("ENABLE_TIMED_SAVER", "true").lower() == "true"
 
+    # Premium (custom) emoji decorations for Chat Guardian saved messages.
+    # A user selfbot runs on a Premium account, so <tg-emoji> tags send fine.
+    PREMIUM_EMOJI_ENABLED = os.getenv("PREMIUM_EMOJI_ENABLED", "true").lower() == "true"
+    # Optional JSON map to skip the lookup, e.g. {"🛡": 5368324170671202286}
+    PREMIUM_EMOJI_MAP = os.getenv("PREMIUM_EMOJI_MAP", "").strip()
+
     # Where saved media goes
     DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads"))
 
