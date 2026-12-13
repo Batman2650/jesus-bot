@@ -10,7 +10,14 @@ SAVE_CAT_STATUS = {"active": False, "scanning": False, "announce": False}
 GLOBAL_SCAN_TASK = None
 _CLICKED = set()
 _INFLIGHT = set()
-_RESCUE_KEYWORDS = (chr(1606)+chr(1580)+chr(1575)+chr(1578), chr(82)+chr(101)+chr(115)+chr(99)+chr(117)+chr(101))
+# Persian "نجات" and English "Rescue", plus a couple of common variants.
+# "نجات" alone already matches "نجات پیشی", "نجاتش", "نجات بده", etc.
+_RESCUE_KEYWORDS = (
+    "نجات",
+    "Rescue",
+    "نجاتش",
+    "ناجی",
+)
 _PENDING_RESCUES = {}
 _RESCUE_CONFIRM_TIMEOUT = 90
 
@@ -147,11 +154,22 @@ async def _try_rescue(client, chat_id, msg):
             return
 
         buttons = [button for row in markup.rows for button in row.buttons]
-        print(f"[SAVE CAT] buttons available: {[getattr(b, 'text', '') for b in buttons]}")
+        labels = [getattr(b, "text", "") for b in buttons]
+        print(f"[SAVE CAT] buttons available: {labels}")
         target = next((button for button in buttons if _is_rescue_button(button)), None)
         if target is None:
-            print("[SAVE CAT] no explicitly labelled rescue button; refusing to click")
-            return
+            # Single-button fallback (same heuristic as _handle_cat_message)
+            if len(buttons) == 1:
+                body = (getattr(msg, "raw_text", "") or "").casefold()
+                if any(w in body for w in ("نجات", "گربه", "پیشی", "cat", "kitten")):
+                    target = buttons[0]
+                    print(f"[SAVE CAT] single-button fallback inside _try_rescue: {labels[0]!r}")
+                else:
+                    print("[SAVE CAT] no rescue label and single-button without cat keywords; skipping")
+                    return
+            else:
+                print("[SAVE CAT] no explicitly labelled rescue button; refusing to click")
+                return
 
         bot_id = getattr(msg, "sender_id", None)
         if SAVE_CAT_STATUS.get("announce") and bot_id is not None:
@@ -280,21 +298,49 @@ def register(client) -> None:
 
     async def _handle_cat_message(event):
         try:
-            # A positive confirmation is processed even if scanning was switched off after clicking.
             if await _confirm_rescue_success(client, event):
                 return
             if not (SAVE_CAT_STATUS.get("active") or SAVE_CAT_STATUS.get("scanning")):
                 return
-            body = (event.message.raw_text or "").casefold()
-            if not any(word in body for word in ("نجات", "گربه", "پیشی", "cat", "kitten")):
+            msg = event.message
+            if msg is None:
                 return
-            if not _has_rescue(event.message):
-                return
-            sender = await event.get_sender()
-            if not getattr(sender, "bot", False):
-                return
-            print(f"[SAVE CAT] rescue detected in {event.chat_id} msg_id={event.message.id}")
-            await _try_rescue(client, event.chat_id, event.message)
+
+            has_rescue = _has_rescue(msg)
+            if not has_rescue:
+                # Fallback: a SINGLE-button message whose body mentions a cat is
+                # very likely a rescue prompt (Meowie may label the button with
+                # an emoji or a different word).
+                markup = getattr(msg, "reply_markup", None)
+                if markup:
+                    try:
+                        buttons = [b for row in markup.rows for b in row.buttons]
+                    except Exception:
+                        buttons = []
+                    if len(buttons) == 1:
+                        body = (getattr(msg, "raw_text", "") or "").casefold()
+                        if any(w in body for w in ("نجات", "گربه", "پیشی", "cat", "kitten")):
+                            has_rescue = True
+                            print(f"[SAVE CAT] single-button fallback for msg_id={msg.id} label={getattr(buttons[0], 'text', '')!r}")
+                if not has_rescue:
+                    return
+
+            # Sender check: allow known bots AND cases where sender info is
+            # unavailable (channel messages, cache miss). Only block a positive
+            # non-bot sender if there are no cat keywords in the text.
+            try:
+                sender = await event.get_sender()
+            except Exception as se:
+                print(f"[SAVE CAT] get_sender failed: {type(se).__name__}: {se}")
+                sender = None
+            if sender is not None and not getattr(sender, "bot", False):
+                body = (getattr(msg, "raw_text", "") or "").casefold()
+                if not any(w in body for w in ("نجات", "گربه", "پیشی", "cat", "kitten")):
+                    print(f"[SAVE CAT] non-bot sender without cat keywords; skipping msg_id={msg.id}")
+                    return
+
+            print(f"[SAVE CAT] proceeding to rescue: chat={event.chat_id} msg_id={msg.id}")
+            await _try_rescue(client, event.chat_id, msg)
         except Exception as exc:
             print(f"[SAVE CAT] handler error: {type(exc).__name__}: {exc}")
 
