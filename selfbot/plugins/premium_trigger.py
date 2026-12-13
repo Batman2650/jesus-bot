@@ -1,20 +1,27 @@
 """Premium (custom) emoji triggers for the selfbot.
 
-UX flow
-  1. In Saved Messages, reply to a message that contains the premium emoji
-     you want, then send:
-        .پرمیوم 😁😁
-     The selfbot reads the replied message's `MessageEntityCustomEmoji` and
-     stores `{trigger: document_id}` for this account in Postgres.
-  2. From then on, whenever YOU send a message containing the trigger
-     (in any normal chat), the selfbot edits that message in place and swaps
-     the trigger for the same premium emoji — one copy per emoji in the
-     trigger, so `😁😁` becomes two premium 😁.
+Primary flow (one message, no reply needed)
+  In Saved Messages send:
+        .افزودن ایموجی پریمیوم ✨ 😁
+  The first emoji is picked from Telegram's *premium* emoji picker, so the
+  command message carries a `MessageEntityCustomEmoji` for it. The second
+  emoji is the plain trigger. The selfbot stores
+        {trigger: (document_id, emoji_char)}
+  for this account in Postgres.
+
+  From then on, whenever YOU send a message containing the trigger in any
+  normal chat, the selfbot edits that message in place and swaps the trigger
+  for the same premium emoji — one copy per emoji in the trigger, so typing
+  `😁😁` yields two premium 😁.
+
+Alternative flow (reply-based, kept for convenience)
+  Reply to a message that contains a premium emoji and send `.پرمیوم 😁😁`.
 
 Commands
-  .پرمیوم / .premium             -> help
-  .پرمیوم ها / .premium list     -> list your triggers
-  .پرمیوم حذف <trigger>          -> delete a trigger
+  .افزودن ایموجی پریمیوم <premium> <plain>   -> register (in Saved Messages)
+  .پرمیوم / .premium                          -> help
+  .پرمیوم ها / .premium list                  -> list your triggers
+  .پرمیوم حذف <trigger>                       -> delete a trigger
 
 Offset note: Telethon's `html.parse` emits UTF-16 offsets (TL standard). We
 hand Telethon the final HTML + parse_mode="html" and let it do the offset
@@ -107,13 +114,16 @@ def register(client) -> None:
         "🌟 <b>ایموجی پریمیوم (Selfbot Inline)</b>\n\n"
         "<blockquote>هر ایموجی پریمیوم تلگرام رو یه‌بار ثبت کن، بعد هر جا trigger رو "
         "تایپ کنی خودکار به همون ایموجی پریمیوم تبدیل می‌شه.</blockquote>\n\n"
-        "<b>① ثبت</b> — روی یه پیام حاوی <b>ایموجی پریمیوم</b> ریپلای کن و بنویس:\n"
+        "<b>① ثبت (توصیه‌شده) — در Saved Messages</b>\n"
+        "یه ایموجی پریمیوم از پنل پریمیوم انتخاب کن و بعدش ایموجی معمولی جایگزین رو بنویس:\n"
+        f"<code>{config.PREFIX}افزودن ایموجی پریمیوم ✨ 😁</code>\n\n"
+        "<b>① ثبت (روش جایگزین — با ریپلای)</b>\n"
         f"<code>{config.PREFIX}پرمیوم 😁😁</code>\n\n"
         "<b>② مشاهده</b>\n"
         f"<code>{config.PREFIX}پرمیوم ها</code>\n\n"
         "<b>③ حذف</b>\n"
-        f"<code>{config.PREFIX}پرمیوم حذف 😁😁</code>\n\n"
-        "<blockquote>ثبت در <b>Saved Messages</b> انجام می‌شه. بعد از ثبت، trigger در چت‌های "
+        f"<code>{config.PREFIX}پرمیوم حذف 😁</code>\n\n"
+        "<blockquote>ثبت باید در <b>Saved Messages</b> انجام بشه. بعد از ثبت، trigger در چت‌های "
         "عادی خودکار تبدیل می‌شه.</blockquote>"
     )
 
@@ -176,7 +186,7 @@ def register(client) -> None:
                 pass
             return
 
-        # ── register ──
+        # ── register (reply-based, legacy) ──
         trig = args
         replied = await event.get_reply_message()
         if not replied:
@@ -214,6 +224,137 @@ def register(client) -> None:
                 f"Trigger: <code>{_esc(trig)}</code>\n"
                 f"ایموجی: {preview}\n\n"
                 "<blockquote>از این به بعد هر جا این trigger رو تایپ کنی، خودکار تبدیل می‌شه.</blockquote>",
+                parse_mode="html",
+                link_preview=False,
+            )
+        except Exception:
+            pass
+
+    _add_help = (
+        "🌟 <b>افزودن ایموجی پریمیوم</b>\n\n"
+        "<blockquote>این دستور <b>فقط در Saved Messages</b> (پیام‌های ذخیره‌شده) کار می‌کنه. "
+        "ایموجی پریمیوم رو از پنل ایموجی پریمیوم تلگرام انتخاب کن، نه اینکه تایپ کنی — "
+        "وگرنه به‌عنوان ایموجی معمولی شناخته می‌شه و ثبت نمی‌شه.</blockquote>\n\n"
+        "<b>فرمت:</b>\n"
+        f"<code>{config.PREFIX}افزودن ایموجی پریمیوم (ایموجی پریمیوم) (ایموجی معمولی)</code>\n\n"
+        "<b>مثال:</b>\n"
+        f"<code>{config.PREFIX}افزودن ایموجی پریمیوم ✨ 😁</code>\n\n"
+        "<blockquote>توضیح: اولین ایموجی باید از پنل پریمیوم انتخاب بشه (ستاره‌دار). "
+        "دومین ایموجی، همون ایموجی معمولیه که بعداً تایپ می‌کنی و خودکار جایگزین می‌شه.</blockquote>\n\n"
+        "<b>بعد از ثبت:</b> هر جا ایموجی معمولی رو تایپ کنی، سلف‌بات همون پیام رو "
+        "ویرایش می‌کنه و ایموجی پریمیوم رو جایگزین می‌کنه.\n\n"
+        f"<b>مشاهده لیست:</b> <code>{config.PREFIX}پرمیوم ها</code>\n"
+        f"<b>حذف:</b> <code>{config.PREFIX}پرمیوم حذف 😁</code>"
+    )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}افزودن\s+ایموجی\s+پریمیوم(?:\s+([\s\S]*))?$"))
+    async def _add_cmd(event: events.NewMessage.Event) -> None:
+        uid = await _me_id()
+        if uid is None:
+            return
+        msg = event.message
+        raw = msg.raw_text or ""
+
+        # Find the premium (custom) emoji entity inside THIS command message.
+        premium_ent = None
+        try:
+            for ent in (msg.entities or []):
+                if isinstance(ent, MessageEntityCustomEmoji):
+                    premium_ent = ent
+                    break
+        except Exception:
+            premium_ent = None
+
+        if premium_ent is None:
+            # No premium emoji in the command -> show tutorial.
+            try:
+                await event.edit(_add_help, parse_mode="html", link_preview=False)
+            except Exception:
+                pass
+            return
+
+        # Must be in Saved Messages (self chat).
+        try:
+            in_saved = bool(event.is_private) and int(event.chat_id) == int(uid)
+        except Exception:
+            in_saved = False
+        if not in_saved:
+            try:
+                await event.edit(
+                    "⚠️ <b>این دستور باید حتما در Saved Messages فرستاده بشه.</b>\n\n"
+                    "<blockquote>دلیل: سلف‌بات باید بتونه پیام حاوی ایموجی پریمیوم رو در حافظه "
+                    "همون چت Saved Messages نگه داره و از اون‌جا ایموجی رو شناسایی کنه. "
+                    "اگه توی چت دیگه‌ای بفرستی، ممکنه بعداً با پاک شدن پیام، آیدی ایموجی از دست بره.</blockquote>\n\n"
+                    f"اینجا برو: <b>Saved Messages</b> → و دوباره بزن:\n"
+                    f"<code>{config.PREFIX}افزودن ایموجی پریمیوم (ایموجی پریمیوم) (ایموجی معمولی)</code>",
+                    parse_mode="html",
+                    link_preview=False,
+                )
+            except Exception:
+                pass
+            return
+
+        # Extract premium emoji char + document_id.
+        try:
+            raw16 = add_surrogate(raw)
+            doc_id = int(premium_ent.document_id)
+            emoji_char = del_surrogate(
+                raw16[premium_ent.offset:premium_ent.offset + premium_ent.length]
+            ) or "✨"
+        except Exception:
+            try:
+                await event.edit("❌ نتونستم ایموجی پریمیوم رو تشخیص بدم.", parse_mode="html")
+            except Exception:
+                pass
+            return
+
+        # Trigger = everything AFTER the premium emoji (stripped).
+        try:
+            tail16 = raw16[premium_ent.offset + premium_ent.length:]
+            trigger = del_surrogate(tail16).strip()
+        except Exception:
+            trigger = ""
+
+        if not trigger:
+            try:
+                await event.edit(
+                    "❌ ایموجی معمولی (جایگزین) رو بعد از ایموجی پریمیوم بنویس.\n\n"
+                    f"<b>مثال:</b> <code>{config.PREFIX}افزودن ایموجی پریمیوم ✨ 😁</code>\n\n"
+                    "<blockquote>یه ایموجی پریمیوم از پنل پریمیوم بذار، سپس یه ایموجی معمولی "
+                    "که می‌خوای تایپش کنی و خودکار جایگزین بشه.</blockquote>",
+                    parse_mode="html",
+                )
+            except Exception:
+                pass
+            return
+
+        if len(trigger) > 12:
+            try:
+                await event.edit("❌ ایموجی جایگزین خیلی طولانیه (حداکثر ۱۲ کاراکتر).", parse_mode="html")
+            except Exception:
+                pass
+            return
+
+        # Persist.
+        try:
+            from bot.database import add_premium_emoji
+            await add_premium_emoji(uid, trigger, doc_id, emoji_char)
+            _invalidate(uid)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                await event.edit(f"❌ ذخیره نشد: {_esc(str(exc))}", parse_mode="html")
+            except Exception:
+                pass
+            return
+
+        preview = f'<tg-emoji emoji-id="{doc_id}">{_esc(emoji_char)}</tg-emoji>'
+        try:
+            await event.edit(
+                "✅ <b>ثبت شد</b>\n\n"
+                f"ایموجی پریمیوم: {preview}\n"
+                f"ایموجی جایگزین (trigger): <code>{_esc(trigger)}</code>\n\n"
+                f"<blockquote>از این به بعد هر جا <code>{_esc(trigger)}</code> رو تایپ کنی، "
+                "خودکار تبدیل به ایموجی پریمیوم می‌شه.</blockquote>",
                 parse_mode="html",
                 link_preview=False,
             )

@@ -16,7 +16,7 @@ HELP_TEXT = """🤖 **𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭 — Commands**
 • `.say <text>` — text ➜ voice 🎙
 • `.song <name>` — search & send music 🎵
 • `.ad <text>` — broadcast an ad to chats 📢
-• `.پرمیوم` — ثبت ایموجی پریمیوم با ریپلای (Selfbot Inline) 🌟
+• `.افزودن ایموجی پریمیوم ✨ 😁` — ثبت ایموجی پریمیوم در Saved Messages 🌟
 
 **Auto features:**
 • 📸 Timed photo/video saver (DM)
