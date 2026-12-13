@@ -35,3 +35,11 @@ services:
         sync: false
       - key: PANEL_PUBLIC_URL
         sync: false
+      # Optional dedicated inline bot for premium-emoji resends.
+      # PREMIUM_BOT_TOKEN: token from BotFather (owner must be Premium).
+      # PREMIUM_BOT_USERNAME: bot username without @ (e.g. PremEmojiBot).
+      # Leave PREMIUM_BOT_TOKEN empty to use PANEL_BOT_USERNAME instead.
+      - key: PREMIUM_BOT_TOKEN
+        sync: false
+      - key: PREMIUM_BOT_USERNAME
+        sync: false
