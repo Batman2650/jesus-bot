@@ -55,6 +55,6 @@ def build_fishing_keyboard(modes: dict, uid: int = 0) -> InlineKeyboardMarkup:
         ])
     rows.append([
         InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_d("cat_fishing"), style="success"),
-        InlineKeyboardButton(text="🔙 بازگشت", callback_data=_d("cat_meowie_info"), style="danger"),
+        InlineKeyboardButton(text="🔙 بازگشت", callback_data=_d("cat_meowie_info"), style="primary"),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)

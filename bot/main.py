@@ -247,28 +247,85 @@ def _btn(label, data, user_id, style="normal", color=None):
 
 
 # ── Glass button coloring (Bot API 9.4+ native styles) ──────────────────
-# Token-based matching (never substring) so words like «personalize» or
-# «guardian» do not accidentally match «on».
-_GLASS_DANGER = {"close", "del", "delete", "stop", "off", "cancel", "exit", "kill",
-                 "خاموش", "حذف", "بستن", "انصراف", "لغو", "توقف"}
-_GLASS_SUCCESS = {"refresh", "update", "on", "save", "start", "enable", "add", "ok",
-                  "روشن", "بروزرسانی", "ذخیره", "تایید", "فعال", "افزودن"}
-_GLASS_PRIMARY = {"back", "home", "panel", "info", "بازگشت", "پنل"}
+# Bot API 9.4+ exposes exactly three glass colors:
+#   • success  → green  (beneficial / confirm / add / refresh / sell / save / on)
+#   • danger   → red    (delete / stop / off / close / cancel)
+#   • primary  → blue   (navigation / info / neutral)
+# Token-based matching so words like «personalize» or «guardian» do NOT
+# accidentally match «on». Tokens are matched as whole words, never substrings.
+_GLASS_DANGER = {
+    "close", "del", "delete", "stop", "off", "cancel", "exit", "kill",
+    "remove", "disable", "clear", "wipe", "reset",
+    "خاموش", "حذف", "بستن", "انصراف", "لغو", "توقف", "پاک", "پاکسازی",
+    "غیرفعال", "برداشتن",
+}
+_GLASS_SUCCESS = {
+    "refresh", "update", "on", "save", "start", "enable", "add", "ok",
+    "sell", "buy", "confirm", "apply", "rescue", "save_cat",
+    "روشن", "بروزرسانی", "ذخیره", "تایید", "فعال", "افزودن", "خرید",
+    "فروش", "بفروش", "نجات",
+}
+_GLASS_PRIMARY = {
+    "back", "home", "panel", "info", "nav", "menu", "show", "view", "list",
+    "بازگشت", "پنل", "منو", "اطلاعات", "لیست", "نمایش",
+}
 
 
 def _pick_glass_style(cb: str) -> str:
-    """Pick a glass color (blue/green/red) from a callback_data token."""
+    """Pick a glass color (blue/green/red) from a callback_data token.
+
+    Priority: semantic meaning first (danger > success > primary). Neutral
+    tokens (e.g. «cat», «fishmode», «toggle_calc») fall through to a stable
+    deterministic hash so different panels do not all end up solid blue.
+    """
     low = (cb or "").lower()
     tokens = {t for t in low.replace(":", "_").replace("-", "_").split("_") if t}
     if tokens & _GLASS_DANGER:
         return "danger"
     if tokens & _GLASS_SUCCESS:
         return "success"
-    return "primary"
+    if tokens & _GLASS_PRIMARY:
+        return "primary"
+    # Stable, cross-process deterministic distribution for neutral buttons.
+    # Only 2 colors (blue/green) to avoid accidentally painting a navigation
+    # button red just because of hashing.
+    try:
+        import hashlib as _hl
+        h = int(_hl.md5(low.encode("utf-8")).hexdigest()[:8], 16) % 2
+        return ("primary", "success")[h]
+    except Exception:
+        return "primary"
+
+
+def _pick_style_from_text(text: str) -> str | None:
+    """Best-effort glass color from a button's visible label. Returns None
+    if the label is neutral (then we fall back to callback-based or hash)."""
+    t = (text or "")
+    low = t.lower()
+    # Danger / destructive
+    for kw in ("بستن", "حذف", "خاموش", "توقف", "لغو", "انصراف", "پاک",
+               "❌", "🗑", "⛔", "🔴"):
+        if kw in t:
+            return "danger"
+    # Success / beneficial
+    for kw in ("بروزرسانی", "ذخیره", "تایید", "تأیید", "فعال", "روشن",
+               "افزودن", "بفروش", "فروش", "نجات", "خرید", "✅", "🔄", "➕", "🟢"):
+        if kw in t:
+            return "success"
+    # Navigation / neutral-blue
+    for kw in ("بازگشت", "برگشت", "منو", "پنل اصلی", "اطلاعات", "لیست",
+               "🔙", "◀️", "ℹ️", "📋", "📜"):
+        if kw in t:
+            return "primary"
+    return None
 
 
 def _apply_glass_styles(kb):
-    """Rebuild callback buttons so every one gets a native glass color."""
+    """Rebuild callback buttons so every one gets a native glass color.
+
+    Priority: (1) existing style if set, (2) label-based heuristic,
+    (3) callback-token heuristic, (4) deterministic hash.
+    """
     if kb is None:
         return kb
     try:
@@ -283,10 +340,13 @@ def _apply_glass_styles(kb):
                 cb = getattr(b, "callback_data", None)
                 if cb and not getattr(b, "style", None):
                     try:
+                        style = _pick_style_from_text(getattr(b, "text", "") or "")
+                        if style is None:
+                            style = _pick_glass_style(cb)
                         new_row.append(InlineKeyboardButton(
                             text=b.text,
                             callback_data=cb,
-                            style=_pick_glass_style(cb),
+                            style=style,
                         ))
                         changed = True
                         continue
@@ -1083,17 +1143,17 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                         style="primary",
                     ),
                 ],
-                [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_fridge", callback.from_user.id), style="primary")],
+                [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_fridge", callback.from_user.id), style="success")],
                 [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id), style="primary")],
             ])
         except Exception:
             kb = InlineKeyboardMarkup(inline_keyboard=[
                 [
-                    InlineKeyboardButton(text=("✅ 💰 بفروش" if sell_selected else "💰 بفروش"), callback_data=_cb("cat_fridge_mode:sell", callback.from_user.id)),
-                    InlineKeyboardButton(text=("✅ 🐱 پیشی بخوره" if cat_selected else "🐱 پیشی بخوره"), callback_data=_cb("cat_fridge_mode:cat", callback.from_user.id)),
+                    InlineKeyboardButton(text=("✅ 💰 بفروش" if sell_selected else "💰 بفروش"), callback_data=_cb("cat_fridge_mode:sell", callback.from_user.id), style="success"),
+                    InlineKeyboardButton(text=("✅ 🐱 پیشی بخوره" if cat_selected else "🐱 پیشی بخوره"), callback_data=_cb("cat_fridge_mode:cat", callback.from_user.id), style="primary"),
                 ],
-                [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_fridge", callback.from_user.id))],
-                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id))],
+                [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("cat_fridge", callback.from_user.id), style="success")],
+                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_meowie_info", callback.from_user.id), style="primary")],
             ])
         try:
             await _edit_panel(callback, info_text, kb)
