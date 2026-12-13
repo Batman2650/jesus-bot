@@ -53,6 +53,18 @@ def _invalidate(user_id):
 
 
 async def _load(user_id):
+    # ── Feature gate ─────────────────────────────────────────────
+    # Premium-emoji replacement is DISABLED until the operator provides a
+    # dedicated inline bot (PREMIUM_BOT_TOKEN + PREMIUM_BOT_USERNAME).
+    # Without that bot, non-premium accounts cannot render custom-emoji
+    # entities at all — so we quietly no-op rather than delete the user's
+    # messages and fall back to plain emoji. Adding both env vars enables
+    # the feature automatically; no code change needed.
+    import os as _os
+    if not (_os.getenv("PREMIUM_BOT_TOKEN") or "").strip():
+        return {}
+    if not (_os.getenv("PREMIUM_BOT_USERNAME") or "").strip():
+        return {}
     now = time.monotonic()
     cached = _CACHE.get(user_id)
     if cached and (now - cached[1]) < _TTL:

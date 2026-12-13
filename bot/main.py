@@ -1236,17 +1236,31 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "🛠 <b>بخش ابزارها</b>\n\n"
             "ابزار مورد نظر خود را انتخاب کنید:"
         )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
+        # ── Premium-emoji feature visibility gate ────────────────────
+        # The premium-emoji panel entry is HIDDEN until the operator
+        # provides a dedicated inline bot (PREMIUM_BOT_TOKEN + PREMIUM_BOT_USERNAME).
+        # All handlers and DB tables stay intact; only the panel button
+        # is suppressed. Add both env vars → button appears automatically.
+        _prem_token = (_os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
+        _prem_user = (_os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
+        _premium_enabled = bool(_prem_token and _prem_user)
+        _tools_rows = [
             [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data=_cb("tool_ai_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🤖 منشی", callback_data=_cb("tool_secretary_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
-            [InlineKeyboardButton(text="🌟 ایموجی پریمیوم", callback_data=_cb("tool_premium_info", callback.from_user.id))],
+        ]
+        if _premium_enabled:
+            _tools_rows.append([
+                InlineKeyboardButton(text="🌟 ایموجی پریمیوم", callback_data=_cb("tool_premium_info", callback.from_user.id))
+            ])
+        _tools_rows.extend([
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
             [InlineKeyboardButton(text="📡 پینگ", callback_data=_cb("tool_ping_info", callback.from_user.id), style="primary")],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))],
         ])
+        kb = InlineKeyboardMarkup(inline_keyboard=_tools_rows)
         try:
             await _edit_panel(callback, tools_text, kb)
             await callback.answer()
