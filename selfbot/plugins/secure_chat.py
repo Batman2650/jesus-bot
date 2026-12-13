@@ -150,11 +150,21 @@ def register(client) -> None:
         token = secrets.token_urlsafe(12)
         try:
             from bot.database import store_secure_msg
-            await store_secure_msg(token, uid, int(target_uid), body)
+            await store_secure_msg(token, uid, int(target_uid), target_name or "کاربر", body)
         except Exception as e:
             log.warning(f"[secure] store failed: {e}")
-            await event.edit(f"❌ ذخیره‌سازی ناموفق: <code>{e}</code>", parse_mode="html")
+            try:
+                await event.edit(f"❌ ذخیره‌سازی ناموفق: <code>{e}</code>", parse_mode="html")
+            except Exception:
+                pass
             return
+
+        # ── SECURITY: delete the command FIRST so the plaintext never sits
+        # in the group longer than the network round-trip to inline bot. ──
+        try:
+            await event.delete()
+        except Exception:
+            pass
 
         # Route through the inline bot so buttons + callbacks are owned by the bot.
         bot_user = _bot_username()
@@ -165,9 +175,9 @@ def register(client) -> None:
             log.warning(f"[secure] inline_query failed: {e}")
         if not results:
             try:
-                await event.edit(
-                    "❌ ربات اینلاین پاسخ نداد. مطمئن شو Inline Mode در @BotFather فعال است.",
-                    parse_mode="html",
+                await client.send_message(
+                    event.chat_id,
+                    "❌ ارسال پیام امن ناموفق — Inline Mode بات در @BotFather فعال نیست.",
                 )
             except Exception:
                 pass
@@ -177,16 +187,14 @@ def register(client) -> None:
         except Exception as e:
             log.warning(f"[secure] inline click failed: {e}")
             try:
-                await event.edit(f"❌ ارسال ناموفق: <code>{e}</code>", parse_mode="html")
+                await client.send_message(
+                    event.chat_id,
+                    f"❌ ارسال ناموفق: <code>{e}</code>",
+                    parse_mode="html",
+                )
             except Exception:
                 pass
             return
-
-        # Delete the command message so the group only sees the card
-        try:
-            await event.delete()
-        except Exception:
-            pass
 
         # Notify the sender privately (Saved Messages) for confirmation
         try:
@@ -195,7 +203,7 @@ def register(client) -> None:
                 f"🔐 <b>پیام امن ارسال شد</b>\n\n"
                 f"📍 مقصد: <a href=\"tg://user?id={target_uid}\">{target_name}</a>\n"
                 f"💬 پیش‌نمایش: <i>{body[:80]}</i>\n\n"
-                "پس از اینکه گیرنده مشاهده کرد، در همین Saved Messages اعلان می‌گیری.",
+                "پس از مشاهده توسط گیرنده، در همین Saved Messages اعلان می‌گیری.",
                 parse_mode="html",
                 link_preview=False,
             )

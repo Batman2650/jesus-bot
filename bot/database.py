@@ -679,7 +679,7 @@ async def store_premium_send(user_id, text, entities):
     return token
 
 
-async def store_secure_msg(token, sender_id, target_id, text):
+async def store_secure_msg(token, sender_id, target_id, target_name, text):
     """Persist a secure-chat message (one-shot, TTL 24h)."""
     await init_db()
     async with pool.acquire() as conn:
@@ -688,16 +688,20 @@ async def store_secure_msg(token, sender_id, target_id, text):
                 token TEXT PRIMARY KEY,
                 sender_id BIGINT NOT NULL,
                 target_id BIGINT NOT NULL,
+                target_name TEXT,
                 text TEXT NOT NULL,
                 views INT DEFAULT 0,
                 created_at TIMESTAMPTZ DEFAULT NOW()
             )
         ''')
+        try:
+            await conn.execute("ALTER TABLE secure_msgs ADD COLUMN IF NOT EXISTS target_name TEXT")
+        except Exception:
+            pass
         await conn.execute(
-            'INSERT INTO secure_msgs(token, sender_id, target_id, text) VALUES($1,$2,$3,$4)',
-            token, int(sender_id), int(target_id), text,
+            'INSERT INTO secure_msgs(token, sender_id, target_id, target_name, text) VALUES($1,$2,$3,$4,$5)',
+            token, int(sender_id), int(target_id), target_name, text,
         )
-        # opportunistic TTL cleanup
         try:
             await conn.execute(
                 "DELETE FROM secure_msgs WHERE created_at < NOW() - INTERVAL '24 hours'"
@@ -709,15 +713,22 @@ async def store_secure_msg(token, sender_id, target_id, text):
 async def get_secure_msg(token):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            'SELECT sender_id, target_id, text, views FROM secure_msgs WHERE token = $1',
-            token,
-        )
+        try:
+            row = await conn.fetchrow(
+                'SELECT sender_id, target_id, target_name, text, views FROM secure_msgs WHERE token = $1',
+                token,
+            )
+        except Exception:
+            row = await conn.fetchrow(
+                'SELECT sender_id, target_id, text, views FROM secure_msgs WHERE token = $1',
+                token,
+            )
     if not row:
         return None
     return {
         'sender_id': int(row['sender_id']),
         'target_id': int(row['target_id']),
+        'target_name': (row.get('target_name') if hasattr(row, 'get') else None) or 'کاربر',
         'text': row['text'],
         'views': int(row['views'] or 0),
     }

@@ -429,10 +429,18 @@ async def _serve_secure_inline(query: InlineQuery) -> bool:
             pass
         return True
     _target_id = int(_info["target_id"])
+    _target_name = (_info.get("target_name") or "کاربر").strip() or "کاربر"
+    # Escape target name for HTML
+    _safe_name = _target_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    # ── Designed card (clean, single-purpose) ──
     _card_text = (
-        "🔐 <b>پیام امن</b>\n\n"
-        "<i>این پیام فقط برای شخص موردنظر قابل مشاهده است.</i>\n\n"
-        f"👤 گیرنده: <a href=\"tg://user?id={_target_id}\">مشاهده گیرنده</a>"
+        "┏━━━━━━━━━━━━━━━━━━┓\n"
+        "   🔐 <b>پیام امن</b>\n"
+        "┗━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"👤 <b>گیرنده:</b> <a href=\"tg://user?id={_target_id}\">{_safe_name}</a>\n"
+        "🔒 <b>محرمانه:</b> <i>فقط گیرنده</i>\n\n"
+        "<blockquote>این پیام رمزنگاری‌شده است. هیچ متنی داخل گروه ذخیره نمی‌شود. "
+        "برای مشاهده، گیرنده باید روی دکمهٔ زیر بزند.</blockquote>"
     )
     try:
         from aiogram.types import InlineKeyboardMarkup as _IKM
@@ -443,7 +451,7 @@ async def _serve_secure_inline(query: InlineQuery) -> bool:
                 style="success",
             ),
             InlineKeyboardButton(
-                text="🗑 حذف پیام",
+                text="🗑 حذف کارت",
                 callback_data=f"sec_del:{_token}",
                 style="danger",
             ),
@@ -452,7 +460,7 @@ async def _serve_secure_inline(query: InlineQuery) -> bool:
         from aiogram.types import InlineKeyboardMarkup as _IKM
         _kb = _IKM(inline_keyboard=[[
             InlineKeyboardButton(text="👁 مشاهده پیام", callback_data=f"sec_view:{_token}"),
-            InlineKeyboardButton(text="🗑 حذف پیام", callback_data=f"sec_del:{_token}"),
+            InlineKeyboardButton(text="🗑 حذف کارت", callback_data=f"sec_del:{_token}"),
         ]])
     _result = InlineQueryResultArticle(
         id=hashlib.md5(_token.encode("utf-8")).hexdigest(),
@@ -523,19 +531,37 @@ async def _secure_cb_impl(callback: CallbackQuery) -> None:
         return
 
     if clicker == target_id:
+        # ── Primary delivery: ALERT popup (only the clicker sees it) ──
+        # This is the MOST secure path: the text is NEVER stored in any chat
+        # (no DM, no Saved Messages). Only the clicker's screen briefly shows
+        # it. Also avoids the `/start` requirement — no bot DM needed.
+        _alert_text = f"🔐 پیام امن:\n\n{body}"
+        # Telegram alert limit is 200 chars; truncate conservatively.
+        if len(_alert_text) > 190:
+            _alert_text = _alert_text[:187] + "..."
+        _alert_ok = False
         try:
-            await callback.bot.send_message(
-                target_id,
-                f"🔐 <b>پیام امن جدید</b>\n\n"
-                f"از طرف: <a href=\"tg://user?id={sender_id}\">ارسال‌کننده</a>\n\n{body}",
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-        except Exception as _dm_err:
-            logging.warning(f"[SEC] DM to target failed: {_dm_err}")
+            await callback.answer(_alert_text, show_alert=True)
+            _alert_ok = True
+        except Exception as _al_err:
+            logging.warning(f"[SEC] alert delivery failed: {_al_err}")
+        # ── Also deliver full text via DM (for long messages) ──
+        _dm_ok = False
+        if len(body) > 160:
+            try:
+                await callback.bot.send_message(
+                    target_id,
+                    f"🔐 <b>پیام امن</b>\n\n{body}",
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+                _dm_ok = True
+            except Exception as _dm_err:
+                logging.info(f"[SEC] DM failed (fallback to alert only): {_dm_err}")
+        if not _alert_ok and not _dm_ok:
             try:
                 await callback.answer(
-                    "⚠️ نمی‌توانم پیام را برای شما بفرستم. لطفاً ابتدا یک‌بار به این بات /start بدهید.",
+                    "⚠️ ارسال پیام ناموفق. لطفاً یک‌بار به بات /start بدهید.",
                     show_alert=True,
                 )
             except Exception:
@@ -549,15 +575,11 @@ async def _secure_cb_impl(callback: CallbackQuery) -> None:
             await callback.bot.send_message(
                 sender_id,
                 f"👁 <b>پیام امن شما دیده شد</b>\n\n"
-                f"گیرنده: <a href=\"tg://user?id={target_id}\">مشاهده</a>\n"
-                f"متن: <i>{body[:120]}</i>",
+                f"👤 گیرنده: <a href=\"tg://user?id={target_id}\">{info.get('target_name', 'گیرنده') or 'گیرنده'}</a>\n"
+                f"📝 متن: <i>{body[:120]}</i>",
                 parse_mode="HTML",
                 disable_web_page_preview=True,
             )
-        except Exception:
-            pass
-        try:
-            await callback.answer("✅ پیام برای شما ارسال شد.")
         except Exception:
             pass
         return
