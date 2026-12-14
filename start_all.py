@@ -119,8 +119,30 @@ async def run_all():
         ROLE = "all"
     log.info(f"Host role: {ROLE}")
 
+    # ── CRITICAL: bind the web port FIRST ─────────────────────────────
+    # Render's health check scans for an open port within ~5 minutes. If we
+    # block on DB init (e.g. Neon quota exhausted → 10-minute sleep) before
+    # binding the port, the deploy FAILS with "Port scan timeout" and the
+    # old build stays live. So the web server is started before any DB work.
+    _web_task = asyncio.create_task(start_web_server_guarded())
+    await asyncio.sleep(0.3)
+
     log.info("Connecting to database...")
-    await init_db()
+    # Non-fatal, bounded init: try for up to ~2 minutes, then continue so the
+    # rest of the app (web server, polling) still comes up and retries later.
+    _db_ready = False
+    for _attempt in range(1, 7):
+        try:
+            await init_db()
+            _db_ready = True
+            log.info(f"Database connected (attempt {_attempt})")
+            break
+        except Exception as _dbe:
+            log.warning(f"DB init failed (attempt {_attempt}/6): {type(_dbe).__name__}: {_dbe}")
+            if _attempt < 6:
+                await asyncio.sleep(20)
+    if not _db_ready:
+        log.error("Database is NOT available right now. App will keep running and retry in background.")
 
     # Ensure the download directory exists (used by saver, music, voiceplay)
     try:
@@ -213,9 +235,23 @@ async def run_all():
                 await asyncio.sleep(10)
 
     tasks = [
-        start_web_server_guarded(),
-        safe_loop(manager_loop, "manager_loop"),
+        _web_task,
     ]
+    if _db_ready:
+        tasks.append(safe_loop(manager_loop, "manager_loop"))
+    else:
+        # Retry DB init in background until it succeeds, then start manager.
+        async def _db_retry_loop():
+            while True:
+                try:
+                    await init_db()
+                    log.info("DB became available; starting manager loop")
+                    await manager_loop()
+                    return
+                except Exception as _e:
+                    log.warning(f"DB still unavailable: {type(_e).__name__}: {_e}")
+                    await asyncio.sleep(60)
+        tasks.append(safe_loop(_db_retry_loop, "db_retry_loop"))
     if ROLE in ("all", "manage"):
         tasks.append(polling_forever())
         tasks.append(safe_loop(billing_loop, "billing_loop"))

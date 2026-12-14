@@ -51,6 +51,15 @@ def _invalidate_cache(user_id):
     _OCEAN_ENABLED_CACHE.pop(user_id, None)
     _OCEAN_TARGET_CACHE.pop(user_id, None)
 
+class DBQuotaExceeded(RuntimeError):
+    """Raised when Neon reports the project quota/resources are exhausted.
+
+    We DON'T sleep for 10 minutes inside init_db any more — that blocked
+    startup before the web server could bind the port (Render port-scan
+    timeout). Callers (start_all, manager_loop) catch this and retry later.
+    """
+
+
 async def init_db():
     global pool
     if pool is not None:
@@ -58,30 +67,25 @@ async def init_db():
     async with _init_lock:
         if pool is not None:
             return
-        # Memory-tuned pool: lower footprint for 512MB hosts (Render free / Enzonic free).
-        # Override with DB_POOL_MIN / DB_POOL_MAX env if you need more concurrency.
         _pmin = int(os.getenv("DB_POOL_MIN", "0"))
-        _pmax = int(os.getenv("DB_POOL_MAX", "2")) # Lowered for Neon free tier
-        while True:
-            try:
-                pool = await asyncpg.create_pool(
-                    DB_URL,
-                    min_size=_pmin,
-                    max_size=_pmax,
-                    statement_cache_size=0,
-                    command_timeout=15,
-                )
-                break
-            except Exception as e:
-                if "exceeded the quota" in str(e).lower() or "InsufficientResources" in str(type(e)):
-                    print("\n\n" + "="*60)
-                    print("🚨 خطای دیتابیس (Neon): سهمیه یا منابع پروژه شما در Neon تمام شده است!")
-                    print("داده‌های شما در دیتابیس سالم هستند. ربات هر ۱۰ دقیقه تلاش می‌کند تا دوباره وصل شود.")
-                    print("="*60 + "\n\n")
-                    import asyncio
-                    await asyncio.sleep(600)
-                else:
-                    raise e
+        _pmax = int(os.getenv("DB_POOL_MAX", "2"))  # Lowered for Neon free tier
+        try:
+            pool = await asyncpg.create_pool(
+                DB_URL,
+                min_size=_pmin,
+                max_size=_pmax,
+                statement_cache_size=0,
+                command_timeout=15,
+            )
+        except Exception as e:
+            _msg = str(e).lower()
+            if "exceeded the quota" in _msg or "insufficientresources" in _msg or "quota" in _msg:
+                print("\n\n" + "=" * 60)
+                print("🚨 خطای دیتابیس (Neon): سهمیه یا منابع پروژه شما در Neon تمام شده است!")
+                print("داده‌های شما در دیتابیس سالم هستند. ربات هر ۱۰ دقیقه تلاش می‌کند تا دوباره وصل شود.")
+                print("=" * 60 + "\n\n")
+                raise DBQuotaExceeded(str(e))
+            raise
         async with pool.acquire() as conn:
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS users (
