@@ -21,6 +21,11 @@ services:
         value: jesus_self_session
       - key: DATABASE_URL
         sync: false
+      # OPTIONAL: fallback Postgres. When Neon's primary project hits quota,
+      # set this to another free Postgres URL (2nd Neon project, Supabase,
+      # Railway, Render Postgres) and the app will auto-switch to it.
+      - key: DB_FALLBACK_URL
+        sync: false
       - key: ENCRYPTION_KEY
         sync: false
       - key: BOT_TOKEN

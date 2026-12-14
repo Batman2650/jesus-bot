@@ -103,6 +103,14 @@ async def start_web_server():
                     _v = await _c.fetchval("SELECT 1")
                 payload["checks"]["db"] = {"ok": bool(_v == 1)}
                 try:
+                    from bot.database import _active_db_url as _adbu, DB_FALLBACK_URL as _fburl
+                    _cur = _adbu.get("url", "")
+                    _is_fallback = bool(_fburl and _cur == _fburl)
+                    payload["checks"]["db"]["url"] = "fallback" if _is_fallback else "primary"
+                    payload["checks"]["db"]["has_fallback"] = bool(_fburl)
+                except Exception:
+                    pass
+                try:
                     _rep = await get_db_size_report()
                     payload["checks"]["db_size"] = {
                         "total": _fmt_bytes(_rep["total_bytes"]),

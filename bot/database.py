@@ -33,6 +33,13 @@ DB_URL = os.getenv("DATABASE_URL")
 if not DB_URL:
     raise RuntimeError("DATABASE_URL is not set in environment variables.")
 
+# ── Fallback Postgres URL ──
+# If the primary Neon project hits quota, the operator can set DB_FALLBACK_URL
+# to another free Postgres (Neon 2nd project, Supabase, Railway, Render Postgres).
+# No code change is required — the pool will try primary first, then fallback.
+DB_FALLBACK_URL = (os.getenv("DB_FALLBACK_URL") or "").strip() or None
+_active_db_url = {"url": DB_URL}  # current working URL
+
 pool = None
 _init_lock = asyncio.Lock()
 _YAOOT_CACHE = {} # user_id -> (balance, timestamp)
@@ -69,23 +76,44 @@ async def init_db():
             return
         _pmin = int(os.getenv("DB_POOL_MIN", "0"))
         _pmax = int(os.getenv("DB_POOL_MAX", "2"))  # Lowered for Neon free tier
-        try:
-            pool = await asyncpg.create_pool(
-                DB_URL,
-                min_size=_pmin,
-                max_size=_pmax,
-                statement_cache_size=0,
-                command_timeout=15,
-            )
-        except Exception as e:
-            _msg = str(e).lower()
-            if "exceeded the quota" in _msg or "insufficientresources" in _msg or "quota" in _msg:
+        _candidates = [("primary", DB_URL)]
+        if DB_FALLBACK_URL:
+            _candidates.append(("fallback", DB_FALLBACK_URL))
+        last_exc = None
+        quota_seen = False
+        for _name, _url in _candidates:
+            try:
+                pool = await asyncpg.create_pool(
+                    _url,
+                    min_size=_pmin,
+                    max_size=_pmax,
+                    statement_cache_size=0,
+                    command_timeout=15,
+                )
+                _active_db_url["url"] = _url
+                if _name == "fallback":
+                    print(f"[DB] Using FALLBACK database (primary unavailable)")
+                break
+            except Exception as e:
+                last_exc = e
+                _msg = str(e).lower()
+                if "exceeded the quota" in _msg or "insufficientresources" in _msg or "quota" in _msg:
+                    quota_seen = True
+                    print(f"[DB] {_name} quota exhausted: {str(e)[:120]}")
+                else:
+                    print(f"[DB] {_name} connect failed: {type(e).__name__}: {str(e)[:120]}")
+        if pool is None:
+            if quota_seen:
                 print("\n\n" + "=" * 60)
                 print("🚨 خطای دیتابیس (Neon): سهمیه یا منابع پروژه شما در Neon تمام شده است!")
                 print("داده‌های شما در دیتابیس سالم هستند. ربات هر ۱۰ دقیقه تلاش می‌کند تا دوباره وصل شود.")
+                if DB_FALLBACK_URL:
+                    print("⚠️ fallback هم ناموفق بود.")
+                else:
+                    print("💡 راه‌حل: DB_FALLBACK_URL را در Render ست کن.")
                 print("=" * 60 + "\n\n")
-                raise DBQuotaExceeded(str(e))
-            raise
+                raise DBQuotaExceeded(str(last_exc))
+            raise last_exc if last_exc else RuntimeError("DB connect failed")
         async with pool.acquire() as conn:
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS users (
@@ -1274,7 +1302,7 @@ async def try_acquire_poll_lock():
                 pass
             POLL_LOCK_CONN = None
     try:
-        conn = await asyncpg.connect(DB_URL)
+        conn = await asyncpg.connect(_active_db_url["url"])
         ok = await conn.fetchval("SELECT pg_try_advisory_lock($1)", POLL_LOCK_KEY)
         if ok:
             POLL_LOCK_CONN = conn

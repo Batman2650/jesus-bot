@@ -142,9 +142,12 @@ try:
                     from bot.database import DBQuotaExceeded as _DBQ
                     if isinstance(exc, _DBQ) or "quota" in str(exc).lower():
                         await msg.answer(
-                            "🚨 <b>دیتابیس در دسترس نیست</b>\n\n"
-                            "سهمیهٔ Neon تمام شده یا موقتاً قطع است. "
-                            "ربات به‌زودی خودکار وصل می‌شود.",
+                            "🚨 <b>دیتابیس موقتاً در دسترس نیست</b>\n\n"
+                            "🔧 <b>مدیر:</b> راه‌حل سریع را در پنل اجرا کن:\n"
+                            "1️⃣ یک پروژهٔ Postgres رایگان بساز (Neon 2nd، Supabase، Railway)\n"
+                            "2️⃣ در Render → Environment ست کن: <code>DB_FALLBACK_URL=&lt;URL&gt;</code>\n"
+                            "3️⃣ Render redeploy → داده‌های قدیمی با <code>migrate_neon_to_fallback.py</code> منتقل می‌شوند\n\n"
+                            "⏱ ربات هر ۲ دقیقه یک‌بار تلاش مجدد می‌کند.",
                             parse_mode="HTML",
                         )
                     else:
