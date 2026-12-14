@@ -655,6 +655,48 @@ async def get_all_active_users():
         return await conn.fetch('SELECT * FROM users WHERE is_active = 1')
 
 
+async def get_db_size_report():
+    """Return a short report of current DB usage (bytes per table + total)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        # Total DB size
+        total_row = await conn.fetchrow("SELECT pg_database_size(current_database()) AS b")
+        total_bytes = int(total_row['b']) if total_row else 0
+        # Per-table size (top 10)
+        rows = await conn.fetch('''
+            SELECT relname AS table_name,
+                   pg_total_relation_size(C.oid) AS bytes
+            FROM pg_class C
+            LEFT JOIN pg_namespace N ON (N.oid = C.relnamespace)
+            WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+              AND C.relkind IN ('r','p')
+            ORDER BY bytes DESC
+            LIMIT 10
+        ''')
+        tables = [{'name': r['table_name'], 'bytes': int(r['bytes'])} for r in rows]
+        # Row counts for the biggest logical tables
+        counts = {}
+        for t in ('users', 'premium_emoji_map', 'enemies', 'curses', 'secure_msgs', 'premium_resend'):
+            try:
+                c = await conn.fetchval(f"SELECT COUNT(*) FROM {t}")
+                counts[t] = int(c or 0)
+            except Exception:
+                counts[t] = None
+    return {'total_bytes': total_bytes, 'tables': tables, 'counts': counts}
+
+
+def _fmt_bytes(b):
+    try:
+        b = float(b)
+    except Exception:
+        return str(b)
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if b < 1024:
+            return f"{b:.1f} {unit}"
+        b /= 1024
+    return f"{b:.1f} TB"
+
+
 # ── Premium emoji triggers (selfbot inline premium emoji) ──
 async def store_premium_send(user_id, text, entities):
     """Store a pending premium-emoji resend for the bot inline trick.

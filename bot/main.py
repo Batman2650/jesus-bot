@@ -817,7 +817,38 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             return
         data_str = real_data
 
-    if data_str == "cat_home":
+    if data_str == "tool_db_info":
+        try:
+            from bot.database import get_db_size_report, _fmt_bytes
+            _r = await get_db_size_report()
+            _lines = [
+                "🗄 <b>وضعیت حافظه دیتابیس Neon</b>\n",
+                f"📦 حجم کل: <b>{_fmt_bytes(_r['total_bytes'])}</b>\n\n",
+                "<b>📊 بزرگ‌ترین جدول‌ها:</b>\n",
+            ]
+            for t in _r['tables']:
+                _lines.append(f"• <code>{t['name']}</code> — {_fmt_bytes(t['bytes'])}\n")
+            _lines.append("\n<b>📈 تعداد ردیف‌ها:</b>\n")
+            for k, v in _r['counts'].items():
+                if v is not None:
+                    _lines.append(f"• <code>{k}</code>: {v}\n")
+            _lines.append(
+                "\n<blockquote>💡 اگر حجم کل به 500 MB نزدیک شد، در کنسول Neon پلن را ارتقا بده. "
+                "عکس‌ها/بنرها دیگر در Neon ذخیره نمی‌شوند — فقط شناسه‌های کوچک.</blockquote>"
+            )
+            await _edit_panel(callback, "".join(_lines), InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data=_cb("tool_db_info", callback.from_user.id), style="success")],
+                [InlineKeyboardButton(text="🔙 بازگشت به ابزارها", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")],
+            ]))
+            await callback.answer()
+        except Exception as _e:
+            try:
+                await callback.answer(f"خطا: {_e}", show_alert=True)
+            except Exception:
+                pass
+        return
+
+    if data_str == "cat_tools":
         from bot.database import get_yaqoot as _gy
         try:
             balance = await _gy(callback.from_user.id)
@@ -1541,6 +1572,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 InlineKeyboardButton(text="🌟 ایموجی پریمیوم", callback_data=_cb("tool_premium_info", callback.from_user.id))
             ])
         _tools_rows.extend([
+            [InlineKeyboardButton(text="🗄 حافظه دیتابیس", callback_data=_cb("tool_db_info", callback.from_user.id), style="primary")],
             [InlineKeyboardButton(text="🔐 چت امن", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="danger")],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
