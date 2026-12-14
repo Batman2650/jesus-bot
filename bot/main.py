@@ -19,6 +19,30 @@ from persiantools.jdatetime import JalaliDate
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InlineQuery, InlineQueryResultArticle, InputTextMessageContent, InlineQueryResultPhoto
 from aiogram import F
 from bot.database import add_user, get_user, set_user_phone, save_session, get_yaqoot, add_yaqoot, get_all_active_users, deduct_yaqoot, deactivate_user, set_user_active
+
+# ── aiogram compatibility: `style=` (glass button colors, Bot API 9.4+) ──
+# Older aiogram (e.g. 3.13.x, which requirements.txt allows) has NO `style`
+# field on InlineKeyboardButton. Pydantic stores it as an extra field, the
+# payload is then rejected by Telegram with «field style is not supported»
+# and the ENTIRE keyboard is dropped — which is why `.پنل` returned an empty
+# panel and buttons did nothing. Shadow the class in this module so `style=`
+# is silently dropped when the installed aiogram doesn't support it.
+try:
+    from aiogram.types import InlineKeyboardButton as _OrigInlineKeyboardButton
+    _STYLE_SUPPORTED = (
+        "style" in getattr(_OrigInlineKeyboardButton, "model_fields", {})
+        or "style" in getattr(_OrigInlineKeyboardButton, "__fields__", {})
+    )
+except Exception:
+    from aiogram.types import InlineKeyboardButton as _OrigInlineKeyboardButton
+    _STYLE_SUPPORTED = False
+
+
+def InlineKeyboardButton(*args, **kwargs):  # type: ignore[misc]
+    """Factory wrapper: accepts `style=` even on aiogram versions without it."""
+    if not _STYLE_SUPPORTED:
+        kwargs.pop("style", None)
+    return _OrigInlineKeyboardButton(*args, **kwargs)
 from bot.login import send_code, verify_code, verify_password
 
 import os as _os
@@ -1360,6 +1384,23 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         return
 
     cat = data_str.split("_")[1]
+    if cat == "home":
+        # Landing card's «🚀 ورود به پنل» button — opens the main panel.
+        from bot.database import get_yaqoot as _gy
+        try:
+            _bal = await _gy(callback.from_user.id)
+        except Exception:
+            _bal = 0
+        try:
+            _text, _kb = _panel_main(callback.from_user.id, _bal)
+            await _edit_panel(callback, _text, _kb, parse_mode="Markdown")
+            await callback.answer()
+        except Exception as _e:
+            try:
+                await callback.answer(f"خطا: {_e}", show_alert=True)
+            except Exception:
+                pass
+        return
     if cat == "games":
         games_text = (
             "🎮 <b>بخش بازی‌ها</b>\n\n"
@@ -2863,9 +2904,40 @@ async def build_manage_text(user_id):
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🟢 روشن کردن", callback_data="manage_toggle_on"), InlineKeyboardButton(text="🔴 خاموش کردن", callback_data="manage_toggle_off")],
+        [InlineKeyboardButton(text="♻️ بازنشانی سشن", callback_data="manage_reset_session")],
         [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="refresh_manage"), InlineKeyboardButton(text="🔙 بازگشت", callback_data="back_to_main")]
     ])
     return text, kb
+
+@dp.callback_query(F.data == "manage_reset_session")
+async def cb_reset_session(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    try:
+        from bot.database import get_decrypted_session as _gds_chk
+        if not await _gds_chk(user_id):
+            await callback.answer("⚠️ شما سشن فعالی ندارید.", show_alert=True)
+            return
+    except Exception:
+        pass
+    # Stop any live selfbot for this user before wiping the session
+    try:
+        from selfbot.manager import stop_user_client as _stop
+        await _stop(user_id)
+    except Exception:
+        pass
+    try:
+        from bot.database import reset_session as _rs
+        await _rs(user_id)
+    except Exception as e:
+        await callback.answer(f"❌ خطا در بازنشانی: {e}", show_alert=True)
+        return
+    await callback.answer("♻️ سشن شما پاک شد. اکنون می‌توانید از «✨ ساخت سلف» دوباره لاگین کنید.", show_alert=True)
+    try:
+        text, kb = await build_manage_text(user_id)
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass
+
 
 @dp.callback_query(F.data == "manage_toggle_on")
 async def cb_toggle_on(callback: CallbackQuery):
@@ -3067,6 +3139,27 @@ async def cb_features(message: Message):
 
 @dp.message(F.text == "✨ ساخت سلف")
 async def cb_login(message: Message):
+    # Prevent re-creating an already-active selfbot — user must see a clear error
+    # instead of being dropped into the phone-entry flow again.
+    try:
+        from bot.database import get_decrypted_session as _gds_existing
+        _existing_sess = await _gds_existing(message.from_user.id)
+    except Exception:
+        _existing_sess = None
+    if _existing_sess:
+        USER_STATES.pop(message.from_user.id, None)
+        CLIENTS.pop(message.from_user.id, None)
+        TEMP_CODES.pop(message.from_user.id, None)
+        TEMP_CODES.pop(f"msg_{message.from_user.id}", None)
+        await message.answer(
+            "⚠️ **سلف شما از قبل ساخته شده است!**\n\n"
+            "شما یک سشن فعال دارید و نیازی به ساخت دوباره نیست.\n"
+            "برای استفاده، دستور `.پنل` را در سلف‌بات بفرستید.\n\n"
+            "اگر می‌خواهید سشن جدید بسازید، ابتدا از «⚙️ مدیریت سلف» گزینهٔ بازنشانی سشن را اجرا کنید.",
+            reply_markup=MAIN_KEYBOARD,
+            parse_mode="Markdown",
+        )
+        return
     USER_STATES[message.from_user.id] = "WAITING_PHONE"
     text = (
         "🌟 **ساخت سلف‌بات اختصاصی** 🌟\n\n"

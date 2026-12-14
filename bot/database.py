@@ -1102,6 +1102,20 @@ async def deactivate_user(user_id):
     _invalidate_cache(user_id)
 
 
+async def reset_session(user_id):
+    """Wipe a user's stored session so they can log in again from scratch."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid INTEGER DEFAULT 0')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid_reason TEXT')
+        await conn.execute(
+            'UPDATE users SET is_active = 0, session_string = NULL, '
+            'session_invalid = 0, session_invalid_reason = NULL WHERE user_id = $1',
+            user_id,
+        )
+    _invalidate_cache(user_id)
+
+
 
 
 
