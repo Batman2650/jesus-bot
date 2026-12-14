@@ -14,7 +14,11 @@ from telethon import events
 
 from selfbot.config import config
 
-FRIDGE_TASKS = {}  # chat_id -> asyncio.Task
+FRIDGE_TASKS = {}  # key = (user_id, chat_id) -> asyncio.Task
+
+
+def _fridge_key(uid, chat_id):
+    return (int(uid), int(chat_id))
 
 RARITY_MARKERS = (
     ("legendary", ("افسانه ای", "افسانه‌ای", "اسطوره ای", "اسطوره‌ای", "legendary")),
@@ -307,23 +311,54 @@ async def fridge_loop_wrapper(client, chat_id, interval_str, owner_id, immediate
     loop = asyncio.get_event_loop()
     next_send = loop.time() if immediate else loop.time() + cooldown
     print(f"[FRIDGE] start chat={chat_id} owner={owner_id} cooldown={cooldown}s")
-    while True:
-        try:
-            delay = next_send - loop.time()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            while not client.is_connected():
-                await asyncio.sleep(2)
-            await _fridge_cycle(client, chat_id, owner_id)
-            next_send += cooldown
-            if next_send < loop.time():
+    try:
+        while True:
+            try:
+                # ── Active flag check inside the loop
+                try:
+                    from bot.database import get_fridge_active
+                    if not await get_fridge_active(owner_id):
+                        print(f"[FRIDGE] active flag off for uid={owner_id}; exiting")
+                        return
+                except Exception:
+                    pass
+                # ── Re-read latest interval so user changes take effect live
+                try:
+                    from bot.database import get_fridge_interval as _gfi
+                    _iv = await _gfi(owner_id)
+                    if _iv:
+                        _cool = parse_interval(_iv)
+                        if _cool and _cool > 0 and _cool != cooldown:
+                            if _cool < 60:
+                                _cool = 60
+                            print(f"[FRIDGE] interval changed {cooldown}s -> {_cool}s")
+                            cooldown = _cool
+                            next_send = loop.time() + cooldown
+                except Exception:
+                    pass
+                delay = next_send - loop.time()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                _wait = 0
+                while not client.is_connected() and _wait < 60:
+                    await asyncio.sleep(2)
+                    _wait += 2
+                if not client.is_connected():
+                    await asyncio.sleep(30)
+                    next_send = loop.time() + cooldown
+                    continue
+                await _fridge_cycle(client, chat_id, owner_id)
+                # Schedule next cycle AFTER this one completes → no drift
                 next_send = loop.time() + cooldown
-        except asyncio.CancelledError:
-            print(f"[FRIDGE] cancelled for {chat_id}")
-            break
-        except Exception as e:
-            print(f"[FRIDGE ERROR] {type(e).__name__}: {e}")
-            await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"[FRIDGE ERROR] {type(e).__name__}: {e}")
+                await asyncio.sleep(5)
+                next_send = loop.time() + cooldown
+    except asyncio.CancelledError:
+        print(f"[FRIDGE] cancelled for uid={owner_id} chat={chat_id}")
+        raise
 
 
 def register(client) -> None:
@@ -354,17 +389,20 @@ def register(client) -> None:
             await event.edit("⚠️ ابتدا زمان را با `.تنظیم زمان یخچال 1:0` تنظیم کنید.")
             return
         chat_id = int(target["chat_id"])
-        if chat_id in FRIDGE_TASKS and not FRIDGE_TASKS[chat_id].done():
+        key = _fridge_key(me.id, chat_id)
+        if key in FRIDGE_TASKS and not FRIDGE_TASKS[key].done():
             await event.edit("⚠️ یخچال در این چت از قبل روشن است.")
             return
-        for cid in list(FRIDGE_TASKS.keys()):
-            t = FRIDGE_TASKS.pop(cid, None)
+        for k in list(FRIDGE_TASKS.keys()):
+            if k[0] != int(me.id):
+                continue
+            t = FRIDGE_TASKS.pop(k, None)
             if t and not t.done():
                 t.cancel()
         await event.edit(
             f"✅ یخچال روشن شد.\n📍 مقصد: **{target['chat_title']}**\n⏱ تایم: **{interval}**"
         )
-        FRIDGE_TASKS[chat_id] = asyncio.create_task(
+        FRIDGE_TASKS[key] = asyncio.create_task(
             fridge_loop_wrapper(client, chat_id, interval, me.id, immediate=True)
         )
         await set_fridge_active(me.id, 1)
@@ -374,8 +412,10 @@ def register(client) -> None:
         me = await client.get_me()
         from bot.database import set_fridge_active
         stopped = False
-        for cid in list(FRIDGE_TASKS.keys()):
-            t = FRIDGE_TASKS.pop(cid, None)
+        for k in list(FRIDGE_TASKS.keys()):
+            if k[0] != int(me.id):
+                continue
+            t = FRIDGE_TASKS.pop(k, None)
             if t and not t.done():
                 t.cancel()
             stopped = True
@@ -384,3 +424,40 @@ def register(client) -> None:
             await event.edit("❌ یخچال خاموش شد.")
         else:
             await event.edit("⚠️ یخچال روشن نبود.")
+
+    # ── Resume on client start ──
+    async def _resume_fridge():
+        for _ in range(90):
+            try:
+                if client.is_connected():
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(1)
+        try:
+            me = await client.get_me()
+            from bot.database import (
+                get_fridge_active, get_fridge_interval, get_meow_target_db,
+            )
+            if not await get_fridge_active(me.id):
+                return
+            interval = await get_fridge_interval(me.id)
+            target = await get_meow_target_db(me.id)
+            if not interval or not target or not target.get('chat_id'):
+                return
+            chat_id = int(target['chat_id'])
+            key = _fridge_key(me.id, chat_id)
+            old = FRIDGE_TASKS.pop(key, None)
+            if old and not old.done():
+                try:
+                    old.cancel()
+                except Exception:
+                    pass
+            FRIDGE_TASKS[key] = asyncio.create_task(
+                fridge_loop_wrapper(client, chat_id, interval, me.id, immediate=False)
+            )
+            print(f"[FRIDGE] resumed loop for uid={me.id} chat={chat_id} interval={interval}")
+        except Exception as exc:
+            print(f"[FRIDGE] resume failed: {type(exc).__name__}: {exc}")
+
+    asyncio.create_task(_resume_fridge())

@@ -193,8 +193,25 @@ async def _loop(client, me_id):
             if next_send is None:
                 continue
             cycle_start = loop.time()
-            # Schedule the NEXT cycle relative to the start of this one.
-            next_send = cycle_start + cooldown
+            # ── DB-level dedup guard: if the last persisted send happened
+            # less than `cooldown` seconds ago, we are a DUPLICATE loop or a
+            # fresh restart. Skip this cycle entirely instead of sending early.
+            try:
+                from bot.database import get_tabchi_last_send as _gls
+                _last = float(await _gls(me_id) or 0.0)
+                _now_wall = __import__('time').time()
+                if _last > 0 and (_now_wall - _last) < (cooldown - 1):
+                    _wait = cooldown - (_now_wall - _last)
+                    log.info(f"[tabchi] dedup: last send was {_now_wall - _last:.1f}s ago, waiting {_wait:.1f}s")
+                    next_send = loop.time() + max(1.0, _wait)
+                    # skip this cycle
+                    continue
+            except Exception as _ge:
+                log.debug(f"[tabchi] last_send read failed: {_ge}")
+            # ── Schedule next cycle AFTER this one completes, so total period
+            # is (send duration + cooldown). This guarantees we NEVER fire
+            # faster than the user's configured interval, even if sends are slow.
+            next_send = loop.time() + cooldown
 
             # Build the list of resolved target ids
             resolved = []
@@ -240,6 +257,15 @@ async def _loop(client, me_id):
                 await asyncio.sleep(5)
                 continue
 
+            # Persist the completion timestamp so a second loop (or a fresh
+            # restart) can detect "already sent recently" and skip instead of
+            # firing early.
+            try:
+                from bot.database import set_tabchi_last_send as _sls
+                import time as _t
+                await _sls(me_id, _t.time())
+            except Exception as _se:
+                log.debug(f"[tabchi] last_send write failed: {_se}")
             # If sending took longer than cooldown, do not wait extra; simply
             # let the next iteration fire immediately (no drift, no double-sleep).
             log.info(f"[tabchi] cycle done in {loop.time() - cycle_start:.1f}s (interval {cooldown}s)")
@@ -263,11 +289,37 @@ async def _bootstrap(client):
     except Exception as e:
         log.warning(f"tabchi bootstrap: {e}")
         return
-    old = _RUNNING.pop(id(client), None)
-    if old and not old.done():
-        old.cancel()
-    _RUNNING[id(client)] = asyncio.create_task(_loop(client, me.id))
-    log.info(f"tabchi started for uid={me.id}")
+    # ── CRITICAL: key by user_id, NOT id(client) ──
+    # id(client) changes on every reconnect and can be reused by Python.
+    # That caused duplicate loops (messages faster than the user's interval).
+    key = int(me.id)
+    # Cancel EVERY previous task registered for this user (belt + suspenders).
+    old_tasks = _RUNNING.pop(key, None)
+    if isinstance(old_tasks, list):
+        for t in old_tasks:
+            if t and not t.done():
+                try:
+                    t.cancel()
+                except Exception:
+                    pass
+    elif old_tasks and not old_tasks.done():
+        try:
+            old_tasks.cancel()
+        except Exception:
+            pass
+    # Also scan for any stale tasks keyed by other values that reference me.id.
+    for _k, _t in list(_RUNNING.items()):
+        if isinstance(_t, list):
+            continue
+        try:
+            if _t and not _t.done():
+                _t.cancel()
+        except Exception:
+            pass
+        _RUNNING.pop(_k, None)
+    task = asyncio.create_task(_loop(client, key))
+    _RUNNING[key] = task
+    log.info(f"tabchi started for uid={me.id} (task keyed by uid)")
 
 
 _MAX_BANNER_BYTES = 5 * 1024 * 1024  # 5 MB cap

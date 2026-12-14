@@ -4,14 +4,18 @@ import re
 from telethon import events
 from selfbot.config import config
 
-FISHING_TASKS = {}
+FISHING_TASKS = {}  # key = (user_id, chat_id) -> asyncio.Task
+
+
+def _fish_key(uid, chat_id):
+    return (int(uid), int(chat_id))
+
 
 async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, immediate=False):
     if not interval_str:
         return
     try:
         parts = interval_str.strip().split(':')
-        # Format is MINUTES:SECONDS (first = minutes, second = seconds)
         if len(parts) == 2:
             cooldown = (int(parts[0]) * 60) + int(parts[1])
         elif len(parts) == 1:
@@ -23,34 +27,67 @@ async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, imme
     except Exception:
         return
     loop = asyncio.get_event_loop()
-    # First send: immediate (right after .ماهیگیری روشن) or wait full cooldown
     next_send = loop.time() if immediate else loop.time() + cooldown
-    while True:
-        try:
-            if user_id is None:
-                me = await client.get_me()
-                owner_id = me.id
-            else:
-                owner_id = user_id
-            delay = next_send - loop.time()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            while not client.is_connected():
-                await asyncio.sleep(2)
+    try:
+        while True:
             try:
-                await client.send_message(chat_id, "ماهی")
-                print(f"[FISH] sent ماهی to {chat_id}")
-            except Exception as exc:
-                print(f"[FISH] send error: {exc}")
-            # Clicking is handled instantly by the incoming-message event handler
-            next_send += cooldown
-            if next_send < loop.time():
+                if user_id is None:
+                    me = await client.get_me()
+                    owner_id = me.id
+                else:
+                    owner_id = user_id
+                # ── Active check inside the loop: if the user toggled off
+                # externally (via DB), stop instead of continuing forever.
+                try:
+                    from bot.database import get_fishing_active
+                    if not await get_fishing_active(owner_id):
+                        print(f"[FISH] active flag is off; exiting loop for uid={owner_id}")
+                        return
+                except Exception:
+                    pass
+                # ── Re-read the user's latest interval on every tick
+                try:
+                    from bot.database import get_fishing_interval as _gfi
+                    _iv = await _gfi(owner_id)
+                    if _iv:
+                        _parts = str(_iv).strip().split(":")
+                        _cool = (int(_parts[0]) * 60 + int(_parts[1])) if len(_parts) == 2 else int(_parts[0])
+                        if _cool > 0 and _cool != cooldown:
+                            print(f"[FISH] interval changed {cooldown}s -> {_cool}s")
+                            cooldown = _cool
+                            next_send = loop.time() + cooldown
+                except Exception:
+                    pass
+                delay = next_send - loop.time()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                # Wait for connection (bounded: give up after 60s of disconnection)
+                _wait = 0
+                while not client.is_connected() and _wait < 60:
+                    await asyncio.sleep(2)
+                    _wait += 2
+                if not client.is_connected():
+                    await asyncio.sleep(30)
+                    next_send = loop.time() + cooldown
+                    continue
+                try:
+                    await client.send_message(chat_id, "ماهی")
+                    print(f"[FISH] sent ماهی to {chat_id}")
+                except Exception as exc:
+                    print(f"[FISH] send error: {exc}")
+                # Schedule next cycle AFTER this one completes → total period is
+                # (send duration + cooldown), so we NEVER fire faster than the
+                # user's configured interval even during slow network.
                 next_send = loop.time() + cooldown
-        except asyncio.CancelledError:
-            break
-        except Exception as exc:
-            print(f"[FISH ERROR] {exc}")
-            await asyncio.sleep(3)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[FISH ERROR] {exc}")
+                await asyncio.sleep(5)
+                next_send = loop.time() + cooldown
+    except asyncio.CancelledError:
+        print(f"[FISH] cancelled for uid={user_id} chat={chat_id}")
+        raise
 
 def register(client) -> None:
     p = config.PREFIX
@@ -202,17 +239,21 @@ def register(client) -> None:
             return
             
         chat_id = int(target['chat_id'])
-        # Check BEFORE cancelling, otherwise the "already running" branch is dead code
-        if chat_id in FISHING_TASKS and not FISHING_TASKS[chat_id].done():
+        key = _fish_key(me.id, chat_id)
+        # Check BEFORE cancelling
+        if key in FISHING_TASKS and not FISHING_TASKS[key].done():
             await event.edit("⚠️ ماهیگیری در این چت از قبل روشن است.")
             return
-        for cid in list(FISHING_TASKS.keys()):
-            t = FISHING_TASKS.pop(cid, None)
+        # Cancel only THIS user's tasks, not other users'
+        for k in list(FISHING_TASKS.keys()):
+            if k[0] != int(me.id):
+                continue
+            t = FISHING_TASKS.pop(k, None)
             if t and not t.done():
                 t.cancel()
             
         await event.edit(f"✅ شروع ماهیگیری در چت **{target['chat_title']}** با تایم **{interval}**...")
-        FISHING_TASKS[chat_id] = asyncio.create_task(fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=True))
+        FISHING_TASKS[key] = asyncio.create_task(fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=True))
         await set_fishing_active(me.id, 1)
 
     @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "ماهیگیری خاموش$"))
@@ -221,11 +262,59 @@ def register(client) -> None:
         from bot.database import set_fishing_active, get_meow_target_db
         _t = await get_meow_target_db(me.id)
         chat_id = int(_t["chat_id"]) if _t and _t.get("chat_id") else event.chat_id
-        if chat_id in FISHING_TASKS:
-            FISHING_TASKS[chat_id].cancel()
-            del FISHING_TASKS[chat_id]
-            await set_fishing_active(me.id, 0)
+        key = _fish_key(me.id, chat_id)
+        stopped = False
+        if key in FISHING_TASKS:
+            t = FISHING_TASKS.pop(key, None)
+            if t and not t.done():
+                t.cancel()
+            stopped = True
+        # Also cancel any orphan tasks for this user (safety)
+        for k in list(FISHING_TASKS.keys()):
+            if k[0] == int(me.id):
+                t = FISHING_TASKS.pop(k, None)
+                if t and not t.done():
+                    t.cancel()
+                stopped = True
+        await set_fishing_active(me.id, 0)
+        if stopped:
             await event.edit("❌ ماهیگیری در این چت متوقف شد.")
         else:
-            await set_fishing_active(me.id, 0)
             await event.edit("⚠️ ماهیگیری در این چت روشن نیست.")
+
+    # ── Resume on client start: if user had fishing active, re-spawn the task ──
+    async def _resume_fishing():
+        for _ in range(90):
+            try:
+                if client.is_connected():
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(1)
+        try:
+            me = await client.get_me()
+            from bot.database import (
+                get_fishing_active, get_fishing_interval, get_meow_target_db,
+            )
+            if not await get_fishing_active(me.id):
+                return
+            interval = await get_fishing_interval(me.id)
+            target = await get_meow_target_db(me.id)
+            if not interval or not target or not target.get('chat_id'):
+                return
+            chat_id = int(target['chat_id'])
+            key = _fish_key(me.id, chat_id)
+            old = FISHING_TASKS.pop(key, None)
+            if old and not old.done():
+                try:
+                    old.cancel()
+                except Exception:
+                    pass
+            FISHING_TASKS[key] = asyncio.create_task(
+                fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=False)
+            )
+            print(f"[FISH] resumed loop for uid={me.id} chat={chat_id} interval={interval}")
+        except Exception as exc:
+            print(f"[FISH] resume failed: {type(exc).__name__}: {exc}")
+
+    asyncio.create_task(_resume_fishing())

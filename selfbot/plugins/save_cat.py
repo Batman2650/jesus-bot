@@ -6,10 +6,36 @@ import time
 from telethon import events
 from selfbot.config import config
 
-SAVE_CAT_STATUS = {"active": False, "scanning": False, "announce": False}
-GLOBAL_SCAN_TASK = None
+# Per-user status so multi-account managers don't collide.
+# Keys: user_id (int)
+_SAVE_CAT_STATUS = {}          # uid -> {"active": bool, "scanning": bool, "announce": bool}
+_GLOBAL_SCAN_TASKS = {}        # uid -> asyncio.Task
+_RESTORE_STARTED = set()       # uid guards against duplicate _restore
 _CLICKED = set()
 _INFLIGHT = set()
+
+# Backwards-compat shim: some admin panels read SAVE_CAT_STATUS["active"].
+# Keep a singleton view reflecting the FIRST-known account; new code uses
+# the per-user helpers below.
+SAVE_CAT_STATUS = {"active": False, "scanning": False, "announce": False}
+GLOBAL_SCAN_TASK = None  # legacy alias for the currently-running scan (first uid)
+
+
+def _stat(uid):
+    return _SAVE_CAT_STATUS.setdefault(
+        int(uid), {"active": False, "scanning": False, "announce": False}
+    )
+
+
+def _sync_legacy(uid):
+    """Keep the legacy dict in sync for old panel readers."""
+    try:
+        s = _stat(uid)
+        SAVE_CAT_STATUS["active"] = bool(s["active"])
+        SAVE_CAT_STATUS["scanning"] = bool(s["scanning"])
+        SAVE_CAT_STATUS["announce"] = bool(s["announce"])
+    except Exception:
+        pass
 # Persian "نجات" and English "Rescue", plus a couple of common variants.
 # "نجات" alone already matches "نجات پیشی", "نجاتش", "نجات بده", etc.
 _RESCUE_KEYWORDS = (
@@ -60,8 +86,10 @@ def _prune_pending_rescues():
         _PENDING_RESCUES.pop(oldest, None)
 
 
-async def _announce_rescue_success(client, chat_id):
-    if not SAVE_CAT_STATUS.get("announce"):
+async def _announce_rescue_success(client, chat_id, uid=None):
+    if uid is not None and not _stat(uid).get("announce"):
+        return False
+    if uid is None and not SAVE_CAT_STATUS.get("announce"):
         return False
     try:
         entity = await client.get_entity(chat_id)
@@ -81,8 +109,16 @@ async def _announce_rescue_success(client, chat_id):
         return False
 
 
-async def _confirm_rescue_success(client, event):
-    if not SAVE_CAT_STATUS.get("announce") or not _is_rescue_success(event.raw_text or ""):
+async def _confirm_rescue_success(client, event, uid=None):
+    if uid is None:
+        try:
+            m = await client.get_me()
+            uid = m.id
+        except Exception:
+            uid = None
+    if uid is None or not _stat(uid).get("announce"):
+        return False
+    if not _is_rescue_success(event.raw_text or ""):
         return False
     try:
         sender = await event.get_sender()
@@ -115,7 +151,7 @@ async def _confirm_rescue_success(client, event):
 
     _PENDING_RESCUES.pop(matched, None)
     print(f"[SAVE CAT] verified successful rescue in chat={chat_id}, source_message={matched[1]}")
-    await _announce_rescue_success(client, chat_id)
+    await _announce_rescue_success(client, chat_id, uid=uid)
     return True
 
 
@@ -133,7 +169,7 @@ def _has_rescue(msg):
     return any(_is_rescue_button(button) for row in markup.rows for button in row.buttons)
 
 
-async def _try_rescue(client, chat_id, msg):
+async def _try_rescue(client, chat_id, msg, uid=None):
     """Submit one explicit rescue callback and wait for confirmed success."""
     key = (chat_id, msg.id)
     if key in _INFLIGHT or key in _CLICKED:
@@ -172,7 +208,8 @@ async def _try_rescue(client, chat_id, msg):
                 return
 
         bot_id = getattr(msg, "sender_id", None)
-        if SAVE_CAT_STATUS.get("announce") and bot_id is not None:
+        _announce_on = bool(uid is not None and _stat(uid).get("announce"))
+        if _announce_on and bot_id is not None:
             _PENDING_RESCUES[key] = {"bot_id": bot_id, "clicked_at": time.monotonic()}
             _prune_pending_rescues()
             pending_added = True
@@ -193,7 +230,7 @@ async def _try_rescue(client, chat_id, msg):
             callback_text = getattr(answer, "message", None) if answer is not None else None
             if pending_added and callback_text and _is_rescue_success(callback_text):
                 if _PENDING_RESCUES.pop(key, None) is not None:
-                    await _announce_rescue_success(client, chat_id)
+                    await _announce_rescue_success(client, chat_id, uid=uid)
         except Exception as exc:
             if pending_added:
                 _PENDING_RESCUES.pop(key, None)
@@ -202,18 +239,18 @@ async def _try_rescue(client, chat_id, msg):
         _INFLIGHT.discard(key)
 
 
-async def global_scan_loop(client):
-    while SAVE_CAT_STATUS["scanning"]:
+async def global_scan_loop(client, uid):
+    while _stat(uid).get("scanning"):
         try:
             async for dialog in client.iter_dialogs():
-                if not SAVE_CAT_STATUS["scanning"]:
+                if not _stat(uid).get("scanning"):
                     break
                 if dialog.is_group:
                     try:
                         messages = await client.get_messages(dialog.id, limit=15)
                         for msg in messages or []:
                             if _has_rescue(msg):
-                                await _try_rescue(client, dialog.id, msg)
+                                await _try_rescue(client, dialog.id, msg, uid=uid)
                     except Exception:
                         pass
             await asyncio.sleep(20)
@@ -227,18 +264,21 @@ def register(client) -> None:
     _ep = _re.escape(config.PREFIX)
     p = config.PREFIX
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}نجات پیشی\s*(روشن|خاموش)$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}نجات پیشی\s*(روشن|خاموش)$"))  # noqa: F811
     async def toggle_save_cat(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         from bot.database import set_save_cat_active
+        s = _stat(me.id)
         state = event.pattern_match.group(1)
         if state == "روشن":
-            SAVE_CAT_STATUS["active"] = True
+            s["active"] = True
             await set_save_cat_active(me.id, 1)
+            _sync_legacy(me.id)
             await event.edit("✅ **نجات پیشی روشن شد.** از این به بعد گربه‌ها رو نجات می‌دم!")
         else:
-            SAVE_CAT_STATUS["active"] = False
+            s["active"] = False
             await set_save_cat_active(me.id, 0)
+            _sync_legacy(me.id)
             await event.edit("❌ **نجات پیشی خاموش شد.**")
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:اعلان|اعلام) نجات پیشی\s*(روشن|خاموش)$"))
@@ -248,7 +288,8 @@ def register(client) -> None:
         state = event.pattern_match.group(1)
         on = 1 if state == "روشن" else 0
         await set_save_cat_announce(me.id, on)
-        SAVE_CAT_STATUS["announce"] = bool(on)
+        _stat(me.id)["announce"] = bool(on)
+        _sync_legacy(me.id)
         if on:
             await event.edit("✅ **اعلام نجات روشن شد.** هر پیشی که نجات بدم توی Saved Messages اعلام می‌شه.")
         else:
@@ -259,48 +300,104 @@ def register(client) -> None:
         global GLOBAL_SCAN_TASK
         me = await client.get_me()
         from bot.database import set_save_cat_scanning, set_save_cat_active
-        SAVE_CAT_STATUS["scanning"] = True
-        SAVE_CAT_STATUS["active"] = True
+        s = _stat(me.id)
+        s["scanning"] = True
+        s["active"] = True
         await set_save_cat_scanning(me.id, 1)
         await set_save_cat_active(me.id, 1)
+        _sync_legacy(me.id)
         await event.edit("⌛ **اسکنر سراسری روشن شد.** از این به بعد به صورت دائمی تمام گروه‌ها رو چک می‌کنم.")
-        if GLOBAL_SCAN_TASK and not GLOBAL_SCAN_TASK.done():
-            GLOBAL_SCAN_TASK.cancel()
-        GLOBAL_SCAN_TASK = asyncio.create_task(global_scan_loop(client))
+        old = _GLOBAL_SCAN_TASKS.pop(int(me.id), None)
+        if old and not old.done():
+            try:
+                old.cancel()
+            except Exception:
+                pass
+        task = asyncio.create_task(global_scan_loop(client, me.id))
+        _GLOBAL_SCAN_TASKS[int(me.id)] = task
+        GLOBAL_SCAN_TASK = task  # legacy alias
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}توقف نجات سراسری$"))
     async def stop_global_scan(event: events.NewMessage.Event) -> None:
         global GLOBAL_SCAN_TASK
-        SAVE_CAT_STATUS["scanning"] = False
         try:
             me = await client.get_me()
             from bot.database import set_save_cat_scanning
+            _stat(me.id)["scanning"] = False
+            _sync_legacy(me.id)
             await set_save_cat_scanning(me.id, 0)
+            task = _GLOBAL_SCAN_TASKS.pop(int(me.id), None)
+            if task and not task.done():
+                try:
+                    task.cancel()
+                except Exception:
+                    pass
+            GLOBAL_SCAN_TASK = None
         except Exception:
             pass
-        if GLOBAL_SCAN_TASK and not GLOBAL_SCAN_TASK.done():
-            GLOBAL_SCAN_TASK.cancel()
         await event.edit("OK stopped global scan")
 
     async def _restore():
+        for _ in range(90):
+            try:
+                if client.is_connected():
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(1)
         try:
             me = await client.get_me()
-            from bot.database import get_save_cat_active, get_save_cat_announce, set_save_cat_scanning
-            SAVE_CAT_STATUS["active"] = await get_save_cat_active(me.id)
-            SAVE_CAT_STATUS["announce"] = await get_save_cat_announce(me.id)
-            # Do not silently restart a persisted all-chat scanner after a process restart.
-            SAVE_CAT_STATUS["scanning"] = False
-            await set_save_cat_scanning(me.id, 0)
-            print("[SAVE CAT] automatic global scan restore disabled; explicit command required")
+            uid = int(me.id)
+            if uid in _RESTORE_STARTED:
+                return
+            _RESTORE_STARTED.add(uid)
+            from bot.database import (
+                get_save_cat_active, get_save_cat_announce,
+                get_save_cat_scanning, set_save_cat_scanning,
+            )
+            s = _stat(uid)
+            s["active"] = await get_save_cat_active(uid)
+            s["announce"] = await get_save_cat_announce(uid)
+            # Try to resume a persisted global scan; fallback gracefully.
+            try:
+                _was_scanning = await get_save_cat_scanning(uid)
+            except Exception:
+                _was_scanning = 0
+            if _was_scanning:
+                s["scanning"] = True
+                old = _GLOBAL_SCAN_TASKS.pop(uid, None)
+                if old and not old.done():
+                    try:
+                        old.cancel()
+                    except Exception:
+                        pass
+                _GLOBAL_SCAN_TASKS[uid] = asyncio.create_task(global_scan_loop(client, uid))
+                print(f"[SAVE CAT] resumed global scan for uid={uid}")
+            else:
+                s["scanning"] = False
+                try:
+                    await set_save_cat_scanning(uid, 0)
+                except Exception:
+                    pass
+            _sync_legacy(uid)
+            print(f"[SAVE CAT] restore done for uid={uid} (active={s['active']}, announce={s['announce']}, scanning={s['scanning']})")
         except Exception as exc:
             print(f"[SAVE CAT] restore error: {exc}")
     asyncio.create_task(_restore())
 
     async def _handle_cat_message(event):
         try:
-            if await _confirm_rescue_success(client, event):
+            try:
+                me = await client.get_me()
+                _uid = int(me.id)
+            except Exception:
+                _uid = None
+            if _uid is None:
                 return
-            if not (SAVE_CAT_STATUS.get("active") or SAVE_CAT_STATUS.get("scanning")):
+            if await _confirm_rescue_success(client, event, uid=_uid):
+                return
+            s = _stat(_uid)
+            if not (s.get("active") or s.get("scanning")):
                 return
             msg = event.message
             if msg is None:
@@ -340,7 +437,7 @@ def register(client) -> None:
                     return
 
             print(f"[SAVE CAT] proceeding to rescue: chat={event.chat_id} msg_id={msg.id}")
-            await _try_rescue(client, event.chat_id, msg)
+            await _try_rescue(client, event.chat_id, msg, uid=_uid)
         except Exception as exc:
             print(f"[SAVE CAT] handler error: {type(exc).__name__}: {exc}")
 

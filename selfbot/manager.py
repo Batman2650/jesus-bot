@@ -409,26 +409,37 @@ async def stop_user_client(user_id):
             pass
         try:
             from selfbot.plugins.tabchi import _RUNNING as _TABCHI
-            # tabchi keys are id(client), so we cancel those whose client matches
-            for key in list(_TABCHI.keys()):
-                if client is not None and key == id(client):
-                    t = _TABCHI.pop(key, None)
-                    if t and not t.done():
-                        t.cancel()
+            # tabchi keys are now uid (user_id), not id(client)
+            t = _TABCHI.pop(int(user_id), None)
+            if t and not t.done():
+                try:
+                    t.cancel()
+                except Exception:
+                    pass
+            # Belt + suspenders: also cancel any stale tasks keyed by id(client)
+            if client is not None:
+                stale = _TABCHI.pop(id(client), None)
+                if stale and not stale.done():
+                    try:
+                        stale.cancel()
+                    except Exception:
+                        pass
         except Exception:
             pass
         try:
             from selfbot.plugins.fishing import FISHING_TASKS as _FISH
-            from bot.database import get_all_fishing_active_users as _gf
-            for fu in await _gf():
-                if fu['user_id'] == user_id:
-                    try:
-                        cid = int(fu['meow_chat_id'])
-                    except (TypeError, ValueError):
-                        continue
-                    ft = _FISH.pop(cid, None)
+            # New keys are (uid, chat_id) tuples. Cancel all belonging to this user.
+            for _k in list(_FISH.keys()):
+                if isinstance(_k, tuple) and len(_k) == 2 and int(_k[0]) == int(user_id):
+                    ft = _FISH.pop(_k, None)
                     if ft and not ft.done():
-                        ft.cancel()
+                        try:
+                            ft.cancel()
+                        except Exception:
+                            pass
+                elif not isinstance(_k, tuple):
+                    # legacy int key — cannot attribute, skip
+                    pass
         except Exception:
             pass
         try:
@@ -447,16 +458,15 @@ async def stop_user_client(user_id):
             pass
         try:
             from selfbot.plugins.fridge import FRIDGE_TASKS as _FR
-            from bot.database import get_all_fridge_active_users as _gfr
-            for fu in await _gfr():
-                if fu['user_id'] == user_id:
-                    try:
-                        fcid = int(fu['meow_chat_id'])
-                    except (TypeError, ValueError):
-                        continue
-                    ft = _FR.pop(fcid, None)
+            # New keys are (uid, chat_id) tuples. Cancel all for this user.
+            for _k in list(_FR.keys()):
+                if isinstance(_k, tuple) and len(_k) == 2 and int(_k[0]) == int(user_id):
+                    ft = _FR.pop(_k, None)
                     if ft and not ft.done():
-                        ft.cancel()
+                        try:
+                            ft.cancel()
+                        except Exception:
+                            pass
         except Exception:
             pass
         try:
