@@ -76,48 +76,89 @@ Bot.answer_callback_query = _tracked_bot_answer_cb  # type: ignore[assignment]
 
 
 class _CallbackSafetyMiddleware(BaseMiddleware):
+    """Guarantee every callback gets answered exactly once.
+
+    No retry (retries caused double-execution and stuck queries).
+    If a handler raises, we log and answer with a clear alert so the
+    user is never stuck on a spinner. The exception is NOT re-raised —
+    one bad handler must never poison the whole event loop.
+    """
+
     async def __call__(self, handler, event, data):
         try:
             _CB_ANSWERED.set(False)
         except Exception:
             pass
-        last_err = None
-        for _attempt in range(2):
-            try:
-                await handler(event, data)
-                last_err = None
-                break
-            except Exception as _e:  # noqa: BLE001
-                last_err = _e
-                logging.exception(
-                    f"[CB] handler crash (attempt {_attempt+1}/2) data={getattr(event, 'data', '?')!r}: {_e}"
-                )
-                if _attempt == 0:
-                    try:
-                        await asyncio.sleep(0.2)
-                    except Exception:
-                        pass
-                    continue
-        # Always guarantee the callback is answered so the UI never hangs.
+        handler_err = None
         try:
-            already = _CB_ANSWERED.get()
-        except Exception:
-            already = False
-        if not already:
+            return await handler(event, data)
+        except Exception as _e:  # noqa: BLE001
+            handler_err = _e
+            logging.exception(
+                f"[CB] handler crash data={getattr(event, 'data', '?')!r}: {_e}"
+            )
+        finally:
             try:
-                if last_err is not None:
-                    await event.answer(
-                        f"⚠️ خطا رخ داد. دوباره امتحان کن.\n({str(last_err)[:120]})",
-                        show_alert=True,
-                    )
-                else:
-                    await event.answer()
+                already = _CB_ANSWERED.get()
             except Exception:
-                pass
+                already = False
+            if not already:
+                try:
+                    if handler_err is not None:
+                        await event.answer(
+                            f"⚠️ خطا رخ داد ({type(handler_err).__name__}). لطفاً دوباره امتحان کن.",
+                            show_alert=True,
+                        )
+                    else:
+                        await event.answer()
+                except Exception:
+                    pass
         return None
 
 
 dp.callback_query.outer_middleware(_CallbackSafetyMiddleware())
+
+
+# ── Global error handler (all non-callback updates) ─────────────
+# If a handler raises (e.g. DB quota exhausted), the user gets a
+# clear message instead of silence.
+try:
+    from aiogram.types.error_event import ErrorEvent as _ErrorEvent
+
+    @dp.errors()
+    async def _global_error_handler(event: _ErrorEvent) -> bool:
+        try:
+            exc = event.exception
+            update = event.update
+            logging.exception(f"[GLOBAL] update handler crashed: {type(exc).__name__}: {exc}")
+            # Try to surface the error to the user
+            msg = None
+            if update.message is not None:
+                msg = update.message
+            elif update.callback_query is not None and update.callback_query.message is not None:
+                msg = update.callback_query.message
+            if msg is not None:
+                try:
+                    from bot.database import DBQuotaExceeded as _DBQ
+                    if isinstance(exc, _DBQ) or "quota" in str(exc).lower():
+                        await msg.answer(
+                            "🚨 <b>دیتابیس در دسترس نیست</b>\n\n"
+                            "سهمیهٔ Neon تمام شده یا موقتاً قطع است. "
+                            "ربات به‌زودی خودکار وصل می‌شود.",
+                            parse_mode="HTML",
+                        )
+                    else:
+                        await msg.answer(
+                            f"⚠️ خطای موقت رخ داد. دوباره تلاش کن.\n(<code>{type(exc).__name__}</code>)",
+                            parse_mode="HTML",
+                        )
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return True
+except Exception as _eh:
+    logging.warning(f"[GLOBAL] error handler install failed: {_eh}")
 
 
 def _strip_live_buttons(kb):

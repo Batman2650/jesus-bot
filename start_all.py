@@ -82,8 +82,53 @@ async def start_web_server():
     async def handle(request):
         return web.Response(text="Jesus Self Bot is alive!")
 
+    async def handle_health(request):
+        """Detailed health check: DB, poll lock, uptime."""
+        import time as _t
+        payload = {
+            "status": "ok",
+            "build": BUILD_TAG,
+            "commit": (os.getenv("RENDER_GIT_COMMIT") or "")[:9],
+            "time": int(_t.time()),
+            "checks": {},
+        }
+        # DB check
+        try:
+            from bot.database import pool as _pool, get_db_size_report, _fmt_bytes
+            if _pool is None:
+                payload["checks"]["db"] = {"ok": False, "reason": "pool_not_initialised"}
+            else:
+                # Cheap query to confirm connection
+                async with _pool.acquire() as _c:
+                    _v = await _c.fetchval("SELECT 1")
+                payload["checks"]["db"] = {"ok": bool(_v == 1)}
+                try:
+                    _rep = await get_db_size_report()
+                    payload["checks"]["db_size"] = {
+                        "total": _fmt_bytes(_rep["total_bytes"]),
+                        "rows": _rep["counts"],
+                    }
+                except Exception:
+                    pass
+        except Exception as _de:
+            payload["checks"]["db"] = {"ok": False, "error": type(_de).__name__, "msg": str(_de)[:200]}
+            payload["status"] = "degraded"
+        # Management bot check
+        try:
+            payload["checks"]["mgmt_bot"] = {"ok": bool(HAS_MGMT)}
+            if not HAS_MGMT:
+                payload["status"] = "degraded"
+        except Exception:
+            pass
+        try:
+            return web.json_response(payload)
+        except Exception:
+            import json as _json
+            return web.Response(text=_json.dumps(payload), content_type="application/json")
+
     app = web.Application()
     app.router.add_get('/', handle)
+    app.router.add_get('/health', handle_health)
     runner = web.AppRunner(app)
     await runner.setup()
     import os
