@@ -12,12 +12,18 @@ except ImportError:
 # Generate a key (in production, keep this in .env)
 def _derive_stable_key() -> str:
     """Derive a stable Fernet key from an env-based secret so sessions survive restarts
-    even when ENCRYPTION_KEY is not explicitly set."""
+    even when ENCRYPTION_KEY is not explicitly set.
+
+    IMPORTANT: DATABASE_URL is INTENTIONALLY excluded from the seed chain.
+    Previously, if a user migrated to a new Postgres without setting an
+    explicit ENCRYPTION_KEY, the derived key changed silently and ALL sessions
+    became undecryptable — looking like "session revoked" for every user.
+    Seed only from env that never changes across DB migrations.
+    """
     import hashlib, base64
     seed = (os.getenv("ENCRYPTION_KEY_SEED")
             or os.getenv("BOT_TOKEN")
             or os.getenv("SESSION_STRING")
-            or os.getenv("DATABASE_URL")
             or "jesus-self-default")
     digest = hashlib.sha256(seed.encode("utf-8")).digest()
     return base64.urlsafe_b64encode(digest).decode()
@@ -175,6 +181,11 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_name TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_text TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_targets TEXT')
+            # Session invalidation marker: set when decryption fails or session
+            # is truly revoked. Panel shows a re-login prompt; manager_loop skips
+            # users flagged here to avoid log/CPU spam.
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid INTEGER DEFAULT 0')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid_reason TEXT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS global_settings (
                     key TEXT PRIMARY KEY,
@@ -258,12 +269,21 @@ async def get_decrypted_session(user_id):
             try:
                 return cipher_suite.decrypt(row['session_string'].encode()).decode()
             except Exception as dec_exc:
-                # Most common cause: ENCRYPTION_KEY changed (env not set -> temp key generated)
-                print(f"[DB] session decrypt failed for {user_id} ({type(dec_exc).__name__}); user must re-login. "
-                      f"Set a STABLE ENCRYPTION_KEY env on Render to prevent this.")
+                # Most common cause: ENCRYPTION_KEY changed (e.g. DATABASE_URL
+                # changed after DB migration → derived seed changed silently).
+                # The session can never be decrypted again — flag it so manager
+                # stops retrying and panel tells user to re-login.
+                print(f"[DB] session decrypt failed for {user_id} ({type(dec_exc).__name__}); flagging for re-login")
+                try:
+                    await mark_session_invalid(user_id, f"decrypt_failed:{type(dec_exc).__name__}")
+                except Exception:
+                    pass
                 try:
                     async with pool.acquire() as c2:
-                        await c2.execute('UPDATE users SET is_active = 0 WHERE user_id = $1', user_id)
+                        await c2.execute(
+                            'UPDATE users SET is_active = 0, session_string = NULL WHERE user_id = $1',
+                            user_id,
+                        )
                 except Exception:
                     pass
                 _invalidate_cache(user_id)
@@ -275,6 +295,44 @@ async def set_user_phone(user_id, phone):
     async with pool.acquire() as conn:
         await conn.execute('UPDATE users SET phone_number = $1 WHERE user_id = $2', phone, user_id)
     _invalidate_cache(user_id)
+
+
+async def mark_session_invalid(user_id, reason):
+    """Flag a user's session as unusable. Stops manager_loop from retrying
+    forever and shows a clear re-login prompt in the panel."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid INTEGER DEFAULT 0')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid_reason TEXT')
+        await conn.execute(
+            'UPDATE users SET session_invalid = 1, session_invalid_reason = $1 WHERE user_id = $2',
+            str(reason)[:300], user_id,
+        )
+    _invalidate_cache(user_id)
+
+
+async def clear_session_invalid(user_id):
+    """Clear the invalid-session flag (called after a successful re-login)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid INTEGER DEFAULT 0')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid_reason TEXT')
+        await conn.execute(
+            'UPDATE users SET session_invalid = 0, session_invalid_reason = NULL WHERE user_id = $1',
+            user_id,
+        )
+    _invalidate_cache(user_id)
+
+
+async def is_session_invalid(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid INTEGER DEFAULT 0')
+            row = await conn.fetchrow('SELECT session_invalid FROM users WHERE user_id = $1', user_id)
+            return bool(row and row['session_invalid'])
+        except Exception:
+            return False
 
 async def get_yaqoot(user_id):
     import time

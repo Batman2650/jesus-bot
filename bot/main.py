@@ -2823,7 +2823,19 @@ async def build_manage_text(user_id):
                 live_client = False
     except Exception:
         pass
-    if db_active and live_client:
+    # Check if the session is flagged as permanently invalid (needs re-login).
+    _session_invalid = False
+    try:
+        from bot.database import is_session_invalid as _isi
+        _session_invalid = await _isi(user_id)
+    except Exception:
+        pass
+    if _session_invalid:
+        status_text = (
+            "🔴 <b>سشن شما باطل شده است</b>\n"
+            "لطفاً از منوی «✨ ساخت سلف» دوباره لاگین کن."
+        )
+    elif db_active and live_client:
         status_text = "🟢 سلف شما روشن و متصل است"
     elif db_active and not live_client:
         status_text = "🟡 سلف در حال اتصال/بازیابی..."

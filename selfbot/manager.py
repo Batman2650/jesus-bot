@@ -253,10 +253,22 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
     if not session_string:
         LAST_START_ERRORS[user_id] = "سشن خالی است (دوباره «✨ ساخت سلف» را انجام دهید)"
         log.warning(f"Skip starting selfbot for user {user_id}: empty session (user must re-login)")
-        # Do NOT deactivate the user; they may still want to see the panel and
-        # recharge, and the next manager_loop pass will retry once a session
-        # exists. Deactivation here was a silent auto-off.
+        try:
+            from bot.database import mark_session_invalid as _msi
+            await _msi(user_id, "empty_session")
+        except Exception:
+            pass
         return
+    # Skip users already flagged as requiring re-login — avoids retry spam and
+    # wasted Telegram auth calls every manager_loop cycle.
+    try:
+        from bot.database import is_session_invalid as _isi
+        if await _isi(user_id):
+            LAST_START_ERRORS[user_id] = "سشن باطل — از منوی «✨ ساخت سلف» دوباره لاگین کن"
+            log.info(f"Skip starting selfbot for user {user_id}: session flagged invalid")
+            return
+    except Exception:
+        pass
     try:
         client = build_client(session_string)
     except Exception as build_err:
@@ -329,6 +341,12 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
                 "راه‌حل: از منوی «✨ ساخت سلف» دوباره لاگین کن."
             )
             log.error(f"[START] all 3 retries failed for {user_id} — session truly revoked")
+            # Mark as invalid so we don't spam Telegram on every cycle.
+            try:
+                from bot.database import mark_session_invalid as _msi
+                await _msi(user_id, "revoked_after_3_retries")
+            except Exception:
+                pass
             try:
                 from bot.database import release_selfbot as _rel
                 await _rel(user_id, HOST_ID)
@@ -371,6 +389,12 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
         # Clear stale error so the panel shows 🟢 (this was the cause of persistent
         # yellow: LAST_START_ERRORS from an old failed attempt stayed forever).
         LAST_START_ERRORS.pop(user_id, None)
+        # Clear invalid flag — successful start means session is healthy.
+        try:
+            from bot.database import clear_session_invalid as _csi
+            await _csi(user_id)
+        except Exception:
+            pass
         log.info(f"Started selfbot for user {user_id}")
         WATCHDOG_TASKS[user_id] = asyncio.create_task(_watch_client(user_id, client))
     except Exception as e:
