@@ -160,12 +160,23 @@ async def init_db():
                 )
             except Exception:
                 pass
-            # Drop the legacy per-user thumbnail columns (never used, just wasted bytes).
-            try:
-                await conn.execute('ALTER TABLE users DROP COLUMN IF EXISTS panel_thumb_template')
-                await conn.execute('ALTER TABLE users DROP COLUMN IF EXISTS panel_thumb_circle')
-            except Exception:
-                pass
+            # ── Slim the schema: heavy/migrated columns live in local_store ──
+            # Dropping them reclaims Neon storage. All feature code now reads
+            # from bot/local_store.py instead.
+            for _col in (
+                'panel_thumb_template', 'panel_thumb_circle',
+                'tabchi_banner_b64', 'tabchi_banner_kind',
+                'tabchi_banner_name', 'tabchi_banner_text',
+            ):
+                try:
+                    await conn.execute(f'ALTER TABLE users DROP COLUMN IF EXISTS {_col}')
+                except Exception:
+                    pass
+            for _tbl in ('enemies', 'curses'):
+                try:
+                    await conn.execute(f'DROP TABLE IF EXISTS {_tbl}')
+                except Exception:
+                    pass
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
@@ -905,50 +916,60 @@ async def is_muted(user_id, target_id):
     return target_id in m
 
 
+# ── Enemies & curses: stored in local JSON store (lists = better local than DB) ──
 async def add_enemy(user_id, enemy_id, enemy_name):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('''
-            INSERT INTO enemies (user_id, enemy_id, enemy_name) VALUES ($1, $2, $3)
-            ON CONFLICT (user_id, enemy_id) DO UPDATE SET enemy_name = $3
-        ''', user_id, enemy_id, enemy_name)
+    from bot import local_store as _ls
+    key = f"enemies:{user_id}"
+    items = await _ls.get(key, []) or []
+    for it in items:
+        if str(it.get('id')) == str(enemy_id):
+            it['name'] = enemy_name
+            await _ls.set(key, items)
+            return
+    items.append({'id': str(enemy_id), 'name': enemy_name})
+    await _ls.set(key, items)
 
 async def remove_enemy(user_id, enemy_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('DELETE FROM enemies WHERE user_id = $1 AND enemy_id = $2', user_id, enemy_id)
+    from bot import local_store as _ls
+    key = f"enemies:{user_id}"
+    items = await _ls.get(key, []) or []
+    items = [it for it in items if str(it.get('id')) != str(enemy_id)]
+    await _ls.set(key, items)
 
 async def get_enemies(user_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        return await conn.fetch('SELECT enemy_id, enemy_name FROM enemies WHERE user_id = $1 ORDER BY created_at DESC', user_id)
+    """Return a list of dict-like rows with ['enemy_id'] and ['enemy_name']."""
+    from bot import local_store as _ls
+    items = await _ls.get(f"enemies:{user_id}", []) or []
+    # Reverse-insert order mimics DESC by created_at
+    return [{'enemy_id': it.get('id'), 'enemy_name': it.get('name')} for it in reversed(items)]
 
 async def is_enemy(user_id, enemy_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT 1 FROM enemies WHERE user_id = $1 AND enemy_id = $2', user_id, enemy_id)
-        return row is not None
+    from bot import local_store as _ls
+    items = await _ls.get(f"enemies:{user_id}", []) or []
+    return any(str(it.get('id')) == str(enemy_id) for it in items)
+
 
 async def add_curse(user_id, text):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO curses (user_id, text) VALUES ($1, $2)', user_id, text)
+    from bot import local_store as _ls
+    key = f"curses:{user_id}"
+    items = await _ls.get(key, []) or []
+    items.append(text)
+    await _ls.set(key, items)
 
 async def get_curses(user_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        rows = await conn.fetch('SELECT text FROM curses WHERE user_id = $1', user_id)
-        return [r['text'] for r in rows]
+    from bot import local_store as _ls
+    return await _ls.get(f"curses:{user_id}", []) or []
 
 async def remove_curse(user_id, text):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('DELETE FROM curses WHERE user_id = $1 AND text = $2', user_id, text)
+    from bot import local_store as _ls
+    key = f"curses:{user_id}"
+    items = await _ls.get(key, []) or []
+    items = [t for t in items if t != text]
+    await _ls.set(key, items)
 
 async def clear_curses(user_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('DELETE FROM curses WHERE user_id = $1', user_id)
+    from bot import local_store as _ls
+    await _ls.set(f"curses:{user_id}", [])
 
 
 
@@ -1025,38 +1046,28 @@ async def get_tabchi_target_title(user_id):
         row = await conn.fetchrow('SELECT tabchi_target_title FROM users WHERE user_id = $1', user_id)
         return row['tabchi_target_title'] if row and row['tabchi_target_title'] else "تنظیم نشده"
 
+# ── Tabchi banner: stored in local JSON store (base64 = too bulky for Neon) ──
 async def set_tabchi_banner(user_id, b64, kind, name, text):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute(
-            'UPDATE users SET tabchi_banner_b64 = $1, tabchi_banner_kind = $2, tabchi_banner_name = $3, tabchi_banner_text = $4 WHERE user_id = $5',
-            b64, kind, name, text, user_id,
-        )
+    from bot import local_store as _ls
+    await _ls.set(f"banner:{user_id}", {
+        "b64": b64, "kind": kind, "name": name, "text": text,
+    })
 
 async def clear_tabchi_banner(user_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute(
-            'UPDATE users SET tabchi_banner_b64 = NULL, tabchi_banner_kind = NULL, tabchi_banner_name = NULL, tabchi_banner_text = NULL WHERE user_id = $1',
-            user_id,
-        )
+    from bot import local_store as _ls
+    await _ls.delete(f"banner:{user_id}")
 
 async def get_tabchi_banner(user_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            'SELECT tabchi_banner_b64, tabchi_banner_kind, tabchi_banner_name, tabchi_banner_text FROM users WHERE user_id = $1',
-            user_id,
-        )
-        if not row or not row['tabchi_banner_b64']:
-            return None
-        return {
-            'b64': row['tabchi_banner_b64'],
-            'kind': row['tabchi_banner_kind'] or 'photo',
-            'name': row['tabchi_banner_name'],
-            'text': row['tabchi_banner_text'],
-        }
+    from bot import local_store as _ls
+    data = await _ls.get(f"banner:{user_id}")
+    if not data or not data.get("b64"):
+        return None
+    return {
+        'b64': data.get('b64'),
+        'kind': data.get('kind') or 'photo',
+        'name': data.get('name'),
+        'text': data.get('text'),
+    }
 
 
 def _gen_target_code(chat_id: str) -> str:
@@ -1129,38 +1140,27 @@ async def clear_tabchi_targets(user_id):
     await set_tabchi_targets(user_id, [])
 
 
+# ── Panel thumbnails: local store (base64 was bloating Neon) ──
 async def set_panel_thumb_template(user_id, b64):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute('UPDATE users SET panel_thumb_template = $1 WHERE user_id = $2', b64, user_id)
-
+    from bot import local_store as _ls
+    await _ls.set(f"thumb_tpl:{user_id}", b64)
 
 async def get_panel_thumb_template(user_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT panel_thumb_template FROM users WHERE user_id = $1', user_id)
-        return row['panel_thumb_template'] if row and row['panel_thumb_template'] else None
-
+    from bot import local_store as _ls
+    return await _ls.get(f"thumb_tpl:{user_id}")
 
 async def clear_panel_thumb_template(user_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('UPDATE users SET panel_thumb_template = NULL WHERE user_id = $1', user_id)
-
+    from bot import local_store as _ls
+    await _ls.delete(f"thumb_tpl:{user_id}")
 
 async def set_panel_thumb_circle(user_id, circle):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute('UPDATE users SET panel_thumb_circle = $1 WHERE user_id = $2', circle, user_id)
-
+    from bot import local_store as _ls
+    await _ls.set(f"thumb_circ:{user_id}", circle)
 
 async def get_panel_thumb_circle(user_id):
-    await init_db()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT panel_thumb_circle FROM users WHERE user_id = $1', user_id)
-        return row['panel_thumb_circle'] if row and row['panel_thumb_circle'] else '0.5,0.5,0.28'
+    from bot import local_store as _ls
+    val = await _ls.get(f"thumb_circ:{user_id}")
+    return val if val else '0.5,0.5,0.28'
 
 
 async def set_global_setting(key, value):

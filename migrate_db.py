@@ -33,7 +33,8 @@ MIGRATE_COLUMNS = [
     "panel_chat_id", "panel_thumb_template", "panel_thumb_circle",
     "tabchi_active", "tabchi_text", "tabchi_interval",
     "tabchi_target", "tabchi_target_title", "tabchi_targets",
-    "tabchi_banner_b64", "tabchi_banner_kind",
+    # NOTE: tabchi_banner_* columns were moved to local_store — removed from migration list
+        # "tabchi_banner_b64", "tabchi_banner_kind",
     "tabchi_banner_name", "tabchi_banner_text",
     "ocean_active", "ocean_enabled", "ocean_target_chat_id", "ocean_target_chat_title",
 ]
