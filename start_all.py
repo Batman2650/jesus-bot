@@ -78,6 +78,88 @@ async def billing_loop():
         except Exception as e:
             log.error(f"Billing loop error: {e}")
 
+async def db_maintenance_loop():
+    """Hourly housekeeping so Neon never fills up quickly.
+
+    Runs:
+      - Delete expired premium_resend rows (TTL 5m)
+      - Delete expired secure_msgs rows (TTL 24h)
+      - Trim tabchi_last_send/password reset metadata older than 90d
+      - VACUUM ANALYZE (keeps planner fast, reclaims dead tuples)
+      - Warn admin when DB size crosses thresholds
+    """
+    import asyncio as _aio
+    _db_size_warned = {"500": False, "400": False, "300": False, "250": False}
+    await _aio.sleep(120)  # wait for DB to be up
+    while True:
+        try:
+            from bot.database import (
+                init_db, pool as _pool, get_db_size_report, _fmt_bytes,
+            )
+            await init_db()
+            if _pool is None:
+                await _aio.sleep(600)
+                continue
+            async with _pool.acquire() as _c:
+                # TTL cleanups (safe to run repeatedly)
+                try:
+                    _del1 = await _c.execute(
+                        "DELETE FROM premium_resend WHERE created_at < NOW() - INTERVAL '5 minutes'"
+                    )
+                except Exception:
+                    _del1 = None
+                try:
+                    _del2 = await _c.execute(
+                        "DELETE FROM secure_msgs WHERE created_at < NOW() - INTERVAL '24 hours'"
+                    )
+                except Exception:
+                    _del2 = None
+                try:
+                    _del3 = await _c.execute(
+                        "UPDATE users SET tabchi_last_send = NULL "
+                        "WHERE tabchi_last_send IS NOT NULL AND last_deduction < NOW() - INTERVAL '90 days'"
+                    )
+                except Exception:
+                    _del3 = None
+                log.info(
+                    f"[DB-MAINT] cleanup: premium={_del1} secure={_del2} tabchi_old={_del3}"
+                )
+                # Reclaim dead tuples on the busiest small tables
+                for _tbl in ("users", "premium_emoji_map", "enemies", "curses", "secure_msgs", "premium_resend"):
+                    try:
+                        await _c.execute(f"VACUUM ANALYZE {_tbl}")
+                    except Exception as _ve:
+                        log.debug(f"[DB-MAINT] vacuum {_tbl}: {_ve}")
+            # Size report + warning thresholds
+            try:
+                _rep = await get_db_size_report()
+                _mb = _rep["total_bytes"] / (1024 * 1024)
+                log.info(f"[DB-MAINT] current DB size: {_fmt_bytes(_rep['total_bytes'])}")
+                for _limit, _flag in (("250", 250), ("300", 300), ("400", 400), ("500", 500)):
+                    if _mb >= _flag and not _db_size_warned[_limit]:
+                        _db_size_warned[_limit] = True
+                        try:
+                            from bot.main import bot as _mbot, ADMIN_ID as _aid
+                            if _aid:
+                                await _mbot.send_message(
+                                    _aid,
+                                    f"⚠️ **هشدار حافظه دیتابیس**\n\n"
+                                    f"حجم فعلی: `{_fmt_bytes(_rep['total_bytes'])}`\n"
+                                    f"به آستانهٔ `{_limit} MB` رسیدی.\n\n"
+                                    f"💡 راه‌حل: `/db` را بزن، سپس یا پلن Neon را ارتقا بده یا `DB_FALLBACK_URL` را ست کن.",
+                                    parse_mode="Markdown",
+                                )
+                        except Exception:
+                            pass
+            except Exception as _se:
+                log.debug(f"[DB-MAINT] size check failed: {_se}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as _e:
+            log.warning(f"[DB-MAINT] cycle error: {type(_e).__name__}: {_e}")
+        await _aio.sleep(3600)  # hourly
+
+
 async def start_web_server():
     async def handle(request):
         return web.Response(text="Jesus Self Bot is alive!")
@@ -308,6 +390,7 @@ async def run_all():
     if ROLE in ("all", "manage"):
         tasks.append(polling_forever())
         tasks.append(safe_loop(billing_loop, "billing_loop"))
+        tasks.append(safe_loop(db_maintenance_loop, "db_maintenance_loop"))
         # osint uses the admin client; only meaningful on the management host
         tasks.append(safe_loop(osint_processor, "osint_processor"))
         # Optional dedicated inline-only bot for premium emoji resends.
