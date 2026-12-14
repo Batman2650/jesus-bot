@@ -138,13 +138,15 @@ async def init_db():
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_interval TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_target TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_target_title TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_b64 TEXT')
+            # Tabchi banner is stored as a MESSAGE REFERENCE in Saved Messages
+            # (chat_id + msg_id). The image bytes NEVER touch Neon. Only tiny
+            # integers + short caption are persisted.
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_msg_id BIGINT')
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_msg_chat BIGINT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_kind TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_name TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_text TEXT')
             await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_targets TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_thumb_template TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_thumb_circle TEXT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS global_settings (
                     key TEXT PRIMARY KEY,
@@ -160,21 +162,15 @@ async def init_db():
                 )
             except Exception:
                 pass
-            # ── Slim the schema: heavy/migrated columns live in local_store ──
-            # Dropping them reclaims Neon storage. All feature code now reads
-            # from bot/local_store.py instead.
+            # ── Slim the schema: ONLY the base64 image columns are dropped ──
+            # Essential user data (enemies, curses, banner message-ref, all
+            # settings) stays in Neon. The legacy base64 blob column goes away.
             for _col in (
                 'panel_thumb_template', 'panel_thumb_circle',
-                'tabchi_banner_b64', 'tabchi_banner_kind',
-                'tabchi_banner_name', 'tabchi_banner_text',
+                'tabchi_banner_b64',
             ):
                 try:
                     await conn.execute(f'ALTER TABLE users DROP COLUMN IF EXISTS {_col}')
-                except Exception:
-                    pass
-            for _tbl in ('enemies', 'curses'):
-                try:
-                    await conn.execute(f'DROP TABLE IF EXISTS {_tbl}')
                 except Exception:
                     pass
             await conn.execute('''
@@ -916,60 +912,57 @@ async def is_muted(user_id, target_id):
     return target_id in m
 
 
-# ── Enemies & curses: stored in local JSON store (lists = better local than DB) ──
+# ── Enemies & curses: ESSENTIAL user data → live in Neon ──
 async def add_enemy(user_id, enemy_id, enemy_name):
-    from bot import local_store as _ls
-    key = f"enemies:{user_id}"
-    items = await _ls.get(key, []) or []
-    for it in items:
-        if str(it.get('id')) == str(enemy_id):
-            it['name'] = enemy_name
-            await _ls.set(key, items)
-            return
-    items.append({'id': str(enemy_id), 'name': enemy_name})
-    await _ls.set(key, items)
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            INSERT INTO enemies (user_id, enemy_id, enemy_name) VALUES ($1, $2, $3)
+            ON CONFLICT (user_id, enemy_id) DO UPDATE SET enemy_name = $3
+        ''', user_id, enemy_id, enemy_name)
 
 async def remove_enemy(user_id, enemy_id):
-    from bot import local_store as _ls
-    key = f"enemies:{user_id}"
-    items = await _ls.get(key, []) or []
-    items = [it for it in items if str(it.get('id')) != str(enemy_id)]
-    await _ls.set(key, items)
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('DELETE FROM enemies WHERE user_id = $1 AND enemy_id = $2', user_id, enemy_id)
 
 async def get_enemies(user_id):
-    """Return a list of dict-like rows with ['enemy_id'] and ['enemy_name']."""
-    from bot import local_store as _ls
-    items = await _ls.get(f"enemies:{user_id}", []) or []
-    # Reverse-insert order mimics DESC by created_at
-    return [{'enemy_id': it.get('id'), 'enemy_name': it.get('name')} for it in reversed(items)]
+    await init_db()
+    async with pool.acquire() as conn:
+        return await conn.fetch(
+            'SELECT enemy_id, enemy_name FROM enemies WHERE user_id = $1 ORDER BY created_at DESC',
+            user_id,
+        )
 
 async def is_enemy(user_id, enemy_id):
-    from bot import local_store as _ls
-    items = await _ls.get(f"enemies:{user_id}", []) or []
-    return any(str(it.get('id')) == str(enemy_id) for it in items)
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT 1 FROM enemies WHERE user_id = $1 AND enemy_id = $2', user_id, enemy_id,
+        )
+        return row is not None
 
 
 async def add_curse(user_id, text):
-    from bot import local_store as _ls
-    key = f"curses:{user_id}"
-    items = await _ls.get(key, []) or []
-    items.append(text)
-    await _ls.set(key, items)
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO curses (user_id, text) VALUES ($1, $2)', user_id, text)
 
 async def get_curses(user_id):
-    from bot import local_store as _ls
-    return await _ls.get(f"curses:{user_id}", []) or []
+    await init_db()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch('SELECT text FROM curses WHERE user_id = $1', user_id)
+        return [r['text'] for r in rows]
 
 async def remove_curse(user_id, text):
-    from bot import local_store as _ls
-    key = f"curses:{user_id}"
-    items = await _ls.get(key, []) or []
-    items = [t for t in items if t != text]
-    await _ls.set(key, items)
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('DELETE FROM curses WHERE user_id = $1 AND text = $2', user_id, text)
 
 async def clear_curses(user_id):
-    from bot import local_store as _ls
-    await _ls.set(f"curses:{user_id}", [])
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('DELETE FROM curses WHERE user_id = $1', user_id)
 
 
 
@@ -1046,27 +1039,57 @@ async def get_tabchi_target_title(user_id):
         row = await conn.fetchrow('SELECT tabchi_target_title FROM users WHERE user_id = $1', user_id)
         return row['tabchi_target_title'] if row and row['tabchi_target_title'] else "تنظیم نشده"
 
-# ── Tabchi banner: stored in local JSON store (base64 = too bulky for Neon) ──
-async def set_tabchi_banner(user_id, b64, kind, name, text):
-    from bot import local_store as _ls
-    await _ls.set(f"banner:{user_id}", {
-        "b64": b64, "kind": kind, "name": name, "text": text,
-    })
+# ── Tabchi banner: stored as a MESSAGE REFERENCE in Saved Messages ──
+# The image bytes never enter Neon. We only keep a tiny pointer:
+#   (msg_id, msg_chat_id) + kind/name + optional caption text.
+async def set_tabchi_banner_ref(user_id, msg_id, msg_chat, kind, name, text):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await conn.execute(
+            'UPDATE users SET tabchi_banner_msg_id = $1, tabchi_banner_msg_chat = $2, '
+            'tabchi_banner_kind = $3, tabchi_banner_name = $4, tabchi_banner_text = $5 '
+            'WHERE user_id = $6',
+            msg_id, msg_chat, kind, name, text, user_id,
+        )
+
 
 async def clear_tabchi_banner(user_id):
-    from bot import local_store as _ls
-    await _ls.delete(f"banner:{user_id}")
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            'UPDATE users SET tabchi_banner_msg_id = NULL, tabchi_banner_msg_chat = NULL, '
+            'tabchi_banner_kind = NULL, tabchi_banner_name = NULL, tabchi_banner_text = NULL '
+            'WHERE user_id = $1',
+            user_id,
+        )
+
 
 async def get_tabchi_banner(user_id):
-    from bot import local_store as _ls
-    data = await _ls.get(f"banner:{user_id}")
-    if not data or not data.get("b64"):
+    """Return banner metadata OR None.
+
+    Shape: {'msg_id': int|None, 'msg_chat': int|None, 'kind': str,
+            'name': str|None, 'text': str|None}
+    When msg_id is None the caller must fall back to caption-only.
+    """
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT tabchi_banner_msg_id, tabchi_banner_msg_chat, '
+            'tabchi_banner_kind, tabchi_banner_name, tabchi_banner_text '
+            'FROM users WHERE user_id = $1',
+            user_id,
+        )
+    if not row:
+        return None
+    if row['tabchi_banner_msg_id'] is None and not row['tabchi_banner_text']:
         return None
     return {
-        'b64': data.get('b64'),
-        'kind': data.get('kind') or 'photo',
-        'name': data.get('name'),
-        'text': data.get('text'),
+        'msg_id': int(row['tabchi_banner_msg_id']) if row['tabchi_banner_msg_id'] else None,
+        'msg_chat': int(row['tabchi_banner_msg_chat']) if row['tabchi_banner_msg_chat'] else None,
+        'kind': row['tabchi_banner_kind'] or 'photo',
+        'name': row['tabchi_banner_name'],
+        'text': row['tabchi_banner_text'],
     }
 
 

@@ -43,61 +43,70 @@ def _sniff_image_ext(data: bytes):
     return None, None
 
 
-def _decode_banner(banner):
-    try:
-        data = base64.b64decode(banner['b64'])
-        ext, mime = _sniff_image_ext(data)
-        bio = io.BytesIO(data)
-        # Name the buffer so Telethon treats it as an image (photo), not a document.
-        if ext:
-            bio.name = f"banner.{ext}"
-        else:
-            bio.name = banner.get('name') or "banner.bin"
-        return bio, ext is not None
-    except Exception as e:
-        log.debug(f"[tabchi] banner decode: {e}")
-        return None, False
-
-
 async def _send_payload(client, peer, text, banner):
-    """Send either plain text or a banner (image photo / file) with optional caption."""
+    """Send text-only OR re-send the saved banner message + caption.
+
+    The banner is not stored in the DB — only a (msg_id, msg_chat) pointer
+    to a Saved-Messages message that holds the original photo/file. We fetch
+    that message and forward it, so no bytes live in Neon.
+    """
     caption = text or (banner.get('text') if banner else None) or ""
     # Telegram limits photo captions to 1024 chars and document captions to 4096.
-    if banner and banner.get('b64'):
+    if caption and len(caption) > 1024:
+        caption = caption[:1021] + "..."
+
+    if banner and banner.get('msg_id'):
+        _mid = banner['msg_id']
+        _mchat = banner.get('msg_chat')
         try:
-            _raw = base64.b64decode(banner['b64'])
-            _img_ext, _ = _sniff_image_ext(_raw)
-        except Exception:
-            _img_ext = None
-        _limit = 1024 if _img_ext else 4096
-        if caption and len(caption) > _limit:
-            caption = caption[:_limit - 3] + "..."
-    if banner and banner.get('b64'):
-        bio, is_image = _decode_banner(banner)
-        if bio is not None:
-            if is_image:
-                # Always send images as inline photo (JPG/PNG/WEBP), never as a file.
-                try:
-                    await client.send_file(
-                        peer, bio, caption=caption, force_document=False,
-                    )
-                    return True
-                except Exception as e:
-                    log.warning(f"[tabchi] photo send failed, retrying once: {type(e).__name__}: {e}")
+            ref_msg = await client.get_messages(_mchat or "me", ids=_mid)
+        except Exception as e:
+            log.warning(f"[tabchi] banner fetch failed: {type(e).__name__}: {e}")
+            ref_msg = None
+        if ref_msg is None:
+            # Banner message was deleted from Saved Messages by the user.
+            log.warning(f"[tabchi] banner message {_mid} is gone (deleted from Saved Messages)")
+            # Notify the owner so they can re-set it.
+            try:
+                me = await client.get_me()
+                await client.send_message(
+                    me.id,
+                    "⚠️ <b>بنر تبچی پیدا نشد</b>\n\n"
+                    "پیامی که به‌عنوان بنر در Saved Messages ذخیره شده بود پاک شده است. "
+                    "لطفاً دوباره روی عکس موردنظر ریپلای کن و <code>.تنظیم بنر</code> بزن.",
+                    parse_mode="html",
+                )
+            except Exception:
+                pass
+            # Fall back to caption-only so at least something is delivered.
+            if caption:
+                await client.send_message(peer, caption)
+                return True
+            return False
+        # Re-send using the referenced message's media. `.copy()` preserves
+        # photo/document/attributes without any base64 in our DB.
+        try:
+            await client.send_message(
+                peer,
+                ref_msg.media,
+                caption=caption,
+                parse_mode="html",
+            )
+            return True
+        except Exception as e:
+            log.warning(f"[tabchi] banner re-send failed: {type(e).__name__}: {e}")
+            # Fallback: forward the message then edit the caption.
+            try:
+                fwd = await client.forward_messages(peer, ref_msg.id, from_peer=_mchat or "me")
+                if caption and fwd is not None:
                     try:
-                        bio.seek(0)
-                        await client.send_file(peer, bio, caption=caption, force_document=False)
-                        return True
-                    except Exception as e2:
-                        log.warning(f"[tabchi] photo retry failed: {type(e2).__name__}: {e2}")
-            else:
-                # Non-image (pdf/zip/...) → send as document
-                try:
-                    bio.seek(0)
-                    await client.send_file(peer, bio, caption=caption, force_document=True, attributes=[])
-                    return True
-                except Exception as e:
-                    log.debug(f"[tabchi] document send failed: {e}")
+                        await fwd.edit(caption, parse_mode="html")
+                    except Exception:
+                        pass
+                return True
+            except Exception as e2:
+                log.warning(f"[tabchi] banner forward failed: {type(e2).__name__}: {e2}")
+
     if caption:
         await client.send_message(peer, caption)
         return True
@@ -371,7 +380,7 @@ def register(client) -> None:
         from bot.database import (
             set_tabchi_active, set_tabchi_text, set_tabchi_interval,
             set_tabchi_target, get_tabchi_text, get_tabchi_interval, get_tabchi_target,
-            set_tabchi_banner, clear_tabchi_banner, get_tabchi_banner,
+            set_tabchi_banner_ref, clear_tabchi_banner, get_tabchi_banner,
             get_tabchi_targets, add_tabchi_target, remove_tabchi_target, clear_tabchi_targets,
         )
 
@@ -424,7 +433,7 @@ def register(client) -> None:
                     if not banner_text:
                         await event.edit("⚠️ پیام ریپلای‌شده نه متن دارد و نه مدیا.", parse_mode="html")
                         return
-                    await set_tabchi_banner(uid, None, None, None, banner_text)
+                    await set_tabchi_banner_ref(uid, None, None, None, None, banner_text)
                     prev = banner_text if len(banner_text) <= 60 else banner_text[:60] + "..."
                     await event.edit(
                         f"✅ <b>بنر متنی ثبت شد:</b>\n<blockquote>{prev}</blockquote>\n\n{SIG}",
@@ -432,19 +441,10 @@ def register(client) -> None:
                     )
                     return
 
-                await event.edit("⬇️ در حال دانلود بنر...")
-                try:
-                    data = await client.download_media(reply, file=bytes)
-                except Exception as e:
-                    await event.edit(f"❌ دانلود بنر ناموفق: <code>{e}</code>", parse_mode="html")
-                    return
-                if not data:
-                    await event.edit("❌ مدیای ریپلای‌شده قابل دانلود نبود.", parse_mode="html")
-                    return
-                if len(data) > _MAX_BANNER_BYTES:
-                    await event.edit("❌ حجم بنر بیش از ۵ مگابایت است.", parse_mode="html")
-                    return
-                b64 = base64.b64encode(data).decode("ascii")
+                # ── Save the banner as a MESSAGE REFERENCE in Saved Messages ──
+                # No base64, no Neon bloat, no memory strain. We forward the
+                # replied media to Saved Messages and store ONLY its msg_id.
+                await event.edit("📌 در حال ذخیره بنر در Saved Messages...")
                 is_photo = getattr(reply, "photo", None) is not None
                 kind = "photo" if is_photo else "file"
                 name = None
@@ -459,11 +459,32 @@ def register(client) -> None:
                                 break
                 except Exception:
                     pass
-                await set_tabchi_banner(uid, b64, kind, name, banner_text)
+                try:
+                    saved = await client.send_message(
+                        "me", reply.media,
+                        caption="🖼 بنر تبچی — این پیام را حذف نکن!",
+                        parse_mode="html",
+                    )
+                except Exception as e:
+                    # Fallback: forward instead of copy
+                    try:
+                        saved = await client.forward_messages("me", reply.id, from_peer=event.chat_id)
+                    except Exception as e2:
+                        await event.edit(f"❌ ذخیره بنر ناموفق: <code>{e} / {e2}</code>", parse_mode="html")
+                        return
+                if saved is None:
+                    await event.edit("❌ ذخیره بنر ناموفق (پیام خالی برگشت).", parse_mode="html")
+                    return
+                await set_tabchi_banner_ref(uid, saved.id, "me", kind, name, banner_text)
                 label = "عکس" if is_photo else "فایل"
                 cap = f" + متن: {banner_text[:40]}..." if banner_text else ""
                 await event.edit(
-                    f"✅ <b>بنر ثبت شد</b> ({label}{cap})\n\n{SIG}", parse_mode="html",
+                    f"✅ <b>بنر ثبت شد</b> ({label}{cap})\n\n"
+                    "<blockquote>📌 تصویر در <b>Saved Messages</b> شما ذخیره شد. "
+                    "این پیام را <b>حذف نکنید</b> — اگر پاک شود، بنر دیگر ارسال نمی‌شود." 
+                    "اگر پاک کردید، دوباره روی عکس ریپلای کنید و <code>.تنظیم بنر</code> بزنید.</blockquote>"
+                    f"\n\n{SIG}",
+                    parse_mode="html",
                 )
                 return
 
