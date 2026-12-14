@@ -7,7 +7,8 @@ try:
     load_dotenv()
 except ImportError:
     pass
-from aiogram import Bot, Dispatcher, types
+from aiogram import Bot, Dispatcher, types, BaseMiddleware
+from contextvars import ContextVar
 from aiogram.filters import Command
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, Message, ForceReply, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InlineQuery, InlineQueryResultArticle, InputTextMessageContent
 import hashlib
@@ -52,6 +53,71 @@ else:
     bot = Bot(token=BOT_TOKEN)
 
 dp = Dispatcher()
+
+# ────────────────────────────────────────────────────────────────────
+# GLOBAL CALLBACK SAFETY: every button press in this bot is guaranteed
+# to be ANSWERED — if a handler throws, we retry once and then answer
+# with a friendly alert. This eliminates the "button does nothing /
+# spinner forever" class of bugs across ALL buttons at once.
+# ────────────────────────────────────────────────────────────────────
+_CB_ANSWERED: ContextVar[bool] = ContextVar("cb_answered", default=False)
+_orig_bot_answer_cb = Bot.answer_callback_query
+
+
+async def _tracked_bot_answer_cb(self, *args, **kwargs):
+    try:
+        _CB_ANSWERED.set(True)
+    except Exception:
+        pass
+    return await _orig_bot_answer_cb(self, *args, **kwargs)
+
+
+Bot.answer_callback_query = _tracked_bot_answer_cb  # type: ignore[assignment]
+
+
+class _CallbackSafetyMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        try:
+            _CB_ANSWERED.set(False)
+        except Exception:
+            pass
+        last_err = None
+        for _attempt in range(2):
+            try:
+                await handler(event, data)
+                last_err = None
+                break
+            except Exception as _e:  # noqa: BLE001
+                last_err = _e
+                logging.exception(
+                    f"[CB] handler crash (attempt {_attempt+1}/2) data={getattr(event, 'data', '?')!r}: {_e}"
+                )
+                if _attempt == 0:
+                    try:
+                        await asyncio.sleep(0.2)
+                    except Exception:
+                        pass
+                    continue
+        # Always guarantee the callback is answered so the UI never hangs.
+        try:
+            already = _CB_ANSWERED.get()
+        except Exception:
+            already = False
+        if not already:
+            try:
+                if last_err is not None:
+                    await event.answer(
+                        f"⚠️ خطا رخ داد. دوباره امتحان کن.\n({str(last_err)[:120]})",
+                        show_alert=True,
+                    )
+                else:
+                    await event.answer()
+            except Exception:
+                pass
+        return None
+
+
+dp.callback_query.outer_middleware(_CallbackSafetyMiddleware())
 
 
 def _strip_live_buttons(kb):
@@ -380,6 +446,7 @@ def _panel_landing(user_id):
 
 
 def _panel_main(user_id, balance):
+    balance = int(balance or 0)
     total_seconds = balance * 1800
     days = total_seconds // 86400
     hours = (total_seconds % 86400) // 3600
@@ -752,13 +819,30 @@ async def process_inline_panel_callback(callback: CallbackQuery):
 
     if data_str == "cat_home":
         from bot.database import get_yaqoot as _gy
-        balance = await _gy(callback.from_user.id)
-        text, kb = _panel_main(callback.from_user.id, balance)
+        try:
+            balance = await _gy(callback.from_user.id)
+        except Exception as _ge:
+            logging.warning(f"[PANEL] get_yaqoot failed: {_ge}")
+            balance = 0
+        balance = int(balance or 0)
+        try:
+            text, kb = _panel_main(callback.from_user.id, balance)
+        except Exception as _me:
+            logging.exception(f"[PANEL] _panel_main failed: {_me}")
+            text = "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n⚠️ خطا در بارگذاری اطلاعات. دوباره امتحان کن."
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [_btn("🔄 تلاش مجدد", "cat_home", callback.from_user.id, style="primary", color="success")],
+                [_btn("❌ بستن", "feat_close", callback.from_user.id, style="danger", color="danger")],
+            ])
         try:
             await _edit_panel(callback, text, kb, parse_mode="Markdown")
             await callback.answer()
         except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
+            logging.exception(f"[PANEL] cat_home edit failed: {e}")
+            try:
+                await callback.answer(f"خطا: {str(e)[:120]}", show_alert=True)
+            except Exception:
+                pass
         return
 
     if data_str == "cat_tabchi":
