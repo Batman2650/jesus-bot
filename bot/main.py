@@ -818,6 +818,13 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         data_str = real_data
 
     if data_str == "tool_db_info":
+        # Admin-only: DB size info must never be visible to regular users.
+        if callback.from_user.id != ADMIN_ID:
+            try:
+                await callback.answer("🚫 این بخش فقط برای مدیر است.", show_alert=True)
+            except Exception:
+                pass
+            return
         try:
             from bot.database import get_db_size_report, _fmt_bytes
             _r = await get_db_size_report()
@@ -1572,7 +1579,6 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 InlineKeyboardButton(text="🌟 ایموجی پریمیوم", callback_data=_cb("tool_premium_info", callback.from_user.id))
             ])
         _tools_rows.extend([
-            [InlineKeyboardButton(text="🗄 حافظه دیتابیس", callback_data=_cb("tool_db_info", callback.from_user.id), style="primary")],
             [InlineKeyboardButton(text="🔐 چت امن", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="danger")],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
@@ -2594,6 +2600,36 @@ async def cmd_users(message: Message):
         text += f"👤 {u['first_name']} | 🆔 `{u['user_id']}`\n📱 {u['phone_number']} | 💎 {u['yaqoot_balance']}\n➖➖➖➖➖\n"
     await message.answer(text, parse_mode="Markdown")
 
+
+@dp.message(Command("db"))
+@dp.message(Command("storage"))
+async def cmd_db_storage(message: Message):
+    """Admin-only: show current Neon DB usage. Works only in bot PM."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    try:
+        from bot.database import get_db_size_report, _fmt_bytes
+        _r = await get_db_size_report()
+    except Exception as _e:
+        await message.answer(f"❌ خطا در خواندن وضعیت دیتابیس:\n`{_e}`", parse_mode="Markdown")
+        return
+    lines = [
+        "🗄 **وضعیت حافظه دیتابیس Neon**",
+        "",
+        f"📦 **حجم کل:** `{_fmt_bytes(_r['total_bytes'])}`",
+        "",
+        "📊 **بزرگ‌ترین جدول‌ها:**",
+    ]
+    for t in _r['tables']:
+        lines.append(f"• `{t['name']}` — {_fmt_bytes(t['bytes'])}")
+    lines.append("")
+    lines.append("📈 **تعداد ردیف‌ها:**")
+    for k, v in _r['counts'].items():
+        if v is not None:
+            lines.append(f"• `{k}`: {v}")
+    lines.append("")
+    lines.append("💡 _اگر حجم کل به ۵۰۰MB نزدیک شد، در کنسول Neon پلن را ارتقا بده._")
+    await message.answer("\n".join(lines), parse_mode="Markdown")
 
 
 
