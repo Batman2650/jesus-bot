@@ -336,14 +336,8 @@ def _normalize_code(raw: str) -> str:
     s = "".join(ch for ch in s if ch.isdigit())
     return s
 
-def _btn(label, data, user_id, style="normal", color=None):
-    """Build an inline button with Telegram native button colors (Bot API 9.4+).
-
-    Native colors supported by Telegram:
-    - 'primary' (or 'blue'): Blue glass button (آبی)
-    - 'success' (or 'green'): Green glass button (سبز)
-    - 'danger'  (or 'red'):   Red glass button (قرمز)
-    """
+def _btn(label, data, user_id, style="normal", color=None, plain=False):
+    """Build an inline button with Telegram native button colors (Bot API 9.4+)."""
     styles = {
         "primary": "◤▬ {label} ▬◥",
         "accent":  "✦ ▸ {label} ◂ ✦",
@@ -351,7 +345,7 @@ def _btn(label, data, user_id, style="normal", color=None):
         "tab":     "◈ {label} ◈",
         "normal":  "▸ {label} ◂",
     }
-    fmt = styles.get(style, styles["normal"]).format(label=label)
+    fmt = str(label) if plain else styles.get(style, styles["normal"]).format(label=label)
 
     color_aliases = {
         "primary": "primary",
@@ -528,27 +522,28 @@ def _panel_main(user_id, balance):
         date_shamsi = JalaliDate(now_tehran).strftime("%Y/%m/%d")
     except Exception:
         date_shamsi = date_miladi
+
     text = (
-        "╔════════════════════════════╗\n"
-        "      ✦  𝑱𝑬𝑺𝑼𝑺  𝑺𝑬𝑳𝑭  ✦\n"
-        "╚════════════════════════════╝\n\n"
-        "        💎  <b>موجودی یاقوت</b>\n"
-        "     ━━━━━━━━━━━━━━━━━━━━\n"
-        f"            <b>{balance}</b>\n\n"
-        "        ⏳  <b>زمان باقی‌مانده</b>\n"
-        "     ━━━━━━━━━━━━━━━━━━━━\n"
-        f"      <b>{days}</b> روز  ·  <b>{hours}</b> ساعت\n"
-        f"      <b>{minutes}</b> دقیقه  ·  <b>{seconds}</b> ثانیه\n\n"
-        "   ─────────── ✦ ───────────\n"
-        "      👇 یک قابلیت انتخاب کن"
+        "╭────────────────────────╮\n"
+        "          <b>JESUS SELF</b>\n"
+        "          <i>پنل مدیریت</i>\n"
+        "╰────────────────────────╯\n\n"
+        "<b>موجودی یاقوت</b>\n"
+        f"<code>{balance:,}</code> یاقوت\n\n"
+        "<b>اعتبار باقی‌مانده</b>\n"
+        f"<b>{days}</b> روز   <b>{hours:02}</b> ساعت\n"
+        f"<b>{minutes:02}</b> دقیقه   <b>{seconds:02}</b> ثانیه\n\n"
+        "────────────────────────\n"
+        f"<code>{date_shamsi}  ·  {time_str}</code>\n\n"
+        "بخش موردنظر را انتخاب کنید."
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("🎮 بازی ها", "cat_games", user_id, style="tab", color="primary"), _btn("🛠 ابزار ها", "cat_tools", user_id, style="tab", color="success")],
-        [_btn("📅 تاریخ", "cat_date", user_id, style="tab", color="primary")],
-        [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success")],
-        [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success")],
-        [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary")],
-        [_btn("🔄 بروزرسانی", "refresh_panel", user_id, style="primary", color="success"), _btn("❌ بستن", "feat_close", user_id, style="danger", color="danger")]
+        [_btn("بازی‌ها", "cat_games", user_id, style="tab", color="primary", plain=True), _btn("ابزارها", "cat_tools", user_id, style="tab", color="success", plain=True)],
+        [_btn("تاریخ و تقویم", "cat_date", user_id, style="tab", color="primary", plain=True)],
+        [_btn("مدیریت", "cat_manage", user_id, style="tab", color="primary", plain=True), _btn("شخصی‌سازی", "cat_personalize", user_id, style="tab", color="success", plain=True)],
+        [_btn("امنیت", "cat_security", user_id, style="tab", color="primary", plain=True), _btn("قابلیت‌های ویژه", "cat_cheat", user_id, style="tab", color="success", plain=True)],
+        [_btn("تبچی", "cat_tabchi", user_id, style="accent", color="primary", plain=True)],
+        [_btn("به‌روزرسانی", "refresh_panel", user_id, style="primary", color="success", plain=True), _btn("بستن پنل", "feat_close", user_id, style="danger", color="danger", plain=True)]
     ])
     return text, kb
 
