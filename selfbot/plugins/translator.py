@@ -6,11 +6,13 @@ Features:
 - Concurrent provider race (fastest answer wins) with short timeouts
 - Output is wrapped in a monospace block so one tap copies everything
 """
+import os
 import re
 import asyncio
 import aiohttp
 import html
 import time
+import urllib.parse
 from telethon import events
 
 from selfbot.config import config
@@ -79,9 +81,12 @@ def _restore_emojis(text: str, stash: dict) -> str:
         # Some providers add/remove surrounding spaces around tokens; be forgiving.
         out = out.replace(f" {token} ", emoji)
         out = out.replace(token, emoji)
-        # Tolerate spaces/digits localized around the token id: [[E0]] variants.
-        core = token.strip("[]")  # e.g. E0
-        out = re.sub(r"[\[\(\{\s]*" + re.escape(core) + r"[\]\)\}\s]*", emoji, out)
+
+    # Leftover mangled tokens like [ E0 ], [E0], [[E0 ]] — replace by index only.
+    def _sub(m):
+        return stash.get(f"[[E{m.group(1)}]]", m.group(0))
+
+    out = re.sub(r"\[+\s*E\s*(\d+)\s*\]+\s*", _sub, out)
     return out
 
 
@@ -106,7 +111,7 @@ def _cache_put(target_lang: str, text: str, result: str):
 async def _gtranslate(session, text: str, target_lang: str) -> str:
     for host in ("translate.googleapis.com", "translate.google.com"):
         try:
-            params = {"client": "gtx", "sl": "auto", "tl": target_lang, "dt": "t", "q": text}
+            params = {"client": "gtx", "sl": "auto", "tl": target_lang, "dt": "t", "hl": "en", "q": text}
             url = "https" + chr(58) + chr(47) * 2 + host + "/translate_a/single"
             async with session.get(url, params=params) as response:
                 if response.status != 200:
@@ -122,7 +127,62 @@ async def _gtranslate(session, text: str, target_lang: str) -> str:
     return ""
 
 
+async def _google_clients5(session, text: str, target_lang: str) -> str:
+    """Second Google endpoint (dict-chrome-ex): different edge, same engine."""
+    try:
+        async with session.get(
+            "https://clients5.google.com/translate_a/t",
+            params={"client": "dict-chrome-ex", "sl": "auto", "tl": target_lang, "q": text},
+        ) as response:
+            if response.status != 200:
+                return ""
+            data = await response.json(content_type=None)
+            if isinstance(data, dict):
+                result = "".join(
+                    (s.get("trans") or "") for s in (data.get("sentences") or [])
+                    if isinstance(s, dict)
+                )
+            elif isinstance(data, list) and data:
+                first = data[0]
+                if isinstance(first, list):
+                    result = "".join(
+                        str(p[0]) for p in first if isinstance(p, list) and p
+                    )
+                elif isinstance(first, str):
+                    result = "".join(str(x) for x in data if isinstance(x, str))
+                else:
+                    result = ""
+            else:
+                result = ""
+            result = (result or "").strip()
+            if result:
+                return html.unescape(result)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
+        pass
+    return ""
+
+
+async def _lingva(session, text: str, target_lang: str) -> str:
+    """Lingva (Google front-end) public instances."""
+    for host in ("lingva.ml", "lingva.garudalinux.org", "lingva.lunar.icu"):
+        try:
+            url = f"https://{host}/api/v1/auto/{target_lang}/" + urllib.parse.quote(text, safe="")
+            async with session.get(url) as response:
+                if response.status != 200:
+                    continue
+                data = await response.json(content_type=None)
+                result = (data.get("translation") or "").strip()
+                if result:
+                    return html.unescape(result)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
+            continue
+    return ""
+
+
 async def _mymemory(session, text: str, target_lang: str) -> str:
+    if len(text or "") > 450:
+        # MyMemory rejects long queries; let Google/Lingva handle those.
+        return ""
     try:
         pair = "fa|en" if target_lang == "en" else "en|fa"
         async with session.get(
@@ -142,8 +202,9 @@ async def _mymemory(session, text: str, target_lang: str) -> str:
 
 async def _libretranslate(session, text: str, target_lang: str) -> str:
     for url in (
-        "https" + chr(58) + chr(47) * 2 + "libretranslate.de/translate",
-        "https" + chr(58) + chr(47) * 2 + "translate.argosopentech.com/translate",
+        "https://translate.fedilab.app/translate",
+        "https://lt.vern.cc/translate",
+        "https://translate.terraprint.co/translate",
     ):
         try:
             payload = {"q": text, "source": "auto", "target": target_lang, "format": "text"}
@@ -164,6 +225,8 @@ async def _race_providers(session, text: str, target_lang: str) -> str:
     Cancel the rest so the user never waits on the slowest provider."""
     tasks = [
         asyncio.create_task(_gtranslate(session, text, target_lang)),
+        asyncio.create_task(_google_clients5(session, text, target_lang)),
+        asyncio.create_task(_lingva(session, text, target_lang)),
         asyncio.create_task(_mymemory(session, text, target_lang)),
         asyncio.create_task(_libretranslate(session, text, target_lang)),
     ]
@@ -198,6 +261,26 @@ async def _translate_chunk(session, text: str, target_lang: str) -> str:
     return result
 
 
+def _make_session(timeout, headers):
+    """Proxy-aware aiohttp session.
+
+    On some hosts (Iran, or a filtered datacenter) direct access to Google /
+    MyMemory is blocked. Honour HTTP_PROXY or TG_PROXY when present.
+    """
+    proxy = (os.getenv("HTTP_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("TG_PROXY") or "").strip() or None
+    if proxy:
+        try:
+            if proxy.startswith(("socks5://", "socks4://")):
+                from aiohttp_socks import ProxyConnector
+                conn = ProxyConnector.from_url(proxy)
+                return aiohttp.ClientSession(connector=conn, timeout=timeout, headers=headers)
+            if proxy.startswith(("http://", "https://")):
+                return aiohttp.ClientSession(timeout=timeout, headers=headers, proxy=proxy)
+        except Exception:
+            pass
+    return aiohttp.ClientSession(timeout=timeout, headers=headers)
+
+
 async def _translate(text: str, target_lang: str) -> str:
     if not text or not text.strip():
         return ""
@@ -205,16 +288,30 @@ async def _translate(text: str, target_lang: str) -> str:
     chunks = _split_text(masked)
     if not chunks:
         return ""
-    timeout = aiohttp.ClientTimeout(total=5, connect=2, sock_read=3)
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; JesusSelfTranslator/1.1)"}
+    timeout = aiohttp.ClientTimeout(total=15, connect=6, sock_read=10)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Accept": "*/*",
+    }
     try:
-        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+        async with _make_session(timeout, headers) as session:
             results = await asyncio.gather(*(
                 _translate_chunk(session, chunk, target_lang) for chunk in chunks
             ))
-        if any(not result for result in results):
+            # One retry for chunks that failed on the first pass.
+            if any(not result for result in results):
+                retry_idx = [i for i, r in enumerate(results) if not r]
+                retried = await asyncio.gather(*(
+                    _translate_chunk(session, chunks[i], target_lang) for i in retry_idx
+                ))
+                for i, val in zip(retry_idx, retried):
+                    results[i] = val
+        failed = sum(1 for r in results if not r)
+        if failed:
+            print(f"[TRANSLATE] {failed}/{len(results)} chunk(s) failed for target={target_lang}")
+        if failed and not any(results):
             return ""
-        joined = "".join(results)
+        joined = "".join(r for r in results if r)
         return _restore_emojis(joined, stash)
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         print(f"[TRANSLATE] request failed: {type(exc).__name__}: {exc}")
