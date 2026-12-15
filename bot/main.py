@@ -524,29 +524,26 @@ def _panel_main(user_id, balance):
         date_shamsi = date_miladi
 
     text = (
-        "╭────────────────────────╮\n"
-        "          <b>JESUS SELF</b>\n"
-        "          <i>پنل مدیریت</i>\n"
-        "╰────────────────────────╯\n\n"
-        "💎 <b>موجودی یاقوت</b>\n"
-        f"<code>{balance:,}</code> یاقوت\n\n"
-        "⏳ <b>اعتبار باقی‌مانده</b>\n"
-        f"📅 <b>{days:,}</b> روز\n"
-        f"🕒 <b>{hours:02}</b> ساعت\n"
-        f"⏱ <b>{minutes:02}</b> دقیقه\n"
-        f"⏲ <b>{seconds:02}</b> ثانیه\n\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📆 <b>تاریخ:</b> <code>{date_shamsi}</code>\n"
-        f"🕰 <b>ساعت:</b> <code>{time_str}</code>\n\n"
-        "یک بخش را برای ادامه انتخاب کنید."
+        "╔════════════════════════════╗\n"
+        "      ✦  𝑱𝑬𝑺𝑼𝑺  𝑺𝑬𝑳𝑭  ✦\n"
+        "╚════════════════════════════╝\n\n"
+        "        💎  <b>موجودی یاقوت</b>\n"
+        "     ━━━━━━━━━━━━━━━━━━━━\n"
+        f"            <b>{balance}</b>\n\n"
+        "        ⏳  <b>زمان باقی‌مانده</b>\n"
+        "     ━━━━━━━━━━━━━━━━━━━━\n"
+        f"      <b>{days}</b> روز  ·  <b>{hours}</b> ساعت\n"
+        f"      <b>{minutes}</b> دقیقه  ·  <b>{seconds}</b> ثانیه\n\n"
+        "   ─────────── ✦ ───────────\n"
+        "      👇 یک قابلیت انتخاب کن"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("بازی‌ها", "cat_games", user_id, style="tab", color="primary", plain=True), _btn("ابزارها", "cat_tools", user_id, style="tab", color="success", plain=True)],
-        [_btn("تاریخ و تقویم", "cat_date", user_id, style="tab", color="primary", plain=True)],
-        [_btn("مدیریت", "cat_manage", user_id, style="tab", color="primary", plain=True), _btn("شخصی‌سازی", "cat_personalize", user_id, style="tab", color="success", plain=True)],
-        [_btn("امنیت", "cat_security", user_id, style="tab", color="primary", plain=True), _btn("قابلیت‌های ویژه", "cat_cheat", user_id, style="tab", color="success", plain=True)],
-        [_btn("تبچی", "cat_tabchi", user_id, style="accent", color="primary", plain=True)],
-        [_btn("به‌روزرسانی", "refresh_panel", user_id, style="primary", color="success", plain=True), _btn("بستن پنل", "feat_close", user_id, style="danger", color="danger", plain=True)]
+        [_btn("🎮 بازی ها", "cat_games", user_id, style="tab", color="primary"), _btn("🛠 ابزار ها", "cat_tools", user_id, style="tab", color="success")],
+        [_btn("📅 تاریخ", "cat_date", user_id, style="tab", color="primary")],
+        [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success")],
+        [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success")],
+        [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary")],
+        [_btn("🔄 بروزرسانی", "refresh_panel", user_id, style="primary", color="success"), _btn("❌ بستن", "feat_close", user_id, style="danger", color="danger")]
     ])
     return text, kb
 
