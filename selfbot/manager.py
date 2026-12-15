@@ -22,6 +22,21 @@ HOST_ID = (_os.getenv("INSTANCE_ID") or _os.getenv("RENDER_INSTANCE_ID")
            or _os.getenv("HOSTNAME") or "host-unknown")[:64]
 
 ACTIVE_CLIENTS = {}
+
+
+async def _notify_session_revoked(user_id):
+    """Tell the user (via the management bot) that their selfbot session died."""
+    try:
+        from bot.main import bot as _mgmt_bot
+        await _mgmt_bot.send_message(
+            int(user_id),
+            "⚠️ <b>سشن سلف شما باطل شد</b>\n\n"
+            "سلف‌بات شما از حساب خارج شده است. برای ادامه، از منوی «✨ ساخت سلف» "
+            "دوباره وارد شوید.",
+            parse_mode="HTML",
+        )
+    except Exception as _ne:
+        log.debug(f"notify session revoked failed for {user_id}: {_ne}")
 LAST_START_ERRORS = {}  # user_id -> human-readable reason of the last failed start
 
 async def process_osint_request(req):
@@ -254,8 +269,11 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
         LAST_START_ERRORS[user_id] = "سشن خالی است (دوباره «✨ ساخت سلف» را انجام دهید)"
         log.warning(f"Skip starting selfbot for user {user_id}: empty session (user must re-login)")
         try:
-            from bot.database import mark_session_invalid as _msi
+            from bot.database import mark_session_invalid as _msi, is_session_invalid as _isi2
+            _was = await _isi2(user_id)
             await _msi(user_id, "empty_session")
+            if not _was:
+                await _notify_session_revoked(user_id)
         except Exception:
             pass
         return
@@ -343,8 +361,11 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
             log.error(f"[START] all 3 retries failed for {user_id} — session truly revoked")
             # Mark as invalid so we don't spam Telegram on every cycle.
             try:
-                from bot.database import mark_session_invalid as _msi
+                from bot.database import mark_session_invalid as _msi, is_session_invalid as _isi2
+                _was = await _isi2(user_id)
                 await _msi(user_id, "revoked_after_3_retries")
+                if not _was:
+                    await _notify_session_revoked(user_id)
             except Exception:
                 pass
             try:

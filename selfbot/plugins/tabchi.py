@@ -316,16 +316,9 @@ async def _bootstrap(client):
             old_tasks.cancel()
         except Exception:
             pass
-    # Also scan for any stale tasks keyed by other values that reference me.id.
-    for _k, _t in list(_RUNNING.items()):
-        if isinstance(_t, list):
-            continue
-        try:
-            if _t and not _t.done():
-                _t.cancel()
-        except Exception:
-            pass
-        _RUNNING.pop(_k, None)
+    # NOTE: never cancel OTHER users' tabchi loops here. This bootstrap runs
+    # once per client start, so a global sweep was killing every other user's
+    # tabchi task whenever a new selfbot connected on the same host.
     task = asyncio.create_task(_loop(client, key))
     _RUNNING[key] = task
     log.info(f"tabchi started for uid={me.id} (task keyed by uid)")

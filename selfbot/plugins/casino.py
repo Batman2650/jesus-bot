@@ -19,7 +19,7 @@ from selfbot.config import config
 from selfbot.plugins._cheat import throw_fast
 
 
-HIGH_VALUE = 43   # any roll at or above this counts as "high" — never chase 64
+HIGH_VALUE = 40   # any roll at or above this counts as "high" — never chase 64 (max=64)
 
 
 def register(client) -> None:
@@ -37,7 +37,7 @@ def register(client) -> None:
             await throw_fast(
                 client, chat_id, "🎰",
                 min_acceptable=HIGH_VALUE,
-                batch_size=6, max_rounds=2,
+                batch_size=8, max_rounds=1,
             )
         except Exception as _e:  # noqa: BLE001
             try:

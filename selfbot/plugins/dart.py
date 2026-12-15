@@ -19,7 +19,7 @@ def register(client) -> None:
         try:
             await throw_fast(
                 client, chat_id, "🎯",
-                exact=6, batch_size=6, max_rounds=2,
+                exact=6, batch_size=8, max_rounds=1,
             )
         except Exception as _e:  # noqa: BLE001
             try:

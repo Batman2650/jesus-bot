@@ -64,7 +64,7 @@ async def _delete_ids(client, chat_id, ids):
 
 
 async def throw_fast(client, chat_id, emoji, min_acceptable=None, exact=None,
-                     batch_size=6, max_rounds=2):
+                     batch_size=8, max_rounds=1):
     """FAST batch dice-throw engine (speed-first).
 
     - Fires `batch_size` throws in parallel per round.
@@ -115,7 +115,7 @@ async def throw_fast(client, chat_id, emoji, min_acceptable=None, exact=None,
         for m in msgs:
             v = _value_of(m)
             if v is None:
-                v = await _poll_value(client, chat_id, m.id, tries=5, delay=0.08)
+                v = await _poll_value(client, chat_id, m.id, tries=3, delay=0.05)
             if v is not None:
                 vals.append((v, m))
 

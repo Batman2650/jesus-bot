@@ -23,6 +23,23 @@ def register(client) -> None:
     async def panel_cmd(event: events.NewMessage.Event) -> None:
         _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
 
+        # ── Balance gate: 0 yaqoot → panel must not open at all. ──
+        try:
+            _me = await client.get_me()
+            from bot.database import get_yaqoot as _gy
+            _bal = int(await _gy(_me.id) or 0)
+        except Exception:
+            _bal = 1
+        if _bal <= 0:
+            try:
+                await event.edit("💎 موجودی یاقوت شما به پایان رسیده است. لطفاً حساب خود را شارژ کنید.")
+            except Exception:
+                try:
+                    await client.send_message(event.chat_id, "💎 موجودی یاقوت شما به پایان رسیده است. لطفاً حساب خود را شارژ کنید.")
+                except Exception:
+                    pass
+            return
+
         # Fire-and-forget: record the chat id without blocking the panel
         async def _record():
             try:
