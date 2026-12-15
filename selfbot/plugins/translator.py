@@ -220,10 +220,43 @@ async def _libretranslate(session, text: str, target_lang: str) -> str:
     return ""
 
 
+async def _microsoft_edge(session, text: str, target_lang: str) -> str:
+    """Microsoft Edge's unauthenticated translate endpoint.
+
+    No API key, no token, and reachable from datacenter IPs (unlike the
+    Google free endpoint, which started answering 429 to Render's IP).
+    Body is a bare JSON string array; `from=` empty means auto-detect.
+    """
+    try:
+        pieces = _split_text(text, 900)
+        out = []
+        for piece in pieces:
+            async with session.post(
+                "https://edge.microsoft.com/translate/translatetext",
+                params={"from": "", "to": target_lang, "isEnterpriseClient": "false"},
+                json=[piece],
+            ) as response:
+                if response.status != 200:
+                    return ""
+                data = await response.json(content_type=None)
+                if not isinstance(data, list) or not data:
+                    return ""
+                item = data[0] if isinstance(data[0], dict) else {}
+                translations = item.get("translations") or []
+                if not translations:
+                    return ""
+                out.append(translations[0].get("text") or "")
+        result = "".join(out).strip()
+        return html.unescape(result) if result else ""
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
+        return ""
+
+
 async def _race_providers(session, text: str, target_lang: str) -> str:
     """Fire all providers concurrently; return the FIRST non-empty answer.
     Cancel the rest so the user never waits on the slowest provider."""
     tasks = [
+        asyncio.create_task(_microsoft_edge(session, text, target_lang)),
         asyncio.create_task(_gtranslate(session, text, target_lang)),
         asyncio.create_task(_google_clients5(session, text, target_lang)),
         asyncio.create_task(_lingva(session, text, target_lang)),
@@ -261,13 +294,18 @@ async def _translate_chunk(session, text: str, target_lang: str) -> str:
     return result
 
 
-def _make_session(timeout, headers):
-    """Proxy-aware aiohttp session.
+def _proxy_url():
+    return (os.getenv("HTTP_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("TG_PROXY") or "").strip() or None
 
-    On some hosts (Iran, or a filtered datacenter) direct access to Google /
-    MyMemory is blocked. Honour HTTP_PROXY or TG_PROXY when present.
+
+def _make_session(timeout, headers, proxy=None):
+    """Build an aiohttp session. proxy=None → direct connection.
+
+    We intentionally try DIRECT first: a TG_PROXY that works for Telegram
+    (often an Iran-side socks5/MTProxy) can make Google/MS requests slow or
+    blocked, which is exactly what broke translation after the proxy wiring
+    was introduced. The proxy is only used as a fallback.
     """
-    proxy = (os.getenv("HTTP_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("TG_PROXY") or "").strip() or None
     if proxy:
         try:
             if proxy.startswith(("socks5://", "socks4://")):
@@ -276,8 +314,8 @@ def _make_session(timeout, headers):
                 return aiohttp.ClientSession(connector=conn, timeout=timeout, headers=headers)
             if proxy.startswith(("http://", "https://")):
                 return aiohttp.ClientSession(timeout=timeout, headers=headers, proxy=proxy)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[TRANSLATE] proxy session failed: {type(exc).__name__}: {exc}")
     return aiohttp.ClientSession(timeout=timeout, headers=headers)
 
 
@@ -293,8 +331,9 @@ async def _translate(text: str, target_lang: str) -> str:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
         "Accept": "*/*",
     }
-    try:
-        async with _make_session(timeout, headers) as session:
+
+    async def _run(proxy):
+        async with _make_session(timeout, headers, proxy) as session:
             results = await asyncio.gather(*(
                 _translate_chunk(session, chunk, target_lang) for chunk in chunks
             ))
@@ -306,16 +345,31 @@ async def _translate(text: str, target_lang: str) -> str:
                 ))
                 for i, val in zip(retry_idx, retried):
                     results[i] = val
-        failed = sum(1 for r in results if not r)
-        if failed:
-            print(f"[TRANSLATE] {failed}/{len(results)} chunk(s) failed for target={target_lang}")
-        if failed and not any(results):
-            return ""
-        joined = "".join(r for r in results if r)
-        return _restore_emojis(joined, stash)
+            return results
+
+    try:
+        # Pass 1: direct — the normal path on a foreign host like Render.
+        results = await _run(None)
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-        print(f"[TRANSLATE] request failed: {type(exc).__name__}: {exc}")
+        print(f"[TRANSLATE] direct request failed: {type(exc).__name__}: {exc}")
+        results = [""] * len(chunks)
+
+    # Pass 2: only if direct failed completely, retry through the configured proxy.
+    proxy = _proxy_url()
+    if proxy and all(not r for r in results):
+        print(f"[TRANSLATE] direct failed; retrying via proxy {proxy.split('@')[-1]}")
+        try:
+            results = await _run(proxy)
+        except Exception as exc:
+            print(f"[TRANSLATE] proxy request failed: {type(exc).__name__}: {exc}")
+
+    failed = sum(1 for r in results if not r)
+    if failed:
+        print(f"[TRANSLATE] {failed}/{len(results)} chunk(s) failed for target={target_lang}")
+    if failed and not any(results):
         return ""
+    joined = "".join(r for r in results if r)
+    return _restore_emojis(joined, stash)
 
 
 def _to_mono(text: str) -> str:
