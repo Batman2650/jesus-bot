@@ -794,6 +794,38 @@ async def _secure_cb_impl(callback: CallbackQuery) -> None:
         import html as _html
         _safe_body = _html.escape(body)
         _safe_name = _html.escape(info.get("target_name", "گیرنده") or "گیرنده")
+        # One-shot: once viewed, the card only ever says «پیام مشاهده شد».
+        if int(info.get("views") or 0) > 0:
+            try:
+                await callback.answer("👁 این پیام قبلاً مشاهده شده است.", show_alert=True)
+            except Exception:
+                pass
+            try:
+                viewed_text = (
+                    "╭━━━━━━━━━━━━━━━━━━━━╮\n"
+                    "       🔐 <b>پیام محرمانه</b>\n"
+                    "       <i>JESUS SELF</i>\n"
+                    "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+                    f'👤 <b>گیرنده:</b> <a href="tg://user?id={target_id}">{_safe_name}</a>\n'
+                    "👁 <b>وضعیت:</b> پیام مشاهده شد ✅\n\n"
+                    "<blockquote>این پیام توسط گیرنده مشاهده شد و دیگر قابل بازگشایی نیست.</blockquote>\n"
+                    "<i>پیام امن · Jesus Self</i>"
+                )
+                viewed_kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="🗑 حذف کارت", callback_data=f"sec_del:{token}", style="danger"),
+                ]])
+                if getattr(callback, "inline_message_id", None):
+                    await callback.bot.edit_message_text(
+                        inline_message_id=callback.inline_message_id,
+                        text=viewed_text, reply_markup=viewed_kb, parse_mode="HTML",
+                    )
+                elif callback.message:
+                    await callback.message.edit_text(
+                        viewed_text, reply_markup=viewed_kb, parse_mode="HTML",
+                    )
+            except Exception:
+                pass
+            return
         # Short text fits in Telegram's callback alert. Long text must be
         # delivered completely in the bot DM; never mark a truncated alert as viewed.
         delivered = False
@@ -828,15 +860,44 @@ async def _secure_cb_impl(callback: CallbackQuery) -> None:
             await mark_secure_viewed(token)
         except Exception:
             pass
+        # Do NOT send a private notification to the sender. The only visible
+        # feedback must be inside the secure card itself in the chat: it gets
+        # updated to «پیام مشاهده شد» and the view button is removed.
         try:
-            await callback.bot.send_message(
-                sender_id,
-                f"👁 <b>پیام امن شما مشاهده شد</b>\n\n"
-                f"👤 گیرنده: <a href=\"tg://user?id={target_id}\">{_safe_name}</a>\n"
-                f"📝 متن: <i>{_html.escape(body[:120])}</i>",
-                parse_mode="HTML",
-                disable_web_page_preview=True,
+            viewed_text = (
+                "╭━━━━━━━━━━━━━━━━━━━━╮\n"
+                "       🔐 <b>پیام محرمانه</b>\n"
+                "       <i>JESUS SELF</i>\n"
+                "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+                f'👤 <b>گیرنده:</b> <a href="tg://user?id={target_id}">{_safe_name}</a>\n'
+                "👁 <b>وضعیت:</b> پیام مشاهده شد ✅\n\n"
+                "<blockquote>این پیام توسط گیرنده مشاهده شد و دیگر قابل بازگشایی نیست.</blockquote>\n"
+                "<i>پیام امن · Jesus Self</i>"
             )
+            try:
+                viewed_kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="🗑 حذف کارت", callback_data=f"sec_del:{token}", style="danger"),
+                ]])
+            except Exception:
+                viewed_kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="🗑 حذف کارت", callback_data=f"sec_del:{token}"),
+                ]])
+            try:
+                if getattr(callback, "inline_message_id", None):
+                    await callback.bot.edit_message_text(
+                        inline_message_id=callback.inline_message_id,
+                        text=viewed_text,
+                        reply_markup=viewed_kb,
+                        parse_mode="HTML",
+                    )
+                elif callback.message:
+                    await callback.message.edit_text(
+                        viewed_text,
+                        reply_markup=viewed_kb,
+                        parse_mode="HTML",
+                    )
+            except Exception as _ed_err:
+                logging.info("[SEC] card update after view failed: %s", _ed_err)
         except Exception:
             pass
         return
@@ -2568,7 +2629,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<b>🚀 روش اصلی:</b>\n"
             f"1️⃣ در کادر نوشتن گروه بنویس: <code>@{_bot_username} @username متن</code>\n"
             "2️⃣ نتیجهٔ <b>«🔐 ارسال پیام امن به …»</b> را انتخاب کن ← فقط کارت وارد گروه می‌شود\n"
-            "3️⃣ گیرنده روی «👁 مشاهده پیام امن» می‌زند و متن را می‌بیند\n\n"
+            "3️⃣ گیرنده روی «👁 مشاهده پیام امن» می‌زند و متن را می‌بیند\n"
+            "4️⃣ بعد از مشاهده، همان کارت در گروه به «پیام مشاهده شد ✅» تغییر می‌کند (بدون ارسال پیام خصوصی به فرستنده)\n\n"
             "<b>🔄 روش جایگزین:</b>\n"
             "• در گروه: <code>.چت امن @user</code> (بدون متن)\n"
             "• سپس در Saved Messages: <code>.چت امن متن محرمانه</code>\n\n"
@@ -2576,6 +2638,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "• فقط فرستنده و گیرنده می‌توانند متن را ببینند و حذف کنند\n"
             "• متن در تاریخچهٔ گروه ثبت نمی‌شود\n"
             "• اعتبار پیام: ۲۴ ساعت\n"
+            "• پیام یک‌بارمصرف است: بعد از اولین مشاهده، دیگر قابل بازگشایی نیست\n"
             "• پیام بلندتر از ۱۶۰ کاراکتر در پیوی ربات تحویل داده می‌شود\n"
             "• ⚠️ E2EE کامل نیست؛ برای رمز و اطلاعات بانکی استفاده نکن"
         )
@@ -3302,7 +3365,7 @@ async def cb_help(message: Message):
         "2️⃣ صبر کنید نتیجهٔ «🔐 ارسال پیام امن به …» ظاهر شود و روی آن بزنید؛"
         " در همین لحظه فقط کارت امن در گروه قرار می‌گیرد.\n"
         "3️⃣ گیرنده روی دکمهٔ «👁 مشاهده پیام امن» می‌زند و متن را می‌بیند؛"
-        " شما هم اعلان «مشاهده شد» را در پیوی ربات دریافت می‌کنید.\n\n"
+        " بعد از آن، همان کارت در گروه به «پیام مشاهده شد ✅» تغییر می‌کند (بدون ارسال پیام خصوصی).\n\n"
         "**روش جایگزین (اگر Inline Mode در دسترس نبود):**\n"
         "• در گروه فقط بنویسید: `.چت امن @username` (بدون متن!)\n"
         "• سپس در Saved Messages بنویسید: `.چت امن متن محرمانه`\n\n"
