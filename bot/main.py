@@ -524,22 +524,17 @@ def _panel_main(user_id, balance):
         date_shamsi = date_miladi
 
     text = (
-        "╔════════════════════════════╗\n"
-        "      ✦  𝑱𝑬𝑺𝑼𝑺  𝑺𝑬𝑳𝑭  ✦\n"
-        "╚════════════════════════════╝\n\n"
-        "        💎  <b>موجودی یاقوت</b>\n"
-        "     ━━━━━━━━━━━━━━━━━━━━\n"
-        f"            <b>{balance}</b>\n\n"
-        "        ⏳  <b>زمان باقی‌مانده</b>\n"
-        "     ━━━━━━━━━━━━━━━━━━━━\n"
-        f"      <b>{days}</b> روز  ·  <b>{hours}</b> ساعت\n"
-        f"      <b>{minutes}</b> دقیقه  ·  <b>{seconds}</b> ثانیه\n\n"
-        "   ─────────── ✦ ───────────\n"
-        "      👇 یک قابلیت انتخاب کن"
+        "╭──────────────────────────╮\n"
+        "   ✦  🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**  ✦\n"
+        "╰──────────────────────────╯\n\n"
+        f"💎 موجودی: **{balance}** یاقوت\n"
+        f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
+        f"⏰ ساعت: `{time_str}`\n"
+        f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
+        "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [_btn("🎮 بازی ها", "cat_games", user_id, style="tab", color="primary"), _btn("🛠 ابزار ها", "cat_tools", user_id, style="tab", color="success")],
-        [_btn("📅 تاریخ", "cat_date", user_id, style="tab", color="primary")],
         [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success")],
         [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success")],
         [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary")],
