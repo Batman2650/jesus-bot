@@ -19,6 +19,29 @@ from selfbot.config import config
 
 _PERSIAN = re.compile(r"[\u0600-\u06FF]")
 
+# Letters-only Persian (excludes Persian/Arabic digits ۰-۹ / ٠-٩) — used for
+# language detection so «Hello ۰!» is correctly detected as ENGLISH, not Persian.
+_PERSIAN_LETTERS = re.compile(r"[\u0621-\u064A\u0670-\u06D3\u06FA-\u06FF]")
+_LATIN_LETTERS = re.compile(r"[A-Za-z]")
+
+
+def _lang_counts(text: str):
+    t = text or ""
+    return len(_PERSIAN_LETTERS.findall(t)), len(_LATIN_LETTERS.findall(t))
+
+
+def _detect_lang(text: str):
+    """Return 'fa', 'en', or None (no letters at all)."""
+    fa, en = _lang_counts(text)
+    if fa == 0 and en == 0:
+        return None
+    return "fa" if fa > en else "en"
+
+
+def _line_lang(line: str):
+    """Language of a single line, or None for neutral lines (numbers/emoji/empty)."""
+    return _detect_lang(line)
+
 # Broad emoji matcher (symbols, emoticons, pictographs, dingbats, flags, ZWJ).
 _EMOJI_RE = re.compile(
     "["
@@ -319,6 +342,35 @@ def _make_session(timeout, headers, proxy=None):
     return aiohttp.ClientSession(timeout=timeout, headers=headers)
 
 
+async def _translate_mixed(text: str, target_lang: str) -> str:
+    """Translate only the parts of a mixed-language text that are NOT already
+    in the target language; neutral lines (numbers, emoji, blanks) pass through.
+
+    This fixes the case where a message contains both English and Persian
+    (e.g. «Hello ۰!»): previously a single stray Persian character flipped
+    the whole detection to Persian and the English text was returned as-is.
+    """
+    lines = (text or "").split("\n")
+    groups = []  # [[needs_translation, [lines]]]
+    for line in lines:
+        l = _line_lang(line)
+        need = l is not None and l != target_lang
+        if groups and groups[-1][0] == need:
+            groups[-1][1].append(line)
+        else:
+            groups.append([need, [line]])
+
+    out_parts = []
+    for need, chunk_lines in groups:
+        chunk = "\n".join(chunk_lines)
+        if not need or not chunk.strip():
+            out_parts.append(chunk)
+            continue
+        translated = await _translate(chunk, target_lang)
+        out_parts.append(translated if translated else chunk)
+    return "\n".join(out_parts)
+
+
 async def _translate(text: str, target_lang: str) -> str:
     if not text or not text.strip():
         return ""
@@ -406,10 +458,11 @@ def register(client) -> None:
             )
             return
 
-        target = "fa" if not _PERSIAN.search(body) else "en"
-        label = "انگلیسی → فارسی" if target == "fa" else "فارسی → انگلیسی"
+        source = _detect_lang(body) or "fa"
+        target = "en" if source == "fa" else "fa"
+        label = "فارسی → انگلیسی" if target == "en" else "انگلیسی → فارسی"
 
-        result = await _translate(body, target)
+        result = await _translate_mixed(body, target)
         if not result:
             await event.edit("❌ سرویس‌های ترجمه فعلاً پاسخ نمی‌دهند. کمی بعد دوباره تلاش کن.")
             return
@@ -440,6 +493,7 @@ def register(client) -> None:
             f"1️⃣ تایپ مستقیم: <code>{p}ترجمه Hello World</code>\n"
             f"2️⃣ ریپلای: روی هر پیام (فارسی یا انگلیسی) ریپلای کن و بنویس <code>{p}ترجمه</code>\n\n"
             "🌐 زبان خودکار تشخیص داده می‌شود (فارسی ↔ انگلیسی).\n"
+            "🔀 متن‌های ترکیبی: قسمت‌هایی که به زبان مقصد نیستند ترجمه می‌شوند و بقیه دست‌نخورده می‌مانند.\n"
             "📋 خروجی در یک بلوک مونو ارسال می‌شود؛ با یک ضربه کپی می‌شود.\n"
             "😀 اموجی‌ها حفظ می‌شوند.\n"
             "⏱ سرعت ترجمه بهینه شده است.",
