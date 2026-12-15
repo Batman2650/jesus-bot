@@ -155,9 +155,15 @@ async def init_db():
                     last_deduction TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
                     session_invalid INTEGER DEFAULT 0,
                     session_invalid_reason TEXT,
+                    is_banned INTEGER DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
+            # Column added for existing DBs that predate the ban feature.
+            try:
+                await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned INTEGER DEFAULT 0')
+            except Exception:
+                pass
             # The old single wide `users` table is split by WRITE FREQUENCY.
             # Billing runs hourly and the selfbot heartbeat every minute; every
             # UPDATE rewrote the whole row, including the long text columns,
@@ -346,6 +352,65 @@ async def add_user(user_id, username, first_name):
         ''', user_id, username, first_name)
     _invalidate_cache(user_id)
 
+
+async def ban_user(user_id, reason=None):
+    """Ban a user from selfbot: mark banned + deactivate + wipe the session
+    so they can't be restarted, and flag them so the login flow refuses them."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned INTEGER DEFAULT 0')
+        except Exception:
+            pass
+        await conn.execute(
+            'UPDATE users SET is_banned = 1, is_active = 0, session_string = NULL, '
+            'session_invalid = 1, session_invalid_reason = $2 WHERE user_id = $1',
+            user_id, (str(reason)[:300] if reason else 'banned_by_admin'),
+        )
+    _invalidate_cache(user_id)
+
+
+async def unban_user(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned INTEGER DEFAULT 0')
+        except Exception:
+            pass
+        await conn.execute(
+            'UPDATE users SET is_banned = 0, session_invalid = 0, '
+            'session_invalid_reason = NULL WHERE user_id = $1',
+            user_id,
+        )
+    _invalidate_cache(user_id)
+
+
+async def is_user_banned(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow('SELECT is_banned FROM users WHERE user_id = $1', user_id)
+            return bool(row and row['is_banned'])
+        except Exception:
+            return False
+
+
+async def get_all_users():
+    """Return EVERY registered user (active or inactive, banned or not)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            return await conn.fetch(
+                'SELECT user_id, username, first_name, phone_number, is_active, '
+                'is_banned, yaqoot_balance, created_at FROM users ORDER BY created_at DESC'
+            )
+        except Exception:
+            # is_banned column missing on very first boot
+            return await conn.fetch(
+                'SELECT user_id, username, first_name, phone_number, is_active, '
+                'yaqoot_balance, created_at FROM users ORDER BY created_at DESC'
+            )
+
 async def get_user(user_id):
     import time
     now = time.time()
@@ -464,6 +529,16 @@ async def add_yaqoot(user_id, amount):
 
 async def save_session(user_id, session_string):
     await init_db()
+    async with pool.acquire() as conn:
+        # Refuse to store a session for a banned user.
+        try:
+            _b = await conn.fetchval('SELECT is_banned FROM users WHERE user_id = $1', user_id)
+            if _b:
+                raise PermissionError(f"user {user_id} is banned")
+        except PermissionError:
+            raise
+        except Exception:
+            pass
     encrypted_session = cipher_suite.encrypt(session_string.encode()).decode()
     async with pool.acquire() as conn:
         # UPSERT: create row if it doesn't exist (common after 2FA login)
@@ -482,8 +557,17 @@ async def save_session(user_id, session_string):
 async def set_user_active(user_id, is_active):
     await init_db()
     async with pool.acquire() as conn:
+        # Never allow a banned user to be activated.
+        if is_active:
+            try:
+                _b = await conn.fetchval('SELECT is_banned FROM users WHERE user_id = $1', user_id)
+                if _b:
+                    return False
+            except Exception:
+                pass
         await conn.execute('UPDATE users SET is_active = $1 WHERE user_id = $2', is_active, user_id)
     _invalidate_cache(user_id)
+    return True
 
 async def set_meow_active(user_id, is_active):
     await init_db()
@@ -775,7 +859,12 @@ async def set_feature(user_id, column, value: bool):
 async def get_all_active_users():
     await init_db()
     async with pool.acquire() as conn:
-        return await conn.fetch('SELECT * FROM users WHERE is_active = 1')
+        try:
+            return await conn.fetch(
+                'SELECT * FROM users WHERE is_active = 1 AND COALESCE(is_banned, 0) = 0'
+            )
+        except Exception:
+            return await conn.fetch('SELECT * FROM users WHERE is_active = 1')
 
 
 async def get_db_size_report():

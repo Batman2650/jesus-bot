@@ -277,6 +277,16 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
         except Exception:
             pass
         return
+    # Banned users never get a client — enforced here so a stale DB row / panel
+    # toggle can't resurrect a banned selfbot.
+    try:
+        from bot.database import is_user_banned as _isb
+        if await _isb(user_id):
+            LAST_START_ERRORS[user_id] = "این حساب توسط مدیر مسدود شده است."
+            log.info(f"Skip starting selfbot for user {user_id}: banned")
+            return
+    except Exception:
+        pass
     # Skip users already flagged as requiring re-login — avoids retry spam and
     # wasted Telegram auth calls every manager_loop cycle.
     try:

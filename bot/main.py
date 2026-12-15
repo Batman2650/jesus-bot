@@ -2735,6 +2735,19 @@ async def cmd_start(message: Message):
     if MAINTENANCE_MODE and message.from_user.id != ADMIN_ID:
         await message.answer("⚠️ **ربات موقتاً خاموش است.**\n\nلطفاً بعداً تلاش کنید.")
         return
+    # Banned users are refused even at /start.
+    try:
+        from bot.database import is_user_banned as _isb
+        if await _isb(message.from_user.id):
+            await message.answer(
+                "🚫 **حساب شما مسدود شده است.**\n\n"
+                "دسترسی شما به ربات و سلف‌بات لغو شده است.\n"
+                "برای پیگیری با پشتیبانی تماس بگیرید.",
+                parse_mode="Markdown",
+            )
+            return
+    except Exception:
+        pass
     await add_user(message.from_user.id, message.from_user.username, message.from_user.first_name)
     
     caption = (
@@ -2756,14 +2769,100 @@ async def cmd_start(message: Message):
 async def cmd_users(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
-    users = await get_all_active_users()
+    from bot.database import get_all_users
+    users = await get_all_users()
     if not users:
-        await message.answer("هیچ کاربر فعالی یافت نشد.")
+        await message.answer("هیچ کاربری ثبت نشده است.")
         return
-    text = "👥 **کاربران لاگین شده:**\n\n"
+    # Telegram limits a single message to 4096 chars — split into chunks.
+    header = f"👥 **لیست کاربران ({len(users)} نفر):**\n\n"
+    chunks = []
+    cur = header
     for u in users:
-        text += f"👤 {u['first_name']} | 🆔 `{u['user_id']}`\n📱 {u['phone_number']} | 💎 {u['yaqoot_balance']}\n➖➖➖➖➖\n"
-    await message.answer(text, parse_mode="Markdown")
+        _banned = bool(u.get('is_banned')) if hasattr(u, 'get') else False
+        _active = bool(u.get('is_active')) if hasattr(u, 'get') else False
+        status = "🚫 مسدود" if _banned else ("🟢 فعال" if _active else "⚪️ غیرفعال")
+        line = (
+            f"👤 {u['first_name'] or '-'} | 🆔 `{u['user_id']}`\n"
+            f"📱 {u['phone_number'] or '-'} | 💎 {u['yaqoot_balance']} | {status}\n"
+            "➖➖➖➖➖\n"
+        )
+        if len(cur) + len(line) > 3800:
+            chunks.append(cur)
+            cur = ""
+        cur += line
+    if cur:
+        chunks.append(cur)
+    for chunk in chunks:
+        try:
+            await message.answer(chunk, parse_mode="Markdown")
+        except Exception:
+            await message.answer(chunk)
+
+
+@dp.message(Command("ban"))
+async def cmd_ban(message: Message):
+    """Admin-only: /ban <user_id> [reason] — ban a user from the selfbot."""
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ شما دسترسی به این دستور را ندارید.")
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 2:
+        await message.answer("⚠️ فرمت صحیح:\n`/ban <user_id> [دلیل]`\nمثال: `/ban 123456789 تخلف`", parse_mode="Markdown")
+        return
+    try:
+        target_id = int(parts[1])
+    except ValueError:
+        await message.answer("⚠️ آیدی باید عدد باشد.")
+        return
+    reason = parts[2].strip() if len(parts) > 2 else "banned_by_admin"
+    from bot.database import ban_user
+    await ban_user(target_id, reason)
+    # Stop the running selfbot immediately (if any)
+    try:
+        from selfbot.manager import stop_user_client
+        await stop_user_client(target_id)
+    except Exception:
+        pass
+    await message.answer(
+        f"🚫 کاربر `{target_id}` با موفقیت **مسدود** شد.\n"
+        f"📝 دلیل: {reason}\n\n"
+        "سلف‌بات او خاموش شد و اجازهٔ لاگین مجدد ندارد.",
+        parse_mode="Markdown",
+    )
+    try:
+        await bot.send_message(
+            target_id,
+            "🚫 **حساب شما در Jesus Self مسدود شد.**\n\n"
+            "دسترسی شما به سلف‌بات لغو شده است.\n"
+            f"دلیل: {reason}",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+
+
+@dp.message(Command("unban"))
+async def cmd_unban(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ شما دسترسی به این دستور را ندارید.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("⚠️ فرمت صحیح:\n`/unban <user_id>`", parse_mode="Markdown")
+        return
+    try:
+        target_id = int(parts[1].strip())
+    except ValueError:
+        await message.answer("⚠️ آیدی باید عدد باشد.")
+        return
+    from bot.database import unban_user
+    await unban_user(target_id)
+    await message.answer(
+        f"✅ کاربر `{target_id}` از حالت مسدود خارج شد.\n"
+        "او می‌تواند دوباره از منوی «✨ ساخت سلف» لاگین کند.",
+        parse_mode="Markdown",
+    )
 
 
 @dp.message(Command("db"))
@@ -2851,7 +2950,12 @@ async def cmd_broadcast(message: Message):
         return
 
     status = await message.answer("⏳ در حال ارسال به همه کاربران...")
-    users = await get_all_active_users()
+    # Broadcast to EVERY registered user (active or inactive), not just active ones.
+    try:
+        from bot.database import get_all_users as _gau
+        users = await _gau()
+    except Exception:
+        users = await get_all_active_users()
     ids = {u["user_id"] for u in users}
     if ADMIN_ID:
         ids.add(ADMIN_ID)
@@ -3024,6 +3128,14 @@ async def cb_reset_session(callback: CallbackQuery):
 @dp.callback_query(F.data == "manage_toggle_on")
 async def cb_toggle_on(callback: CallbackQuery):
     user_id = callback.from_user.id
+    # Banned users can never re-enable their selfbot from the panel.
+    try:
+        from bot.database import is_user_banned as _isb
+        if await _isb(user_id):
+            await callback.answer("🚫 حساب شما توسط مدیر مسدود شده است.", show_alert=True)
+            return
+    except Exception:
+        pass
     balance = await get_yaqoot(user_id)
     if balance < 10:
         await callback.answer("❌ موجودی یاقوت شما کمتر از ۱۰ است!", show_alert=True)
@@ -3388,6 +3500,18 @@ async def cb_cancel(message: Message):
 
 
 async def _do_send_code(message: Message, phone: str):
+    # Refuse banned users before touching Telegram.
+    try:
+        from bot.database import is_user_banned as _isb
+        if await _isb(message.from_user.id):
+            await message.answer(
+                "🚫 **حساب شما مسدود است.**\n\nاجازهٔ ساخت یا ورود به سلف‌بات را ندارید.",
+                reply_markup=MAIN_KEYBOARD, parse_mode="Markdown",
+            )
+            USER_STATES.pop(message.from_user.id, None)
+            return
+    except Exception:
+        pass
     await message.answer("⏳ در حال ارسال کد...")
     client, code_hash, error = await send_code(phone)
     if error:
@@ -3516,6 +3640,26 @@ async def process_otp_click(callback: CallbackQuery):
 
 async def process_code_input(message: Message, code: str, user_id_override=None):
     user_id = user_id_override or (message.from_user.id if getattr(message, "from_user", None) else message.chat.id)
+    # Final gate: banned users cannot complete login even with a valid code.
+    try:
+        from bot.database import is_user_banned as _isb
+        if await _isb(user_id):
+            _d = CLIENTS.pop(user_id, None)
+            if _d and _d.get("client"):
+                try:
+                    await _d["client"].disconnect()
+                except Exception:
+                    pass
+            USER_STATES.pop(user_id, None)
+            TEMP_CODES.pop(user_id, None)
+            TEMP_CODES.pop(f"msg_{user_id}", None)
+            try:
+                await message.answer("🚫 حساب شما مسدود شده است.", reply_markup=MAIN_KEYBOARD)
+            except Exception:
+                pass
+            return
+    except Exception:
+        pass
     data = CLIENTS.get(user_id)
     if not data:
         try:
