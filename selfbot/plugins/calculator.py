@@ -45,6 +45,8 @@ def _normalize(text: str) -> str:
 # Match expressions: digits, operators, parens, dot, spaces only
 _EXPR_RE = re.compile(r"^[\d\s+\-*/().%]+$")
 _HAS_OP = re.compile(r"[+\-*/%]")
+# Date-like strings (1405/09/24, 2026-12-15, 15-12-2026) must NOT be calculated
+_DATE_LIKE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$")
 
 
 def register(client) -> None:
@@ -69,9 +71,13 @@ def register(client) -> None:
         txt = _normalize(raw)
         if not txt or len(txt) > 80:
             return
-        if not _HAS_OP.search(txt) or not _EXPR_RE.match(txt):
+        if not _EXPR_RE.match(txt):
             return
-        if not re.search(r"\d", txt):
+        if txt[0] in "+-*/%" or txt[-1] in "+-*/%":
+            return
+        if _DATE_LIKE.match(txt):
+            return
+        if not re.search(r"\d[+\-*/%]+\d", txt):
             return
         # Per-user toggle: single DB read only when expression is valid math
         uid = await _own_id()

@@ -529,15 +529,22 @@ def _panel_main(user_id, balance):
     except Exception:
         date_shamsi = date_miladi
     text = (
-        "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n"
-        f"💎 موجودی: **{balance}** یاقوت\n"
-        f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
-        f"⏰ ساعت: `{time_str}`\n"
-        f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
-        "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
+        "╔════════════════════════════╗\n"
+        "      ✦  𝑱𝑬𝑺𝑼𝑺  𝑺𝑬𝑳𝑭  ✦\n"
+        "╚════════════════════════════╝\n\n"
+        "        💎  <b>موجودی یاقوت</b>\n"
+        "     ━━━━━━━━━━━━━━━━━━━━\n"
+        f"            <b>{balance}</b>\n\n"
+        "        ⏳  <b>زمان باقی‌مانده</b>\n"
+        "     ━━━━━━━━━━━━━━━━━━━━\n"
+        f"      <b>{days}</b> روز  ·  <b>{hours}</b> ساعت\n"
+        f"      <b>{minutes}</b> دقیقه  ·  <b>{seconds}</b> ثانیه\n\n"
+        "   ─────────── ✦ ───────────\n"
+        "      👇 یک قابلیت انتخاب کن"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [_btn("🎮 بازی ها", "cat_games", user_id, style="tab", color="primary"), _btn("🛠 ابزار ها", "cat_tools", user_id, style="tab", color="success")],
+        [_btn("📅 تاریخ", "cat_date", user_id, style="tab", color="primary")],
         [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success")],
         [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success")],
         [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary")],
@@ -1066,7 +1073,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
         else:
             await callback.answer(f"❌ خطا در بروزرسانی: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("curse_pack_show:") | F.data.startswith("curse_pack_add:") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status"))
+@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("curse_pack_show:") | F.data.startswith("curse_pack_add:") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status") | F.data.startswith("date_"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
     # ---- Panel ownership guard (extract owner from callback_data) ----
@@ -1853,7 +1860,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 InlineKeyboardButton(text="🌟 ایموجی پریمیوم", callback_data=_cb("tool_premium_info", callback.from_user.id))
             ])
         _tools_rows.extend([
-            [InlineKeyboardButton(text="🔐 چت امن", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="danger")],
+            [InlineKeyboardButton(text="🔐 چت امن", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="primary", color="primary")],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
             [InlineKeyboardButton(text="📡 پینگ", callback_data=_cb("tool_ping_info", callback.from_user.id), style="primary")],
@@ -2485,6 +2492,10 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         return
 
     if data_str == "back_to_panel":
+        try:
+            USER_STATES.pop(callback.from_user.id, None)
+        except Exception:
+            pass
         from bot.database import get_yaqoot as _gy
         balance = await _gy(callback.from_user.id)
         text, kb = _panel_main(callback.from_user.id, balance)
@@ -2654,6 +2665,112 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 await callback.answer(f"خطا: {e}", show_alert=True)
             except Exception:
                 pass
+        return
+
+    if data_str == "cat_date":
+        try:
+            USER_STATES.pop(callback.from_user.id, None)
+        except Exception:
+            pass
+        _jd_now = datetime.now(pytz.timezone('Asia/Tehran'))
+        _ts_now = _jd_now.strftime("%H:%M:%S")
+        _gd_now = _jd_now.strftime("%Y/%m/%d")
+        try:
+            _js_now = JalaliDate(_jd_now).strftime("%Y/%m/%d")
+        except Exception:
+            _js_now = _gd_now
+        info_text = (
+            "╔════════════════════════════╗\n"
+            "        📅  <b>تاریخ و ساعت</b>\n"
+            "╚════════════════════════════╝\n\n"
+            f"   🕐 ساعت:   <code>{_ts_now}</code>\n"
+            f"   📆 شمسی:   <code>{_js_now}</code>\n"
+            f"   🌍 میلادی:  <code>{_gd_now}</code>\n\n"
+            "   ─────────── ✦ ───────────\n"
+            "🔄 <b>تبدیل تاریخ</b>\n"
+            "<blockquote>تاریخ را بفرست؛ ربات خودش تشخیص می‌دهد شمسی است یا میلادی.</blockquote>\n"
+            "🎂 <b>محاسبه سن</b>\n"
+            "<blockquote>تاریخ تولدت را بفرست تا سن و روزهای زندگی‌ات را حساب کند.</blockquote>\n\n"
+            "👇 یکی از گزینه‌های زیر را انتخاب کن:"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔄 تبدیل میلادی → شمسی", callback_data=_cb("date_g2j", callback.from_user.id), style="primary")],
+            [InlineKeyboardButton(text="🔄 تبدیل شمسی → میلادی", callback_data=_cb("date_j2g", callback.from_user.id), style="primary")],
+            [InlineKeyboardButton(text="🎂 محاسبه سن", callback_data=_cb("date_age", callback.from_user.id), style="success")],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id), style="primary")],
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "date_g2j":
+        try:
+            USER_STATES[callback.from_user.id] = "WAITING_G2J"
+        except Exception:
+            pass
+        info_text = (
+            "🔄 <b>تبدیل میلادی → شمسی</b>\n\n"
+            "لطفاً تاریخ میلادی را به فرمت <code>YYYY-MM-DD</code> ارسال کنید.\n"
+            "مثال: <code>2026-12-15</code>\n\n"
+            "⚠️ سال باید ≥ ۱۷۰۰ باشد."
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_date", callback.from_user.id), style="primary")],
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "date_j2g":
+        try:
+            USER_STATES[callback.from_user.id] = "WAITING_J2G"
+        except Exception:
+            pass
+        info_text = (
+            "🔄 <b>تبدیل شمسی → میلادی</b>\n\n"
+            "لطفاً تاریخ شمسی را به فرمت <code>YYYY-MM-DD</code> ارسال کنید.\n"
+            "مثال: <code>1405-09-24</code>\n\n"
+            "⚠️ سال باید < ۱۷۰۰ باشد."
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_date", callback.from_user.id), style="primary")],
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "date_age":
+        try:
+            USER_STATES[callback.from_user.id] = "WAITING_AGE"
+        except Exception:
+            pass
+        info_text = (
+            "🎂 <b>محاسبه سن</b>\n\n"
+            "لطفاً تاریخ تولد خود را ارسال کنید.\n"
+            "فرمت: <code>YYYY-MM-DD</code>\n\n"
+            "✅ ربات خودش تشخیص می‌دهد:\n"
+            "• سال ≥ ۱۷۰۰ ⇒ میلادی\n"
+            "• سال < ۱۷۰۰ ⇒ شمسی\n\n"
+            "مثال شمسی: <code>1380-05-10</code>\n"
+            "مثال میلادی: <code>2001-08-01</code>"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_date", callback.from_user.id), style="primary")],
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
         return
 
     if data_str in ("tool_premium_info", "tog_premium_trigger"):
@@ -3969,6 +4086,101 @@ async def process_password(message: Message):
             await message.answer(f"❌ رمز اشتباه است:\n`{error}`", reply_markup=MAIN_KEYBOARD)
             USER_STATES.pop(message.from_user.id, None)
             CLIENTS.pop(message.from_user.id, None)
+
+def _is_waiting_date(message: Message) -> bool:
+    try:
+        return USER_STATES.get(message.from_user.id) in ("WAITING_G2J", "WAITING_J2G", "WAITING_AGE")
+    except Exception:
+        return False
+
+
+@dp.message(F.text, _is_waiting_date)
+async def process_date_input(message: Message):
+    import re as _re
+    from datetime import date as _date
+    uid = message.from_user.id
+    st = USER_STATES.get(uid)
+    raw = (message.text or "").strip()
+    t = raw.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    t = t.replace("/", "-").replace(".", "-").replace(" ", "")
+    m = _re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", t)
+    if not m:
+        await message.answer(
+            "❌ فرمت تاریخ نامعتبر است.\nفرمت درست: <code>YYYY-MM-DD</code>",
+            parse_mode="HTML",
+        )
+        return
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    try:
+        if st == "WAITING_G2J":
+            if y < 1700:
+                await message.answer("❌ سال میلادی باید ≥ ۱۷۰۰ باشد.", parse_mode="HTML")
+                return
+            g = _date(y, mo, d)
+            j = JalaliDate.fromgregorian(year=g.year, month=g.month, day=g.day)
+            USER_STATES.pop(uid, None)
+            await message.answer(
+                "✅ <b>نتیجه تبدیل</b>\n\n"
+                f"🌍 میلادی: <code>{g.year:04d}-{g.month:02d}-{g.day:02d}</code>\n"
+                f"📅 شمسی: <code>{j.year:04d}/{j.month:02d}/{j.day:02d}</code>",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="🔙 بازگشت به تاریخ", callback_data=_cb("cat_date", uid), style="primary")]
+                ]),
+            )
+            return
+        if st == "WAITING_J2G":
+            if y >= 1700:
+                await message.answer("❌ سال شمسی باید < ۱۷۰۰ باشد.", parse_mode="HTML")
+                return
+            j = JalaliDate(y, mo, d)
+            g = j.to_gregorian()
+            USER_STATES.pop(uid, None)
+            await message.answer(
+                "✅ <b>نتیجه تبدیل</b>\n\n"
+                f"📅 شمسی: <code>{j.year:04d}/{j.month:02d}/{j.day:02d}</code>\n"
+                f"🌍 میلادی: <code>{g.year:04d}-{g.month:02d}-{g.day:02d}</code>",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="🔙 بازگشت به تاریخ", callback_data=_cb("cat_date", uid), style="primary")]
+                ]),
+            )
+            return
+        if st == "WAITING_AGE":
+            if y >= 1700:
+                birth = _date(y, mo, d)
+                bj = JalaliDate.fromgregorian(year=birth.year, month=birth.month, day=birth.day)
+            else:
+                j = JalaliDate(y, mo, d)
+                birth = j.to_gregorian()
+                bj = j
+            today = _date.today()
+            days_alive = (today - birth).days
+            if days_alive < 0:
+                await message.answer("❌ تاریخ تولد در آینده است!", parse_mode="HTML")
+                return
+            years = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
+            months = (today.year - birth.year) * 12 + (today.month - birth.month)
+            if today.day < birth.day:
+                months -= 1
+            USER_STATES.pop(uid, None)
+            await message.answer(
+                "🎂 <b>نتیجه محاسبه سن</b>\n\n"
+                f"📅 تولد شمسی: <code>{bj.year:04d}/{bj.month:02d}/{bj.day:02d}</code>\n"
+                f"🌍 تولد میلادی: <code>{birth.year:04d}-{birth.month:02d}-{birth.day:02d}</code>\n\n"
+                f"🎉 سن شما: <b>{years} سال</b>\n"
+                f"📆 ({months} ماه)\n"
+                f"⏳ روزهای زندگی: <b>{days_alive}</b> روز",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="🔙 بازگشت به تاریخ", callback_data=_cb("cat_date", uid), style="primary")]
+                ]),
+            )
+            return
+    except ValueError:
+        await message.answer("❌ تاریخ نامعتبر است.", parse_mode="HTML")
+        return
+
 
 async def main():
     print("[OK] Jesus Self Manager is running...")
