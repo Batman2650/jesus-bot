@@ -403,6 +403,42 @@ def register(client) -> None:
             if msg is None:
                 return
 
+            # Never treat the management bot's own panel as a rescue prompt —
+            # its «🐈 نجات پیشی» button matched the rescue keyword and got
+            # clicked in a loop, spamming the panel.
+            try:
+                if int(event.chat_id) == int(_uid):
+                    return  # Saved Messages
+                _snd = await event.get_sender()
+            except Exception:
+                _snd = None
+            try:
+                import os as _os
+                _mgmt_bots = {
+                    (_os.getenv("PANEL_BOT_USERNAME") or "").lstrip("@").lower(),
+                    (_os.getenv("PREMIUM_BOT_USERNAME") or "").lstrip("@").lower(),
+                } - {""}
+            except Exception:
+                _mgmt_bots = set()
+            _uname = (getattr(_snd, "username", None) or "").lower() if _snd else ""
+            if _uname and _uname in _mgmt_bots:
+                return
+            # Also skip any keyboard that belongs to the management panel.
+            _mk = getattr(msg, "reply_markup", None)
+            if _mk is not None:
+                try:
+                    from telethon.tl.types import ReplyInlineMarkup as _RIM
+                    if isinstance(_mk, _RIM):
+                        for _row in _mk.rows:
+                            for _b in _row.buttons:
+                                _d = getattr(_b, "data", None)
+                                if _d:
+                                    _ds = _d.decode("utf-8", "ignore")
+                                    if _ds.startswith(("cat_", "tool_", "feat_", "pers_", "manage_", "sec_", "curse_", "enemy_", "toggle_", "tog_", "refresh_", "back_", "panel", "otp_")):
+                                        return
+                except Exception:
+                    pass
+
             has_rescue = _has_rescue(msg)
             if not has_rescue:
                 # Fallback: a SINGLE-button message whose body mentions a cat is

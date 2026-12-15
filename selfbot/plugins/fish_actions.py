@@ -112,12 +112,8 @@ def _pick_button(markup, mode, msg=None):
             candidates.append((score, button))
 
     if not candidates:
-        # Fallback: pick by position based on common conventions
-        # 0 = sell, 1 = cat, 2 = fridge
-        pos = {"sell": 0, "cat": 1, "fridge": 2}.get(mode, 0)
-        if len(buttons) > pos:
-            print(f"[FISH] fallback: using button position {pos} for mode={mode}")
-            return buttons[pos]
+        # Never guess by position — on an unrelated keyboard (management bot
+        # panel, main menu) the first button is something else entirely.
         return None
 
     best_score = max(score for score, _ in candidates)
@@ -184,6 +180,17 @@ async def try_click_now(client, chat_id, msg, owner_id=None):
     markup = getattr(msg, "reply_markup", None)
     if not markup:
         return False
+    # Only ever click INLINE keyboards. Reply-keyboard buttons (e.g. the
+    # management bot's «✨ ساخت سلف» menu) send their label as a text message
+    # when clicked — that caused an endless "ساخت سلف" spam loop.
+    try:
+        from telethon.tl.types import ReplyInlineMarkup as _RIM
+        if not isinstance(markup, _RIM):
+            print("[FISH] refusing to click non-inline (reply) keyboard")
+            return False
+    except Exception:
+        if type(markup).__name__ != "ReplyInlineMarkup":
+            return False
     rarity = detect_rarity(text) or "common"
     # Load the per-user action with safe defaults
     modes = {}

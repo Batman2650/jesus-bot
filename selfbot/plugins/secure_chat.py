@@ -1,40 +1,20 @@
 """Secure Chat plugin (`.چت مخفی` / `.چت امن`).
 
-SECURITY MODEL (read carefully)
--------------------------------
-Telegram delivers a message BEFORE Telethon sees it. So if the user
-writes the secret text in a group, it is ALREADY in group history by the
-time we could delete it — admins can read it from Recent Actions even if
-the message was deleted 0.1s later.
+Preferred flow: use Telegram Inline Mode in the group composer:
+    @SelfJesusBot @username private message
+The query is sent to the bot privately. Only after the sender selects the
+"send secure message" result is a content-free card inserted into the group.
+The secret itself is never sent as a normal group message.
 
-Conclusion: the plaintext must NEVER be typed inside a group. It must
-be composed in Saved Messages (private, no admins), and only a
-click-button CARD should enter the group.
+Fallback flow: the legacy two-step command remains available when Inline
+Mode is unavailable. In a group, send only `.چت امن @user`; the command is
+deleted and a private prompt is sent. Compose the body in Saved Messages.
+Never include secret text in a normal group message: deleting it later does
+not remove it from group history or administrators' Recent Actions.
 
-Flow (two-step)
----------------
-Step 1 — in any group:
-    .چت امن @user          # target only, no text — safe
-  The selfbot:
-    • immediately deletes the command
-    • stores pending state {chat_id, target_uid, target_name, sender}
-    • DMs the user: «حالا در Saved Messages متن را با .چت امن <text> بفرست»
-
-Step 2 — in Saved Messages:
-    .چت امن <message text>  # body only, no target — never enters any group
-  The selfbot:
-    • reads pending state (the group chat_id + target)
-    • stores the token in DB
-    • sends the card into the pending group via inline bot
-    • clears pending state
-
-Result: no plaintext EVER enters the group. Only the card (which
-contains zero message content) is posted. Admin can see the card, not
-the message.
-
-Legacy shortcut (discouraged): if the user tries `.چت امن @user <text>`
-inside a group, they get a clear warning explaining why this is unsafe
-and told to split into the two steps above.
+The current server implementation stores the message body in the bot
+ database for up to 24 hours. This is not end-to-end encryption; operators
+ with database access may be able to access the stored content.
 """
 import logging
 import re

@@ -135,14 +135,39 @@ def register(client) -> None:
             from selfbot.plugins.fish_actions import detect_rarity, try_click_now
             rarity = detect_rarity(text)
             if not rarity:
-                # Even without a known rarity, proceed if the message has inline buttons —
-                # try_click_now will fall back to the user's "common" mode.
-                if not getattr(event.message, "reply_markup", None):
-                    return
+                # A real Meowie catch ALWAYS states the rarity. Without it the
+                # message is some other bot's keyboard (e.g. the management
+                # bot panel) — clicking it caused random button spam.
+                return
+            # A real Meowie catch ALSO contains weight/level markers. This
+            # stops ordinary Persian chat words like «معمولی» or «عادی»
+            # from matching a rarity and making us click unrelated keyboards.
+            _catch_markers = ("وزن", "سطح", "صید", "ماهی", "🎣", "🐟", "🐠", "🐡")
+            if not any(mk in text for mk in _catch_markers):
+                return
 
             uid = await _own()
             if uid is None:
                 print("[FISH] account id unavailable; refusing to click")
+                return
+            if int(event.chat_id) == int(uid):
+                return  # never touch Saved Messages
+
+            # Never click buttons sent by the management / premium bot itself.
+            try:
+                import os as _os
+                _mgmt_bots = {
+                    (_os.getenv("PANEL_BOT_USERNAME") or "").lstrip("@").lower(),
+                    (_os.getenv("PREMIUM_BOT_USERNAME") or "").lstrip("@").lower(),
+                } - {""}
+            except Exception:
+                _mgmt_bots = set()
+            try:
+                sender = await event.get_sender()
+            except Exception:
+                sender = None
+            _snd_uname = (getattr(sender, "username", None) or "").lower() if sender else ""
+            if _snd_uname and _snd_uname in _mgmt_bots:
                 return
 
             current_chat_id = int(event.chat_id)
@@ -154,23 +179,26 @@ def register(client) -> None:
             if target_chat_id:
                 allowed_chats.add(target_chat_id)
             for cid in FISHING_TASKS.keys():
-                allowed_chats.add(int(cid))
-
-            if allowed_chats and current_chat_id not in allowed_chats:
+                try:
+                    if int(cid[0]) == int(uid):
+                        allowed_chats.add(int(cid[1]))
+                except Exception:
+                    pass
+            # No configured target → do NOT click anything anywhere.
+            if not allowed_chats:
+                return
+            if current_chat_id not in allowed_chats:
                 curr_str = str(current_chat_id).replace("-100", "").replace("-", "")
                 matched = any(str(c).replace("-100", "").replace("-", "") == curr_str for c in allowed_chats)
                 if not matched:
                     print(f"[FISH] chat {current_chat_id} not in allowed {allowed_chats}; ignoring")
                     return
 
-            sender = None
-            try:
-                sender = await event.get_sender()
-            except Exception:
-                pass
-            if sender and not getattr(sender, "bot", False) and getattr(sender, "id", None) != current_chat_id:
-                if not getattr(event.message, "reply_markup", None):
-                    return
+            # Only ever click keyboards that come from a BOT in an allowed
+            # chat. Previously a non-bot message with any inline keyboard could
+            # match the rarity words and trigger stray clicks on random buttons.
+            if sender is None or not getattr(sender, "bot", False):
+                return
 
             msg = event.message
             key = (current_chat_id, msg.id)

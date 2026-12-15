@@ -830,23 +830,37 @@ async def store_secure_msg(token, sender_id, target_id, target_name, text):
                 target_name TEXT,
                 text TEXT NOT NULL,
                 views INT DEFAULT 0,
+                published BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ DEFAULT NOW()
             )
         ''')
         try:
             await conn.execute("ALTER TABLE secure_msgs ADD COLUMN IF NOT EXISTS target_name TEXT")
+            # Existing messages remain valid for their original 24-hour TTL.
+            await conn.execute("ALTER TABLE secure_msgs ADD COLUMN IF NOT EXISTS published BOOLEAN NOT NULL DEFAULT TRUE")
         except Exception:
             pass
         await conn.execute(
-            'INSERT INTO secure_msgs(token, sender_id, target_id, target_name, text) VALUES($1,$2,$3,$4,$5)',
+            'INSERT INTO secure_msgs(token, sender_id, target_id, target_name, text, published) VALUES($1,$2,$3,$4,$5,FALSE)',
             token, int(sender_id), int(target_id), target_name, text,
         )
         try:
             await conn.execute(
-                "DELETE FROM secure_msgs WHERE created_at < NOW() - INTERVAL '24 hours'"
+                "DELETE FROM secure_msgs WHERE (published = FALSE AND created_at < NOW() - INTERVAL '15 minutes') OR (published = TRUE AND created_at < NOW() - INTERVAL '24 hours')"
             )
         except Exception:
             pass
+
+
+async def mark_secure_published(token, sender_id):
+    """Keep an inline message only after its owner actually selects the result."""
+    await init_db()
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            "UPDATE secure_msgs SET published = TRUE WHERE token = $1 AND sender_id = $2",
+            token, int(sender_id),
+        )
+        return result.endswith("1")
 
 
 async def get_secure_msg(token):

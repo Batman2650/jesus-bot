@@ -548,6 +548,156 @@ def _panel_main(user_id, balance):
 
 _LIVE_INLINE_CACHE = {}  # user_id -> (timestamp, photo_url)
 
+
+def _secure_card_payload(info, token):
+    """Build a clean, content-free secure-chat card for the group."""
+    import html as _html
+    target_id = int(info.get("target_id") or 0)
+    target_name = (info.get("target_name") or "کاربر").strip() or "کاربر"
+    safe_name = _html.escape(target_name)
+    card_text = (
+        "╭━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       🔐 <b>پیام محرمانه</b>\n"
+        "       <i>JESUS SELF</i>\n"
+        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        f'👤 <b>گیرنده:</b> <a href="tg://user?id={target_id}">{safe_name}</a>\n'
+        "🛡 <b>حریم خصوصی:</b> متن در گروه نمایش داده نمی‌شود.\n\n"
+        "<blockquote>یک پیام امن برای شما ثبت شده است.\n"
+        "برای مشاهده، دکمهٔ زیر را انتخاب کنید.\n\n"
+        "🔒 مشاهدهٔ محتوا فقط برای فرستنده و گیرنده مجاز است.</blockquote>\n"
+        "<i>پیام امن · Jesus Self</i>"
+    )
+    try:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="👁 مشاهده پیام امن", callback_data=f"sec_view:{token}", style="success"),
+            InlineKeyboardButton(text="🗑 حذف کارت", callback_data=f"sec_del:{token}", style="danger"),
+        ]])
+    except Exception:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="👁 مشاهده پیام امن", callback_data=f"sec_view:{token}"),
+            InlineKeyboardButton(text="🗑 حذف کارت", callback_data=f"sec_del:{token}"),
+        ]])
+    return card_text, kb
+
+
+async def _resolve_secure_inline_target(query: InlineQuery, target_raw: str):
+    """Resolve a human Telegram user using the sender's own active Telethon session."""
+    target = (target_raw or "").strip()
+    if not target:
+        return None, None
+
+    lookup = int(target) if target.isdigit() else "@" + target.lstrip("@")
+    if isinstance(lookup, int) and lookup <= 0:
+        return None, None
+
+    # Bot API getChat cannot reliably resolve arbitrary personal usernames.
+    # Use the Telethon session belonging to the person who opened Inline Mode.
+    try:
+        from selfbot.manager import ACTIVE_CLIENTS as _ACTIVE_CLIENTS
+        # Prefer the sender's own client. On ROLE=manage, user sessions run on
+        # separate shards, so fall back to the management account for public
+        # usernames and peers already known to that session.
+        user_client = _ACTIVE_CLIENTS.get(int(query.from_user.id))
+        if not user_client or not user_client.is_connected():
+            user_client = _ACTIVE_CLIENTS.get(ADMIN_ID)
+        if user_client and user_client.is_connected():
+            from telethon.tl.types import User as _TLUser
+            entity = await user_client.get_entity(lookup)
+            if not isinstance(entity, _TLUser) or getattr(entity, "bot", False):
+                return None, None
+            name = " ".join(part for part in (
+                getattr(entity, "first_name", None),
+                getattr(entity, "last_name", None),
+            ) if part).strip() or getattr(entity, "username", None) or str(entity.id)
+            return int(entity.id), name
+    except Exception as exc:  # noqa: BLE001
+        logging.info("[SEC-SEND] Telethon target lookup failed for %s: %s", target, exc)
+
+    # Compatibility fallback for users already known to the management bot.
+    try:
+        chat = await bot.get_chat(lookup if isinstance(lookup, int) else lookup)
+        chat_type = getattr(getattr(chat, "type", None), "value", getattr(chat, "type", None))
+        if chat_type != "private":
+            return None, None
+        target_id = getattr(chat, "id", None)
+        if not target_id:
+            return None, None
+        name = getattr(chat, "first_name", None) or getattr(chat, "username", None) or str(target_id)
+        return int(target_id), name
+    except Exception:
+        return None, None
+
+
+async def _serve_secure_send_inline(query: InlineQuery) -> bool:
+    """Handle `@Bot @username message` and return a content-free group card."""
+    raw = (query.query or "").strip()
+    if not raw:
+        return False
+    parts = raw.split(None, 1)
+    if len(parts) < 2:
+        return False
+    target_raw, body = parts[0], parts[1].strip()
+    # Backward-compatible optional prefix: s / secure / امن / چت.
+    if target_raw.lower() in ("s", "secure", "امن", "چت") and body:
+        parts2 = body.split(None, 1)
+        if len(parts2) < 2:
+            return False
+        target_raw, body = parts2[0], parts2[1].strip()
+    if not (target_raw.startswith("@") or target_raw.isdigit()):
+        return False
+    if not body:
+        return False
+
+    target_id, target_name = await _resolve_secure_inline_target(query, target_raw)
+    if not target_id or int(target_id) == int(query.from_user.id):
+        try:
+            await query.answer([], cache_time=0, is_personal=True)
+        except Exception:
+            pass
+        return True
+
+    # The secret is stored server-side; only the content-free card is returned
+    # as the inline result and can be inserted into the group by an explicit tap.
+    import secrets as _secrets
+    token = _secrets.token_urlsafe(12)
+    try:
+        from bot.database import store_secure_msg
+        await store_secure_msg(
+            token, query.from_user.id, int(target_id), target_name or "کاربر", body
+        )
+    except Exception as _se:
+        logging.warning("[SEC-SEND] store failed: %s", _se)
+        try:
+            await query.answer([], cache_time=0, is_personal=True)
+        except Exception:
+            pass
+        return True
+
+    card_text, kb = _secure_card_payload(
+        {"target_id": target_id, "target_name": target_name or "کاربر"}, token
+    )
+    result = InlineQueryResultArticle(
+        # The chosen_inline_result update uses this opaque token to mark the
+        # payload as published. BotFather Inline Feedback must be enabled.
+        id=f"sec_{token}",
+        title=f"🔐 ارسال پیام امن به {target_name or 'کاربر'}",
+        description="برای قراردادن کارت امن در گروه انتخاب کنید؛ متن پیام در گروه نمایش داده نمی‌شود.",
+        input_message_content=InputTextMessageContent(
+            message_text=card_text, parse_mode="HTML"
+        ),
+        reply_markup=kb,
+    )
+    try:
+        await query.answer([result], cache_time=0, is_personal=True)
+    except Exception as _ans_err:
+        logging.warning("[SEC-SEND] inline answer failed: %s", _ans_err)
+        try:
+            await query.answer([result], cache_time=0, is_personal=True)
+        except Exception:
+            pass
+    return True
+
+
 async def _serve_secure_inline(query: InlineQuery) -> bool:
     """Handle `secure:<token>` inline queries. Returns True if handled."""
     _token = (query.query or "")[len("secure:"):].strip()
@@ -563,40 +713,7 @@ async def _serve_secure_inline(query: InlineQuery) -> bool:
         except Exception:
             pass
         return True
-    _target_id = int(_info["target_id"])
-    _target_name = (_info.get("target_name") or "کاربر").strip() or "کاربر"
-    # Escape target name for HTML
-    _safe_name = _target_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    # ── Designed card: header with brand, tag recipient clearly ──
-    _card_text = (
-        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
-        "      🔐 <b>پیام امن</b>\n"
-        "      ⚡ <i>Jesus Self</i>\n"
-        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
-        f"👤 <b>مخاطب:</b> <a href=\"tg://user?id={_target_id}\">{_safe_name}</a>\n\n"
-        "<blockquote>🔒 این پیام <b>رمزنگاری‌شده</b> است. هیچ متنی داخل گروه ذخیره نمی‌شود.\n"
-        f"فقط <a href=\"tg://user?id={_target_id}\">{_safe_name}</a> می‌تواند محتوا را ببیند.</blockquote>"
-    )
-    try:
-        from aiogram.types import InlineKeyboardMarkup as _IKM
-        _kb = _IKM(inline_keyboard=[[
-            InlineKeyboardButton(
-                text="👁 مشاهده پیام",
-                callback_data=f"sec_view:{_token}",
-                style="success",
-            ),
-            InlineKeyboardButton(
-                text="🗑 حذف کارت",
-                callback_data=f"sec_del:{_token}",
-                style="danger",
-            ),
-        ]])
-    except Exception:
-        from aiogram.types import InlineKeyboardMarkup as _IKM
-        _kb = _IKM(inline_keyboard=[[
-            InlineKeyboardButton(text="👁 مشاهده پیام", callback_data=f"sec_view:{_token}"),
-            InlineKeyboardButton(text="🗑 حذف کارت", callback_data=f"sec_del:{_token}"),
-        ]])
+    _card_text, _kb = _secure_card_payload(_info, _token)
     _result = InlineQueryResultArticle(
         id=hashlib.md5(_token.encode("utf-8")).hexdigest(),
         title="🔐 ارسال پیام امن",
@@ -666,41 +783,38 @@ async def _secure_cb_impl(callback: CallbackQuery) -> None:
         return
 
     if clicker == target_id:
-        # ── Primary delivery: ALERT popup (only the clicker sees it) ──
-        # This is the MOST secure path: the text is NEVER stored in any chat
-        # (no DM, no Saved Messages). Only the clicker's screen briefly shows
-        # it. Also avoids the `/start` requirement — no bot DM needed.
-        _alert_text = f"🔐 پیام امن:\n\n{body}"
-        # Telegram alert limit is 200 chars; truncate conservatively.
-        if len(_alert_text) > 190:
-            _alert_text = _alert_text[:187] + "..."
-        _alert_ok = False
-        try:
-            await callback.answer(_alert_text, show_alert=True)
-            _alert_ok = True
-        except Exception as _al_err:
-            logging.warning(f"[SEC] alert delivery failed: {_al_err}")
-        # ── Also deliver full text via DM (for long messages) ──
-        _dm_ok = False
-        if len(body) > 160:
+        import html as _html
+        _safe_body = _html.escape(body)
+        _safe_name = _html.escape(info.get("target_name", "گیرنده") or "گیرنده")
+        # Short text fits in Telegram's callback alert. Long text must be
+        # delivered completely in the bot DM; never mark a truncated alert as viewed.
+        delivered = False
+        if len(body) <= 160:
+            try:
+                await callback.answer(f"🔐 پیام امن:\n\n{body}", show_alert=True)
+                delivered = True
+            except Exception as _al_err:
+                logging.warning("[SEC] alert delivery failed: %s", _al_err)
+        else:
             try:
                 await callback.bot.send_message(
                     target_id,
-                    f"🔐 <b>پیام امن</b>\n\n{body}",
+                    f"🔐 <b>پیام امن</b>\n\n{_safe_body}",
                     parse_mode="HTML",
                     disable_web_page_preview=True,
                 )
-                _dm_ok = True
+                await callback.answer("✅ پیام کامل در گفت‌وگوی خصوصی ربات ارسال شد.", show_alert=True)
+                delivered = True
             except Exception as _dm_err:
-                logging.info(f"[SEC] DM failed (fallback to alert only): {_dm_err}")
-        if not _alert_ok and not _dm_ok:
-            try:
-                await callback.answer(
-                    "⚠️ ارسال پیام ناموفق. لطفاً یک‌بار به بات /start بدهید.",
-                    show_alert=True,
-                )
-            except Exception:
-                pass
+                logging.info("[SEC] long-message DM failed: %s", _dm_err)
+                try:
+                    await callback.answer(
+                        "⚠️ برای دریافت پیام بلند، ابتدا وارد گفت‌وگوی خصوصی ربات شوید و /start را بزنید؛ سپس دوباره تلاش کنید.",
+                        show_alert=True,
+                    )
+                except Exception:
+                    pass
+        if not delivered:
             return
         try:
             await mark_secure_viewed(token)
@@ -709,9 +823,9 @@ async def _secure_cb_impl(callback: CallbackQuery) -> None:
         try:
             await callback.bot.send_message(
                 sender_id,
-                f"👁 <b>پیام امن شما دیده شد</b>\n\n"
-                f"👤 گیرنده: <a href=\"tg://user?id={target_id}\">{info.get('target_name', 'گیرنده') or 'گیرنده'}</a>\n"
-                f"📝 متن: <i>{body[:120]}</i>",
+                f"👁 <b>پیام امن شما مشاهده شد</b>\n\n"
+                f"👤 گیرنده: <a href=\"tg://user?id={target_id}\">{_safe_name}</a>\n"
+                f"📝 متن: <i>{_html.escape(body[:120])}</i>",
                 parse_mode="HTML",
                 disable_web_page_preview=True,
             )
@@ -833,8 +947,26 @@ async def inline_panel(query: InlineQuery):
                 await query.answer([article_result], cache_time=0)
             except Exception as _ans_err2:
                 logging.warning(f"[PANEL] inline fallback answer failed: {type(_ans_err2).__name__}: {_ans_err2}")
-    else:
-        await query.answer([], cache_time=0)
+        return
+
+    handled = await _serve_secure_send_inline(query)
+    if handled:
+        return
+    await query.answer([], cache_time=0)
+
+
+@dp.chosen_inline_result()
+async def process_secure_chosen_inline_result(chosen) -> None:
+    """Promote the pending payload only after the sender selects its inline card."""
+    result_id = (getattr(chosen, "result_id", None) or "").strip()
+    if not result_id.startswith("sec_"):
+        return
+    token = result_id[4:]
+    try:
+        from bot.database import mark_secure_published
+        await mark_secure_published(token, chosen.from_user.id)
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("[SEC-SEND] chosen inline result update failed: %s", exc)
 
 
 @dp.callback_query(F.data.startswith("sec_view:") | F.data.startswith("sec_del:"))
@@ -923,33 +1055,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 pass
         return
 
-    if data_str == "cat_tools":
-        from bot.database import get_yaqoot as _gy
-        try:
-            balance = await _gy(callback.from_user.id)
-        except Exception as _ge:
-            logging.warning(f"[PANEL] get_yaqoot failed: {_ge}")
-            balance = 0
-        balance = int(balance or 0)
-        try:
-            text, kb = _panel_main(callback.from_user.id, balance)
-        except Exception as _me:
-            logging.exception(f"[PANEL] _panel_main failed: {_me}")
-            text = "🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**\n\n⚠️ خطا در بارگذاری اطلاعات. دوباره امتحان کن."
-            kb = InlineKeyboardMarkup(inline_keyboard=[
-                [_btn("🔄 تلاش مجدد", "cat_home", callback.from_user.id, style="primary", color="success")],
-                [_btn("❌ بستن", "feat_close", callback.from_user.id, style="danger", color="danger")],
-            ])
-        try:
-            await _edit_panel(callback, text, kb, parse_mode="Markdown")
-            await callback.answer()
-        except Exception as e:
-            logging.exception(f"[PANEL] cat_home edit failed: {e}")
-            try:
-                await callback.answer(f"خطا: {str(e)[:120]}", show_alert=True)
-            except Exception:
-                pass
-        return
+
 
     if data_str == "cat_tabchi":
         from bot.database import get_tabchi_active, get_tabchi_text, get_tabchi_interval, get_tabchi_target_title
@@ -2433,71 +2539,57 @@ async def process_inline_panel_callback(callback: CallbackQuery):
 
     if data_str == "tool_secure_chat_info":
         _p = config.PREFIX if 'config' in globals() else '.'
+        _bot_username = (_os.getenv("PANEL_BOT_USERNAME") or "SelfJesusBot").strip().lstrip("@")
         info_text = (
-            "╔════════════════════════╗\n"
-            "     🔐 <b>چت امن</b>\n"
-            "     ⚡ <i>Jesus Self</i>\n"
-            "╚════════════════════════╝\n\n"
-            "<i>ارسال پیام محرمانه در گروه، بدون اینکه متن در گروه ثبت شود</i>\n\n"
+            "╭━━━━━━━━━━━━━━━━━━━━━━━━╮\n"
+            "       🔐 <b>چت امن | JESUS SELF</b>\n"
+            "╰━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+            "<i>ارسال کارت پیام محرمانه با Inline Mode تلگرام</i>\n\n"
+            "<blockquote>با این روش، متن پیام به‌صورت پیام عادی در گروه ارسال نمی‌شود. شما در کادر نوشتن گروه، Inline Mode ربات را باز می‌کنید؛ متن برای ساخت نتیجه به ربات می‌رسد و فقط پس از انتخاب نتیجه، کارت بدون متن در گروه قرار می‌گیرد.</blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "<b>🎯 چه کاری می‌کند؟</b>\n"
-            "<blockquote>یک کارت با دو دکمهٔ «مشاهده» و «حذف» در گروه پست می‌کند. "
-            "متن پیام <b>هیچ‌وقت وارد گروه نمی‌شود</b> — فقط گیرنده با کلیک روی «مشاهده» آن را در یک پاپ‌آپ خصوصی می‌بیند.</blockquote>\n\n"
+            "<b>🚀 روش جدید — فقط در ۳ قدم</b>\n\n"
+            "<b>۱) کادر نوشتن گروه را باز کن</b>\n"
+            f"این الگو را وارد کن (به‌جای نمونه‌ها اطلاعات واقعی را بنویس):\n<code>@{_bot_username} @username متن محرمانه</code>\n\n"
+            "<b>۲) نتیجهٔ اختصاصی را انتخاب کن</b>\n"
+            "پس از واردکردن مخاطب و متن، نتیجه‌ای با عنوان زیر ظاهر می‌شود:\n"
+            "<code>🔐 ارسال پیام امن به نام مخاطب</code>\n"
+            "روی همان نتیجه بزن تا کارت امن در گروه قرار بگیرد. تا پیش از انتخاب نتیجه، هیچ پیام معمولی به گروه ارسال نمی‌شود.\n\n"
+            "<b>۳) گیرنده پیام را مشاهده می‌کند</b>\n"
+            "گیرنده روی «👁 مشاهده پیام امن» می‌زند. دیگر اعضای گروه فقط کارت را می‌بینند و با زدن دکمه، متن برای حساب‌های غیرمجاز نمایش داده نمی‌شود.\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "⚠️ <b>چرا دو مرحله‌ای است؟ (مهم‌ترین بخش)</b>\n"
-            "<blockquote>تلگرام هر پیامی که در گروه تایپ کنی را <b>قبل از اینکه سلف‌بات ببیند</b> "
-            "تحویل می‌دهد و در تاریخچهٔ گروه ثبت می‌کند. حتی اگر <code>0.1</code> ثانیه بعد پاک شود، "
-            "ادمین‌ها در <b>Recent Actions</b> آن را دیده‌اند.\n\n"
-            "به همین دلیل، متن پیام امن <b>هرگز نباید در گروه تایپ شود</b>. "
-            "جریان دو مرحله‌ای تضمین می‌کند که فقط یک کارت خالی وارد گروه شود.</blockquote>\n\n"
+            "<b>🎨 ظاهر کارت و دسترسی‌ها</b>\n"
+            "<blockquote>🔐 کارت شامل نام مخاطب و دکمه‌های «مشاهده پیام امن» و «حذف کارت» است.\n"
+            "👁 مشاهده: فقط فرستنده و گیرنده مجازند متن را ببینند.\n"
+            "🗑 حذف کارت: فقط فرستنده می‌تواند کارت را از گروه حذف کند.\n"
+            "📩 پس از مشاهده، برای فرستنده اعلان دیده‌شدن ارسال می‌شود.</blockquote>\n\n"
+            "<b>📏 محدودیت نمایش متن</b>\n"
+            "پاپ‌آپ تلگرام محدودیت طول دارد. برای پیام‌های بلندتر از حدود ۱۶۰ کاراکتر، ربات علاوه بر پاپ‌آپ تلاش می‌کند متن کامل را در پیوی خودش برای گیرنده بفرستد؛ گیرنده باید قبلاً ربات را با <code>/start</code> فعال کرده باشد.\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "<b>📖 روش صحیح — قدم به قدم</b>\n\n"
-            "<b>مرحله ۱ — در گروه هدف (فقط آیدی، بدون متن):</b>\n"
-            f"<code>{_p}چت امن @user</code>\n\n"
-            "یا روی پیام طرف ریپلای کن و فقط بنویس:\n"
-            f"<code>{_p}چت امن</code>\n\n"
-            "<blockquote>✅ در این مرحله هیچ متن محرمانه‌ای وارد گروه نمی‌شود. "
-            "سلف‌بات دستور را فوراً پاک می‌کند (فقط آیدی بود، حساس نیست) و به Saved Messages تو پیام می‌دهد.</blockquote>\n\n"
-            "<b>مرحله ۲ — در Saved Messages (فقط متن):</b>\n"
-            "برو به Saved Messages و بفرست:\n"
-            f"<code>{_p}چت امن متن محرمانه‌ات</code>\n\n"
-            "<blockquote>✅ متن داخل Saved Messages است — فقط در DB رمزنگاری‌شده ذخیره می‌شود و کارت بدون متن در گروه هدف پست می‌شود.</blockquote>\n\n"
-            "<blockquote>⏱ حالت مرحله ۱ به مدت <b>۱۵ دقیقه</b> فعال می‌ماند. اگر تمام شد، دوباره مرحله ۱ را انجام بده.</blockquote>\n\n"
+            "<b>⚙️ راه‌اندازی اولیه (فقط مدیر ربات)</b>\n"
+            "۱) در <b>@BotFather</b> دستور <code>/setinline</code> را اجرا کن.\n"
+            f"۲) ربات <code>@{_bot_username}</code> را انتخاب و Inline Mode را فعال کن.\n"
+            "۳) در BotFather دستور <code>/setinlinefeedback</code> را اجرا و بازخورد انتخاب نتیجه را روی <b>100%</b> قرار بده؛ این مرحله برای ثبت انتخاب و پاک‌سازی داده‌های انتخاب‌نشده لازم است.\n"
+            "۴) در Render مطمئن شو <code>BOT_TOKEN</code> و <code>PANEL_BOT_USERNAME</code> تنظیم شده‌اند.\n"
+            "۵) برای resolve کردن یوزرنیم حساب‌های شخصی، سلف‌بات فرستنده باید روشن و متصل باشد؛ روی میزبان manage، نشست ادمین برای یوزرنیم‌های عمومی fallback است.\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "<b>🚫 اگر اشتباه در گروه بنویسی چه می‌شود؟</b>\n"
-            "<blockquote>اگر بزنی <code>.چت امن @user سلام</code> در یک گروه:\n"
-            "• دستور فوراً پاک می‌شود (کمترین پنجرهٔ فاش‌شدن)\n"
-            "• در Saved Messages یک <b>هشدار امنیتی</b> می‌گیری با دستورالعمل صحیح\n"
-            "• سلف‌بات هرگز پیام نمی‌فرستد — چون ناامن است</blockquote>\n\n"
+            "<b>🔎 قالب ورودی و عیب‌یابی</b>\n"
+            f"<code>@{_bot_username} @ali سلام، این یک پیام امن است</code>\n"
+            f"<code>@{_bot_username} 123456789 متن محرمانه</code>\n\n"
+            "• مخاطب باید یک حساب کاربری باشد؛ گروه، کانال و ربات مقصد معتبر نیستند.\n"
+            "• اگر نتیجه ظاهر نشد، یوزرنیم را بررسی کن و مطمئن شو سلف‌بات خودت روشن است.\n"
+            "• اگر دکمه‌ها پاسخ ندادند، لاگ Render را با عبارت <code>[SEC]</code> بررسی کن.\n"
+            "• اگر Inline Mode کار نمی‌کند، تنظیم <code>/setinline</code> در BotFather را بررسی کن.\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "<b>🔘 دکمه‌ها</b>\n\n"
-            "<b>👁 مشاهده پیام</b>\n"
-            "<blockquote>• <b>گیرنده:</b> متن در یک پاپ‌آپ خصوصی روی صفحه‌اش ظاهر می‌شود (هیچ‌جا ذخیره نمی‌شود)\n"
-            "• <b>ارسال‌کننده:</b> پاپ‌آپ با متن خودش\n"
-            "• <b>دیگران:</b> «🚫 این پیام برای شما نیست»</blockquote>\n\n"
-            "<b>🗑 حذف کارت</b>\n"
-            "<blockquote>• <b>فقط ارسال‌کننده</b> می‌تواند کارت را از گروه پاک کند\n"
-            "• همزمان توکن از DB پاک می‌شود</blockquote>\n\n"
+            "<b>🛡 نکات مهم حریم خصوصی — حتماً بخوان</b>\n"
+            "<blockquote>✅ مدیران و اعضای گروه فقط کارت بدون متن را می‌بینند؛ متن پیام در تاریخچهٔ گروه قرار نمی‌گیرد.\n"
+            "⚠️ این قابلیت رمزنگاری سرتاسری (E2EE) نیست. در پیاده‌سازی فعلی، متن برای ساخت کارت به سرور ربات می‌رسد و در جدول دیتابیس ذخیره می‌شود؛ مدیر سرور یا دیتابیس ممکن است به آن دسترسی داشته باشد.\n"
+            "⚠️ برای رمزها، اطلاعات بانکی یا داده‌هایی که حتی مالک سرویس نباید ببیند، از این قابلیت استفاده نکن.\n"
+            "⚠️ گیرنده می‌تواند از صفحهٔ خود تصویر بگیرد یا محتوای نمایش‌داده‌شده را بازگو کند؛ هیچ پاپ‌آپی جلوی این کار را نمی‌گیرد.</blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "<b>🔒 چرا امن است؟</b>\n"
-            "<blockquote>• <b>متن هرگز در گروه:</b> نه در تاریخچه، نه در Recent Actions، نه در cache\n"
-            "• <b>متن هرگز در Saved Messages گیرنده:</b> فقط پاپ‌آپ موقت روی صفحه\n"
-            "• <b>دسترسی محدود:</b> فقط گیرنده (با آیدی) و ارسال‌کننده می‌توانند\n"
-            "• <b>یک‌بار مصرف:</b> توکن بعد از مشاهده/حذف از DB پاک می‌شود\n"
-            "• <b>TTL ۲۴ ساعته:</b> اگر دیده نشود، خودکار منقضی می‌شود</blockquote>\n\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "<b>🔧 عیب‌یابی</b>\n"
-            "<blockquote>• اگر کارت ارسال نشد → Inline Mode بات در @BotFather فعال نیست\n"
-            "• اگر دکمه «مشاهده» کار نکرد → لاگ Render را چک کن، مسیر <code>[SEC]</code>\n"
-            "• اگر «کاربر پیدا نشد» → یک‌بار به او پیام بده تا کش شود\n"
-            "• اگر مرحله ۲ خطای «مرحله ۱ تکمیل نشده» داد → پنجرهٔ ۱۵ دقیقه‌ای تمام شده، دوباره مرحله ۱ را بزن</blockquote>\n\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "<b>💡 مثال کامل</b>\n"
-            "<blockquote>1️⃣ در گروه: <code>.چت امن @ali</code>\n"
-            "2️⃣ در Saved Messages: <code>.چت امن رمز وای‌فای: hunter2</code>\n"
-            "3️⃣ علی روی «مشاهده» کلیک می‌کند → پاپ‌آپ با متن رمز\n"
-            "4️⃣ تو در Saved Messages اعلان «دیده شد» می‌گیری</blockquote>\n\n"
-            "<i>👇 برای کپی، روی هر دستور کلیک کن:</i>"
+            "<b>🕒 ماندگاری و روش جایگزین</b>\n"
+            "• رکورد پیام امن تا ۲۴ ساعت اعتبار دارد و پس از آن پاک‌سازی می‌شود. مشاهده، به‌تنهایی توکن را حذف نمی‌کند.\n"
+            "• اگر Inline Mode در دسترس نبود، روش قدیمی هنوز فعال است: در گروه فقط <code>.چت امن @user</code> را بفرست و متن را طبق راهنمای خصوصی سلف‌بات در Saved Messages وارد کن.\n"
+            "• هرگز متن محرمانه را به شکل پیام عادی یا همراه دستور در گروه ارسال نکن؛ حذف بعدی، پیام ثبت‌شده را از تاریخچه یا Recent Actions ادمین‌ها پنهان نمی‌کند."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔄 بروزرسانی راهنما", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="success")],
@@ -3097,7 +3189,32 @@ async def cb_help(message: Message):
         "2️⃣ شماره موبایل خود را به همراه کد کشور (مثال: `+989123456789`) ارسال کنید.\n"
         "3️⃣ کد تایید (OTP) که تلگرام برای شما ارسال می‌کند را وارد کنید.\n"
         "4️⃣ در صورت داشتن رمز دو مرحله‌ای (2FA)، آن را وارد کنید.\n"
-        "5️⃣ با موفقیت سشن شما ساخته می‌شود و سلف‌بات شما فعال می‌گردد! 🚀"
+        "5️⃣ با موفقیت سشن شما ساخته می‌شود و سلف‌بات شما فعال می‌گردد! 🚀\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🔐 **چت امن (پیام محرمانه در گروه)**\n\n"
+        "با Inline Mode ربات، متن پیام شما **هرگز در گروه ثبت نمی‌شود**؛ فقط یک کارت بدون متن وارد گروه می‌گردد.\n\n"
+        "**روش جدید (۳ قدم):**\n"
+        "1️⃣ در کادر نوشتن همان گروه بنویسید:\n"
+        "`@SelfJesusBot @username متن محرمانه`\n"
+        "(به‌جای `@username` می‌توانید آیدی عددی مخاطب را هم بنویسید)\n"
+        "2️⃣ صبر کنید نتیجهٔ «🔐 ارسال پیام امن به …» ظاهر شود و روی آن بزنید؛"
+        " در همین لحظه فقط کارت امن در گروه قرار می‌گیرد.\n"
+        "3️⃣ گیرنده روی دکمهٔ «👁 مشاهده پیام امن» می‌زند و متن را می‌بیند؛"
+        " شما هم اعلان «مشاهده شد» را در پیوی ربات دریافت می‌کنید.\n\n"
+        "**روش جایگزین (اگر Inline Mode در دسترس نبود):**\n"
+        "• در گروه فقط بنویسید: `.چت امن @username` (بدون متن!)\n"
+        "• سپس در Saved Messages بنویسید: `.چت امن متن محرمانه`\n\n"
+        "**⚠️ نکات مهم:**\n"
+        "• هرگز متن محرمانه را در گروه ننویسید؛ حتی اگر پاک شود، در Recent Actions ادمین‌ها می‌ماند.\n"
+        "• متن پیام امن ۲۴ ساعت اعتبار دارد و سپس خودکار پاک می‌شود.\n"
+        "• «مشاهده» و «حذف کارت» فقط برای فرستنده و گیرنده مجاز است.\n"
+        "• این قابلیت E2EE کامل نیست و متن روی سرور ربات نگه‌داری می‌شود؛ "
+        "برای رمزها و اطلاعات بانکی از آن استفاده نکنید.\n"
+        "• برای راهنمای کامل‌تر، در پنل → «🛠 ابزار ها» → «🔐 چت امن» را باز کنید.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🛠 **بخش ابزارها در پنل:** هوش مصنوعی، ماشین حساب، ترجمه، منشی، "
+        "نگهبان چت، ایموجی پریمیوم، چت امن، دشمنان، پخش مدیا در کال و پینگ.\n"
+        "برای باز کردن پنل، در سلف‌بات دستور `.پنل` را بفرستید."
     )
     await message.answer(text, parse_mode="Markdown")
 
