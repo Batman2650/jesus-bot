@@ -742,6 +742,7 @@ async def _secure_cb_impl(callback: CallbackQuery) -> None:
     token = token.strip()
     from bot.database import (
         get_secure_msg, mark_secure_viewed, delete_secure_msg,
+        mark_secure_published,
     )
     info = await get_secure_msg(token)
     if not info:
@@ -751,6 +752,13 @@ async def _secure_cb_impl(callback: CallbackQuery) -> None:
             pass
         return
     sender_id = int(info["sender_id"])
+    # BotFather inline feedback is set to 1/100, so `chosen_inline_result`
+    # rarely fires and the row would be GC'd after 15 min. ANY real button
+    # press proves the card is live in a chat → promote it to published.
+    try:
+        await mark_secure_published(token, sender_id)
+    except Exception:
+        pass
     target_id = int(info["target_id"])
     body = info["text"] or ""
     clicker = callback.from_user.id
@@ -2568,7 +2576,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<b>⚙️ راه‌اندازی اولیه (فقط مدیر ربات)</b>\n"
             "۱) در <b>@BotFather</b> دستور <code>/setinline</code> را اجرا کن.\n"
             f"۲) ربات <code>@{_bot_username}</code> را انتخاب و Inline Mode را فعال کن.\n"
-            "۳) در BotFather دستور <code>/setinlinefeedback</code> را اجرا و بازخورد انتخاب نتیجه را روی <b>100%</b> قرار بده؛ این مرحله برای ثبت انتخاب و پاک‌سازی داده‌های انتخاب‌نشده لازم است.\n"
+            "۳) (اختیاری اما توصیه‌شده) در BotFather دستور <code>/setinlinefeedback</code> را اجرا و بازخورد انتخاب نتیجه را روی <b>100%</b> قرار بده. با مقدار فعلی <b>1/100</b> هم کارت‌ها سالم می‌مانند، چون با اولین کلیک روی دکمه‌ها رکورد «منتشرشده» علامت می‌خورد و تا ۲۴ ساعت نگه داشته می‌شود.\n"
             "۴) در Render مطمئن شو <code>BOT_TOKEN</code> و <code>PANEL_BOT_USERNAME</code> تنظیم شده‌اند.\n"
             "۵) برای resolve کردن یوزرنیم حساب‌های شخصی، سلف‌بات فرستنده باید روشن و متصل باشد؛ روی میزبان manage، نشست ادمین برای یوزرنیم‌های عمومی fallback است.\n\n"
             "━━━━━━━━━━━━━━━━━━\n"

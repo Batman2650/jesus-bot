@@ -110,7 +110,7 @@ async def db_maintenance_loop():
                     _del1 = None
                 try:
                     _del2 = await _c.execute(
-                        "DELETE FROM secure_msgs WHERE (published = FALSE AND created_at < NOW() - INTERVAL '15 minutes') OR (published = TRUE AND created_at < NOW() - INTERVAL '24 hours')"
+                        "DELETE FROM secure_msgs WHERE (published = FALSE AND created_at < NOW() - INTERVAL '6 hours') OR (published = TRUE AND created_at < NOW() - INTERVAL '24 hours')"
                     )
                 except Exception:
                     _del2 = None
