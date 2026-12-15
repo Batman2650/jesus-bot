@@ -3583,7 +3583,8 @@ async def show_otp_keypad(chat_id, user_id):
         [InlineKeyboardButton(text="1", callback_data="otp_1"), InlineKeyboardButton(text="2", callback_data="otp_2"), InlineKeyboardButton(text="3", callback_data="otp_3")],
         [InlineKeyboardButton(text="4", callback_data="otp_4"), InlineKeyboardButton(text="5", callback_data="otp_5"), InlineKeyboardButton(text="6", callback_data="otp_6")],
         [InlineKeyboardButton(text="7", callback_data="otp_7"), InlineKeyboardButton(text="8", callback_data="otp_8"), InlineKeyboardButton(text="9", callback_data="otp_9")],
-        [InlineKeyboardButton(text="⌫ پاک کردن", callback_data="otp_del"), InlineKeyboardButton(text="0", callback_data="otp_0"), InlineKeyboardButton(text="✅ تایید", callback_data="otp_ok")]
+        [InlineKeyboardButton(text="⌫ پاک کردن", callback_data="otp_del"), InlineKeyboardButton(text="0", callback_data="otp_0"), InlineKeyboardButton(text="✅ تایید", callback_data="otp_ok")],
+        [InlineKeyboardButton(text="📩 کد نیامد؟ ارسال مجدد (SMS)", callback_data="resend_sms_code")],
     ])
     # Note: Telegram inline keyboards render LTR by default for numbers, 
     # but if the text is Persian, it might flip. The layout here ensures numbers are LTR.
@@ -3789,26 +3790,45 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
                 chat_id = user_id
             await show_otp_keypad(chat_id, user_id)
 
-@dp.callback_query(F.data.startswith("resend_code"))
-async def resend_code_callback(callback: CallbackQuery):
+async def _resend_login_code(callback: CallbackQuery, force_sms: bool = True):
     user_id = callback.from_user.id
     data = CLIENTS.get(user_id)
     if not data:
         await callback.answer("زمان این مرحله گذشته است. دوباره از منوی «ساخت سلف» شروع کنید.", show_alert=True)
         return
     try:
-        sent = await data["client"].send_code_request(data["phone"])
-        data["hash"] = sent.phone_code_hash
-        data["attempts"] = 0
-        data["sent_at"] = time.time()
-        TEMP_CODES[user_id] = ""
-        await callback.answer("✅ کد جدید ارسال شد.", show_alert=True)
+        from bot.login import request_new_code
+        new_hash, err = await request_new_code(data["client"], data["phone"], force_sms=force_sms)
+    except Exception as e:
+        new_hash, err = None, f"{type(e).__name__}: {e}"
+    if err or not new_hash:
         try:
-            await show_otp_keypad(callback.message.chat.id, user_id)
+            await callback.answer(f"❌ خطا در ارسال کد: {err or 'نامشخص'}", show_alert=True)
         except Exception:
             pass
-    except Exception as e:
-        await callback.answer(f"❌ خطا در ارسال کد: {e}", show_alert=True)
+        return
+    data["hash"] = new_hash
+    data["attempts"] = 0
+    data["sent_at"] = time.time()
+    TEMP_CODES[user_id] = ""
+    try:
+        await callback.answer("✅ کد جدید ارسال شد. اگر باز هم نیامد، تلگرام IP سرور را محدود کرده — TG_PROXY را تنظیم کن.", show_alert=True)
+    except Exception:
+        pass
+    try:
+        await show_otp_keypad(callback.message.chat.id, user_id)
+    except Exception:
+        pass
+
+
+@dp.callback_query(F.data.startswith("resend_code"))
+async def resend_code_callback(callback: CallbackQuery):
+    await _resend_login_code(callback, force_sms=True)
+
+
+@dp.callback_query(F.data == "resend_sms_code")
+async def resend_sms_code_callback(callback: CallbackQuery):
+    await _resend_login_code(callback, force_sms=True)
 
 @dp.callback_query(F.data.startswith("cancel_login"))
 async def cancel_login_callback(callback: CallbackQuery):

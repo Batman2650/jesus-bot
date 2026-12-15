@@ -28,6 +28,11 @@ API_HASH = os.getenv("API_HASH", "")
 if not API_ID or not API_HASH:
     raise RuntimeError("API_ID / API_HASH missing. Fill them in .env")
 
+# Default for forcing SMS delivery of login codes. Cloud/datacenter IPs (Render,
+# Heroku, ...) are often silently ignored by Telegram when requesting a code;
+# force_sms=True asks Telegram to deliver the code via SMS instead.
+_FORCE_SMS_DEFAULT = (os.getenv("LOGIN_FORCE_SMS", "1").strip().lower() in ("1", "true", "yes", "on"))
+
 def _friendly_error(e):
     name = type(e).__name__
     txt = str(e)
@@ -50,12 +55,14 @@ def _friendly_error(e):
     return f"{name}: {txt}"
 
 
-async def send_code(phone):
+async def send_code(phone, force_sms=None):
+    if force_sms is None:
+        force_sms = _FORCE_SMS_DEFAULT
     client = None
     if not API_ID or not API_HASH:
         return None, None, "خطای پیکربندی: API_ID یا API_HASH در تنظیمات سرور (Render) وجود ندارد."
     try:
-        logging.info(f"[LOGIN] Attempting to send code to {phone}")
+        logging.info(f"[LOGIN] Attempting to send code to {phone} (force_sms={force_sms})")
         proxy = _get_proxy()
         kwargs = {"connection_retries": 5, "request_retries": 5, "timeout": 20}
         if proxy:
@@ -68,8 +75,22 @@ async def send_code(phone):
         if not client.is_connected():
             raise RuntimeError("connect returned without an active connection")
         logging.info(f"[LOGIN] Connected to Telegram.")
-        sent_code = await asyncio.wait_for(client.send_code_request(phone), timeout=25.0)
-        logging.info(f"[LOGIN] Code requested successfully.")
+        try:
+            sent_code = await asyncio.wait_for(
+                client.send_code_request(phone, force_sms=bool(force_sms)), timeout=25.0
+            )
+            logging.info(f"[LOGIN] Code requested successfully (force_sms={force_sms}).")
+        except Exception as _fse:
+            if force_sms:
+                logging.warning(
+                    f"[LOGIN] force_sms request failed ({type(_fse).__name__}: {_fse}); retrying without force_sms"
+                )
+                sent_code = await asyncio.wait_for(
+                    client.send_code_request(phone, force_sms=False), timeout=25.0
+                )
+                logging.info("[LOGIN] Code requested successfully (fallback force_sms=False).")
+            else:
+                raise
         return client, sent_code.phone_code_hash, None
     except asyncio.TimeoutError:
         logging.error("[LOGIN] send_code timeout (Telegram unreachable — set TG_PROXY on Render)")
@@ -89,8 +110,55 @@ async def send_code(phone):
         return None, None, _friendly_error(e)
 
 
+async def _ensure_connected(client, timeout=20.0):
+    try:
+        if client is not None and client.is_connected():
+            return True
+    except Exception:
+        pass
+    try:
+        await asyncio.wait_for(client.connect(), timeout=timeout)
+        return client.is_connected()
+    except Exception:
+        return False
+
+
+async def request_new_code(client, phone, force_sms=True, timeout=25.0):
+    """Send a fresh login code on an existing (possibly disconnected) client."""
+    try:
+        if client is None:
+            return None, "سشن یافت نشد. دوباره از «✨ ساخت سلف» شروع کن."
+        try:
+            if not client.is_connected():
+                await asyncio.wait_for(client.connect(), timeout=20.0)
+        except Exception:
+            pass
+        if not client.is_connected():
+            return None, "اتصال به تلگرام برقرار نشد. دوباره تلاش کن."
+        try:
+            sent = await asyncio.wait_for(
+                client.send_code_request(phone, force_sms=bool(force_sms)), timeout=timeout
+            )
+        except Exception as _fse:
+            if force_sms:
+                logging.warning(
+                    f"[LOGIN] resend force_sms failed ({type(_fse).__name__}: {_fse}); retrying without force_sms"
+                )
+                sent = await asyncio.wait_for(
+                    client.send_code_request(phone, force_sms=False), timeout=timeout
+                )
+            else:
+                raise
+        return sent.phone_code_hash, None
+    except asyncio.TimeoutError:
+        return None, "Timeout: تلگرام پاسخ نداد. لطفاً دوباره تلاش کن یا TG_PROXY را تنظیم کن."
+    except Exception as e:
+        return None, _friendly_error(e)
+
+
 async def verify_code(client, phone, code, phone_code_hash):
     try:
+        await _ensure_connected(client)
         await client.sign_in(phone, code, phone_code_hash=phone_code_hash)
         return True, None
     except SessionPasswordNeededError:
@@ -101,6 +169,7 @@ async def verify_code(client, phone, code, phone_code_hash):
 
 async def verify_password(client, password):
     try:
+        await _ensure_connected(client)
         await client.sign_in(password=password)
         return True, None
     except Exception as e:

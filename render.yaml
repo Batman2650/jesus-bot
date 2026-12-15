@@ -48,3 +48,10 @@ services:
         sync: false
       - key: PREMIUM_BOT_USERNAME
         sync: false
+      # Optional proxy for Telegram (socks5:// or http://). Needed when Render's
+      # datacenter IP is blocked/throttled by Telegram and login codes never arrive.
+      - key: TG_PROXY
+        sync: false
+      # Force login codes to be delivered via SMS (useful on datacenter IPs).
+      - key: LOGIN_FORCE_SMS
+        value: "1"
