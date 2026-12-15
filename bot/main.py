@@ -2293,15 +2293,15 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             try:
                 from bot.database import pool as _pool
                 async with _pool.acquire() as _conn:
-                    await _conn.execute("INSERT INTO users(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING", callback.from_user.id)
+                    await _conn.execute("INSERT INTO user_config(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING", callback.from_user.id)
                     if _pf == "font":
-                        _r = await _conn.fetchrow("SELECT rotating_font_on FROM users WHERE user_id=$1", callback.from_user.id)
+                        _r = await _conn.fetchrow("SELECT rotating_font_on FROM user_config WHERE user_id=$1", callback.from_user.id)
                         _cur = bool(_r["rotating_font_on"]) if _r else False
-                        await _conn.execute("UPDATE users SET rotating_font_on=$1 WHERE user_id=$2", 0 if _cur else 1, callback.from_user.id)
+                        await _conn.execute("UPDATE user_config SET rotating_font_on=$1 WHERE user_id=$2", 0 if _cur else 1, callback.from_user.id)
                     elif _pf == "clock":
-                        _r = await _conn.fetchrow("SELECT clock_name_on FROM users WHERE user_id=$1", callback.from_user.id)
+                        _r = await _conn.fetchrow("SELECT clock_name_on FROM user_config WHERE user_id=$1", callback.from_user.id)
                         _cur = bool(_r["clock_name_on"]) if _r else False
-                        await _conn.execute("UPDATE users SET clock_name_on=$1 WHERE user_id=$2", 0 if _cur else 1, callback.from_user.id)
+                        await _conn.execute("UPDATE user_config SET clock_name_on=$1 WHERE user_id=$2", 0 if _cur else 1, callback.from_user.id)
                 await callback.answer("✅ تغییر کرد — سلف‌بات حداکثر ۳۰ ثانیه بعد اعمال می‌کند")
             except Exception as e:
                 await callback.answer(f"خطا: {e}", show_alert=True)
@@ -2319,7 +2319,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             from bot.database import pool as _pp
             async with _pp.acquire() as _cc:
                 _rr = await _cc.fetchrow(
-                    "SELECT COALESCE(rotating_font_on,0) AS f, COALESCE(clock_name_on,0) AS c FROM users WHERE user_id=$1",
+                    "SELECT COALESCE(rotating_font_on,0) AS f, COALESCE(clock_name_on,0) AS c FROM user_config WHERE user_id=$1",
                     callback.from_user.id,
                 )
                 _fo = bool(_rr["f"]) if _rr else False

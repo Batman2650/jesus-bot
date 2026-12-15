@@ -224,6 +224,7 @@ async def _ensure_columns():
     from bot.database import init_db, pool
     await init_db()
     async with pool.acquire() as conn:
+        # These live on user_config now (see bot/database.py slim-schema).
         for col, decl in (
             ("rotating_font_on", "INTEGER DEFAULT 0"),
             ("rotating_font_base", "TEXT"),
@@ -231,7 +232,7 @@ async def _ensure_columns():
             ("clock_name_base", "TEXT"),
         ):
             try:
-                await conn.execute(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {col} {decl}")
+                await conn.execute(f"ALTER TABLE user_config ADD COLUMN IF NOT EXISTS {col} {decl}")
             except Exception as e:
                 log.debug(f"ALTER {col} failed: {e}")
 
@@ -241,11 +242,11 @@ async def _read_state(uid):
     from bot.database import pool
     async with pool.acquire() as conn:
         await conn.execute(
-            "INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
+            "INSERT INTO user_config (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
         )
         row = await conn.fetchrow(
             "SELECT rotating_font_on, rotating_font_base, clock_name_on, clock_name_base "
-            "FROM users WHERE user_id = $1", uid,
+            "FROM user_config WHERE user_id = $1", uid,
         )
     if not row:
         return {"font_on": False, "font_base": None, "clock_on": False, "clock_base": None}
@@ -265,9 +266,9 @@ async def _write_state(uid, field, value):
         raise ValueError("bad field")
     async with pool.acquire() as conn:
         await conn.execute(
-            "INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
+            "INSERT INTO user_config (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
         )
-        await conn.execute(f"UPDATE users SET {field} = $1 WHERE user_id = $2", value, uid)
+        await conn.execute(f"UPDATE user_config SET {field} = $1 WHERE user_id = $2", value, uid)
 
 
 # ── Loops ──────────────────────────────────────────────────────────

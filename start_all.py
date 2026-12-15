@@ -115,9 +115,13 @@ async def db_maintenance_loop():
                 except Exception:
                     _del2 = None
                 try:
+                    # tabchi_last_send moved to selfbot_runtime (slim schema).
+                    # Clear stale last-send markers for users inactive 90+ days.
                     _del3 = await _c.execute(
-                        "UPDATE users SET tabchi_last_send = NULL "
-                        "WHERE tabchi_last_send IS NOT NULL AND last_deduction < NOW() - INTERVAL '90 days'"
+                        "UPDATE selfbot_runtime r SET tabchi_last_send = NULL "
+                        "FROM users u WHERE u.user_id = r.user_id "
+                        "AND r.tabchi_last_send IS NOT NULL "
+                        "AND u.last_deduction < NOW() - INTERVAL '90 days'"
                     )
                 except Exception:
                     _del3 = None
@@ -125,7 +129,9 @@ async def db_maintenance_loop():
                     f"[DB-MAINT] cleanup: premium={_del1} secure={_del2} tabchi_old={_del3}"
                 )
                 # Reclaim dead tuples on the busiest small tables
-                for _tbl in ("users", "premium_emoji_map", "enemies", "curses", "secure_msgs", "premium_resend"):
+                for _tbl in ("users", "user_config", "user_texts", "selfbot_runtime",
+                             "premium_emoji_map", "enemies", "curses",
+                             "secure_msgs", "premium_resend"):
                     try:
                         await _c.execute(f"VACUUM ANALYZE {_tbl}")
                     except Exception as _ve:

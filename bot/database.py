@@ -64,6 +64,28 @@ def _invalidate_cache(user_id):
     _OCEAN_ENABLED_CACHE.pop(user_id, None)
     _OCEAN_TARGET_CACHE.pop(user_id, None)
 
+
+async def _ensure_cfg(conn, user_id):
+    """Make sure the user has a config row before an UPDATE."""
+    await conn.execute(
+        'INSERT INTO user_config (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
+        user_id,
+    )
+
+
+async def _ensure_texts(conn, user_id):
+    await conn.execute(
+        'INSERT INTO user_texts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
+        user_id,
+    )
+
+
+async def _ensure_runtime(conn, user_id):
+    await conn.execute(
+        'INSERT INTO selfbot_runtime (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
+        user_id,
+    )
+
 class DBQuotaExceeded(RuntimeError):
     """Raised when Neon reports the project quota/resources are exhausted.
 
@@ -131,61 +153,148 @@ async def init_db():
                     is_active INTEGER DEFAULT 0,
                     yaqoot_balance INTEGER DEFAULT 0,
                     last_deduction TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                    session_invalid INTEGER DEFAULT 0,
+                    session_invalid_reason TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
-            # Add last_deduction if it doesn't exist (for existing tables)
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS last_deduction TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS meow_chat_id TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS meow_chat_title TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS meow_active INTEGER DEFAULT 0')
-            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fishing_active INTEGER DEFAULT 0")
-            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fishing_interval TEXT")
-            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_active INTEGER DEFAULT 0")
-            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_announce INTEGER DEFAULT 0")
-            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_scanning INTEGER DEFAULT 0")
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS meow_interval TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_active INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_enabled TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_target_chat_id TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS ocean_target_chat_title TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS calc_on INTEGER DEFAULT 1')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS trans_on INTEGER DEFAULT 1')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_deleted INTEGER DEFAULT 1')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_selfdestruct INTEGER DEFAULT 1')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS g_edited INTEGER DEFAULT 1')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_trigger_on INTEGER DEFAULT 1')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_interval TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_on INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_text TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_pv INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_persona TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_smart INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS always_online INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS always_typing INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_seen INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS muted_users BIGINT[] DEFAULT \'{}\'')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS panel_chat_id BIGINT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_active INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_text TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_interval TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_target TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_target_title TEXT')
-            # Tabchi banner is stored as a MESSAGE REFERENCE in Saved Messages
-            # (chat_id + msg_id). The image bytes NEVER touch Neon. Only tiny
-            # integers + short caption are persisted.
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_msg_id BIGINT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_msg_chat BIGINT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_kind TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_name TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_banner_text TEXT')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_targets TEXT')
-            # Session invalidation marker: set when decryption fails or session
-            # is truly revoked. Panel shows a re-login prompt; manager_loop skips
-            # users flagged here to avoid log/CPU spam.
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid INTEGER DEFAULT 0')
-            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_invalid_reason TEXT')
+            # The old single wide `users` table is split by WRITE FREQUENCY.
+            # Billing runs hourly and the selfbot heartbeat every minute; every
+            # UPDATE rewrote the whole row, including the long text columns,
+            # leaving dead TOAST tuples behind. That churn — not the settings
+            # themselves — is what grew the database to hundreds of MB.
+            #   users           -> identity + session + balance (small, hot)
+            #   selfbot_runtime -> owner heartbeat + last-send timestamp (hottest)
+            #   user_config     -> the settings the user actually chose (cold)
+            #   user_texts      -> a few long free-text blobs (cold, biggest)
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS user_config (
+                    user_id BIGINT PRIMARY KEY,
+                    calc_on INTEGER DEFAULT 1,
+                    trans_on INTEGER DEFAULT 1,
+                    g_deleted INTEGER DEFAULT 1,
+                    g_selfdestruct INTEGER DEFAULT 1,
+                    g_edited INTEGER DEFAULT 1,
+                    premium_trigger_on INTEGER DEFAULT 1,
+                    meow_active INTEGER DEFAULT 0,
+                    meow_interval TEXT,
+                    meow_chat_id TEXT,
+                    meow_chat_title TEXT,
+                    fishing_active INTEGER DEFAULT 0,
+                    fishing_interval TEXT,
+                    fish_mode_legendary TEXT,
+                    fish_mode_epic TEXT,
+                    fish_mode_rare TEXT,
+                    fish_mode_common TEXT,
+                    save_cat_active INTEGER DEFAULT 0,
+                    save_cat_announce INTEGER DEFAULT 0,
+                    save_cat_scanning INTEGER DEFAULT 0,
+                    fridge_active INTEGER DEFAULT 0,
+                    fridge_interval TEXT,
+                    fridge_post_mode TEXT DEFAULT 'sell',
+                    tabchi_active INTEGER DEFAULT 0,
+                    tabchi_interval TEXT,
+                    tabchi_target TEXT,
+                    tabchi_target_title TEXT,
+                    tabchi_banner_msg_id BIGINT,
+                    tabchi_banner_msg_chat BIGINT,
+                    tabchi_banner_kind TEXT,
+                    tabchi_banner_name TEXT,
+                    secretary_on INTEGER DEFAULT 0,
+                    secretary_smart INTEGER DEFAULT 0,
+                    lock_pv INTEGER DEFAULT 0,
+                    always_online INTEGER DEFAULT 0,
+                    always_typing INTEGER DEFAULT 0,
+                    auto_seen INTEGER DEFAULT 0,
+                    panel_chat_id BIGINT,
+                    muted_users BIGINT[] DEFAULT '{}',
+                    rotating_font_on INTEGER DEFAULT 0,
+                    rotating_font_base TEXT,
+                    clock_name_on INTEGER DEFAULT 0,
+                    clock_name_base TEXT
+                )
+            ''')
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS user_texts (
+                    user_id BIGINT PRIMARY KEY,
+                    tabchi_text TEXT,
+                    tabchi_banner_text TEXT,
+                    tabchi_targets TEXT,
+                    secretary_text TEXT,
+                    secretary_persona TEXT
+                )
+            ''')
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS selfbot_runtime (
+                    user_id BIGINT PRIMARY KEY,
+                    owner TEXT,
+                    owner_ts TIMESTAMPTZ,
+                    tabchi_last_send DOUBLE PRECISION
+                )
+            ''')
+            # ── One-time migration off the old wide `users` rows ──
+            try:
+                _old_cols = {r['column_name'] for r in await conn.fetch(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'users'"
+                )}
+                _cfg_cols = [
+                    'calc_on', 'trans_on', 'g_deleted', 'g_selfdestruct', 'g_edited',
+                    'premium_trigger_on', 'meow_active', 'meow_interval',
+                    'meow_chat_id', 'meow_chat_title', 'fishing_active',
+                    'fishing_interval', 'fish_mode_legendary', 'fish_mode_epic',
+                    'fish_mode_rare', 'fish_mode_common', 'save_cat_active',
+                    'save_cat_announce', 'save_cat_scanning', 'fridge_active',
+                    'fridge_interval', 'fridge_post_mode', 'tabchi_active',
+                    'tabchi_interval', 'tabchi_target', 'tabchi_target_title',
+                    'tabchi_banner_msg_id', 'tabchi_banner_msg_chat',
+                    'tabchi_banner_kind', 'tabchi_banner_name', 'secretary_on',
+                    'secretary_smart', 'lock_pv', 'always_online', 'always_typing',
+                    'auto_seen', 'panel_chat_id', 'muted_users',
+                    'rotating_font_on', 'rotating_font_base',
+                    'clock_name_on', 'clock_name_base',
+                ]
+                _have = [c for c in _cfg_cols if c in _old_cols]
+                if _have:
+                    _c = ', '.join(_have)
+                    await conn.execute(
+                        f"INSERT INTO user_config (user_id, {_c}) "
+                        f"SELECT user_id, {_c} FROM users "
+                        f"ON CONFLICT (user_id) DO NOTHING"
+                    )
+                _txt_cols = ['tabchi_text', 'tabchi_banner_text', 'tabchi_targets',
+                             'secretary_text', 'secretary_persona']
+                _have_t = [c for c in _txt_cols if c in _old_cols]
+                if _have_t:
+                    _c = ', '.join(_have_t)
+                    await conn.execute(
+                        f"INSERT INTO user_texts (user_id, {_c}) "
+                        f"SELECT user_id, {_c} FROM users "
+                        f"ON CONFLICT (user_id) DO NOTHING"
+                    )
+                if 'tabchi_last_send' in _old_cols:
+                    await conn.execute(
+                        "INSERT INTO selfbot_runtime (user_id, tabchi_last_send) "
+                        "SELECT user_id, tabchi_last_send FROM users "
+                        "WHERE tabchi_last_send IS NOT NULL "
+                        "ON CONFLICT (user_id) DO NOTHING"
+                    )
+                _drop_cols = [
+                    'tabchi_text', 'tabchi_banner_text', 'tabchi_targets',
+                    'secretary_text', 'secretary_persona', 'tabchi_last_send',
+                    'ocean_active', 'ocean_enabled',
+                    'ocean_target_chat_id', 'ocean_target_chat_title',
+                    'panel_thumb_template', 'panel_thumb_circle',
+                    'tabchi_banner_b64',
+                ] + _cfg_cols
+                for _col in _drop_cols:
+                    if _col in _old_cols:
+                        try:
+                            await conn.execute(f'ALTER TABLE users DROP COLUMN IF EXISTS {_col}')
+                        except Exception:
+                            pass
+            except Exception as _me:
+                print(f"[DB] slim-schema migration skipped: {type(_me).__name__}: {_me}")
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS global_settings (
                     key TEXT PRIMARY KEY,
@@ -193,7 +302,6 @@ async def init_db():
                 )
             ''')
             # ── DB memory cleanup: thumbnail/live-template storage is no longer used ──
-            # Delete legacy global_settings rows that used to hold base64 template images.
             try:
                 await conn.execute(
                     "DELETE FROM global_settings WHERE key IN "
@@ -201,17 +309,6 @@ async def init_db():
                 )
             except Exception:
                 pass
-            # ── Slim the schema: ONLY the base64 image columns are dropped ──
-            # Essential user data (enemies, curses, banner message-ref, all
-            # settings) stays in Neon. The legacy base64 blob column goes away.
-            for _col in (
-                'panel_thumb_template', 'panel_thumb_circle',
-                'tabchi_banner_b64',
-            ):
-                try:
-                    await conn.execute(f'ALTER TABLE users DROP COLUMN IF EXISTS {_col}')
-                except Exception:
-                    pass
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS enemies (
                     user_id BIGINT NOT NULL,
@@ -257,9 +354,19 @@ async def get_user(user_id):
         return cached[0]
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT * FROM users WHERE user_id = $1', user_id)
-        _USER_CACHE[user_id] = (row, now)
-        return row
+        u = await conn.fetchrow('SELECT * FROM users WHERE user_id = $1', user_id)
+        if not u:
+            return None
+        merged = dict(u)
+        for _tbl in ('user_config', 'user_texts', 'selfbot_runtime'):
+            try:
+                _r = await conn.fetchrow(f'SELECT * FROM {_tbl} WHERE user_id = $1', user_id)
+                if _r:
+                    merged.update(dict(_r))
+            except Exception:
+                pass
+        _USER_CACHE[user_id] = (merged, now)
+        return merged
 
 async def get_decrypted_session(user_id):
     await init_db()
@@ -381,36 +488,36 @@ async def set_user_active(user_id, is_active):
 async def set_meow_active(user_id, is_active):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS meow_active INTEGER DEFAULT 0')
-        await conn.execute('UPDATE users SET meow_active = $1 WHERE user_id = $2', is_active, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET meow_active = $1 WHERE user_id = $2', int(bool(is_active)), user_id)
 
 async def get_meow_active(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT meow_active FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT meow_active FROM user_config WHERE user_id = $1', user_id)
         return bool(row['meow_active']) if row and row['meow_active'] else False
 
 async def get_all_meow_active_users():
     await init_db()
     async with pool.acquire() as conn:
-        return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM users WHERE meow_active = 1')
+        return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM user_config WHERE meow_active = 1')
 
 async def set_meow_interval(user_id, interval_str):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS meow_interval TEXT')
-        await conn.execute('UPDATE users SET meow_interval = $1 WHERE user_id = $2', interval_str, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET meow_interval = $1 WHERE user_id = $2', interval_str, user_id)
 
 async def set_fishing_active(user_id, is_active):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fishing_active INTEGER DEFAULT 0')
-        await conn.execute('UPDATE users SET fishing_active = $1 WHERE user_id = $2', is_active, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET fishing_active = $1 WHERE user_id = $2', int(bool(is_active)), user_id)
 
 async def get_fishing_active(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT fishing_active FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT fishing_active FROM user_config WHERE user_id = $1', user_id)
         return bool(row['fishing_active']) if row and row['fishing_active'] else False
 
 FISH_RARITIES = ("legendary", "epic", "rare", "common")
@@ -421,15 +528,13 @@ async def set_fish_mode(user_id, rarity, mode):
     if rarity not in FISH_RARITIES:
         return
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fish_mode_" + rarity + " TEXT")
-        await conn.execute(f"UPDATE users SET fish_mode_{rarity} = $1 WHERE user_id = $2", mode, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute(f"UPDATE user_config SET fish_mode_{rarity} = $1 WHERE user_id = $2", mode, user_id)
 
 async def get_fish_modes(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        for r in FISH_RARITIES:
-            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fish_mode_" + r + " TEXT")
-        row = await conn.fetchrow("SELECT fish_mode_legendary, fish_mode_epic, fish_mode_rare, fish_mode_common FROM users WHERE user_id = $1", user_id)
+        row = await conn.fetchrow("SELECT fish_mode_legendary, fish_mode_epic, fish_mode_rare, fish_mode_common FROM user_config WHERE user_id = $1", user_id)
         out = {}
         for r in FISH_RARITIES:
             v = row['fish_mode_' + r] if row else None
@@ -440,18 +545,18 @@ async def get_fish_modes(user_id):
 async def get_all_fishing_active_users():
     await init_db()
     async with pool.acquire() as conn:
-        return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM users WHERE fishing_active = 1')
+        return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM user_config WHERE fishing_active = 1')
 
 async def set_fishing_interval(user_id, interval_str):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fishing_interval TEXT')
-        await conn.execute('UPDATE users SET fishing_interval = $1 WHERE user_id = $2', interval_str, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET fishing_interval = $1 WHERE user_id = $2', interval_str, user_id)
 
 async def get_fishing_interval(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT fishing_interval FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT fishing_interval FROM user_config WHERE user_id = $1', user_id)
         return row['fishing_interval'] if row and row['fishing_interval'] else None
 
 
@@ -459,52 +564,49 @@ async def get_fishing_interval(user_id):
 async def set_fridge_interval(user_id, interval_str):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_interval TEXT')
-        await conn.execute('UPDATE users SET fridge_interval = $1 WHERE user_id = $2', interval_str, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET fridge_interval = $1 WHERE user_id = $2', interval_str, user_id)
 
 
 async def get_fridge_interval(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT fridge_interval FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT fridge_interval FROM user_config WHERE user_id = $1', user_id)
         return row['fridge_interval'] if row and row['fridge_interval'] else None
 
 
 async def set_fridge_active(user_id, is_active):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
-        await conn.execute('UPDATE users SET fridge_active = $1 WHERE user_id = $2', int(is_active), user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET fridge_active = $1 WHERE user_id = $2', int(bool(is_active)), user_id)
 
 
 async def get_fridge_active(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
-        row = await conn.fetchrow('SELECT fridge_active FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT fridge_active FROM user_config WHERE user_id = $1', user_id)
         return bool(row['fridge_active']) if row and row['fridge_active'] else False
 
 
 async def get_all_fridge_active_users():
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_active INTEGER DEFAULT 0')
-        return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM users WHERE fridge_active = 1')
+        return await conn.fetch('SELECT user_id, meow_chat_id, meow_chat_title FROM user_config WHERE fridge_active = 1')
 
 
 # ── Tabchi persistent schedule (survives selfbot restart) ─────────
 async def set_tabchi_last_send(user_id, ts):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_last_send DOUBLE PRECISION')
-        await conn.execute('UPDATE users SET tabchi_last_send = $1 WHERE user_id = $2', float(ts), user_id)
+        await _ensure_runtime(conn, user_id)
+        await conn.execute('UPDATE selfbot_runtime SET tabchi_last_send = $1 WHERE user_id = $2', float(ts), user_id)
 
 
 async def get_tabchi_last_send(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS tabchi_last_send DOUBLE PRECISION')
-        row = await conn.fetchrow('SELECT tabchi_last_send FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT tabchi_last_send FROM selfbot_runtime WHERE user_id = $1', user_id)
         return float(row['tabchi_last_send']) if row and row['tabchi_last_send'] else 0.0
 
 
@@ -517,167 +619,103 @@ async def set_fridge_post_mode(user_id, mode):
     if mode not in FRIDGE_POST_MODES:
         mode = "sell"
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_post_mode TEXT DEFAULT 'sell'")
-        await conn.execute("UPDATE users SET fridge_post_mode = $1 WHERE user_id = $2", mode, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute("UPDATE user_config SET fridge_post_mode = $1 WHERE user_id = $2", mode, user_id)
 
 
 async def get_fridge_post_mode(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fridge_post_mode TEXT DEFAULT 'sell'")
-        row = await conn.fetchrow("SELECT fridge_post_mode FROM users WHERE user_id = $1", user_id)
+        row = await conn.fetchrow("SELECT fridge_post_mode FROM user_config WHERE user_id = $1", user_id)
         val = row['fridge_post_mode'] if row and row['fridge_post_mode'] else 'sell'
         return val if val in FRIDGE_POST_MODES else 'sell'
 
 # ── Ocean auto-player settings ────────────────────────────────────
+# REMOVED: the ocean feature was deleted from the schema (its columns are
+# dropped in init_db). These no-op stubs stay so older callers (panel button,
+# selfbot plugin) don't raise AttributeError at import time.
 async def set_ocean_active(user_id, is_active):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute(
-            '''INSERT INTO users (user_id, ocean_active) VALUES ($1, $2)
-               ON CONFLICT (user_id) DO UPDATE SET ocean_active = EXCLUDED.ocean_active''',
-            user_id, int(is_active),
-        )
-    _invalidate_cache(user_id)
+    return None
 
 async def get_ocean_active(user_id):
-    import time
-    now = time.time()
-    cached = _OCEAN_ACTIVE_CACHE.get(user_id)
-    if cached and (now - cached[1]) < _CACHE_TTL:
-        return cached[0]
-    await init_db()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT ocean_active FROM users WHERE user_id = $1', user_id)
-        val = bool(row['ocean_active']) if row and row['ocean_active'] else False
-        _OCEAN_ACTIVE_CACHE[user_id] = (val, now)
-        return val
+    return False
 
 async def set_ocean_enabled(user_id, tasks_list):
-    import json as _json
-    await init_db()
-    async with pool.acquire() as conn:
-        _val = _json.dumps(sorted(set(tasks_list)))
-        await conn.execute(
-            '''INSERT INTO users (user_id, ocean_enabled) VALUES ($1, $2)
-               ON CONFLICT (user_id) DO UPDATE SET ocean_enabled = EXCLUDED.ocean_enabled''',
-            user_id, _val,
-        )
-    _invalidate_cache(user_id)
+    return None
 
 async def get_ocean_enabled(user_id):
-    import time, json as _json
-    now = time.time()
-    cached = _OCEAN_ENABLED_CACHE.get(user_id)
-    if cached and (now - cached[1]) < _CACHE_TTL:
-        return cached[0]
-    await init_db()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT ocean_enabled FROM users WHERE user_id = $1', user_id)
-        res = []
-        if row and row['ocean_enabled']:
-            try:
-                data = _json.loads(row['ocean_enabled'])
-                res = list(data) if isinstance(data, list) else []
-            except Exception:
-                pass
-        _OCEAN_ENABLED_CACHE[user_id] = (res, now)
-        return res
+    return []
 
 async def set_ocean_target(user_id, chat_id, chat_title):
-    await init_db()
-    async with pool.acquire() as conn:
-        await conn.execute('''INSERT INTO users (user_id, ocean_target_chat_id, ocean_target_chat_title)
-                              VALUES ($1, $2, $3)
-                              ON CONFLICT (user_id) DO UPDATE
-                              SET ocean_target_chat_id = $2, ocean_target_chat_title = $3''',
-                           user_id, str(chat_id), chat_title)
-    _invalidate_cache(user_id)
+    return None
 
 async def get_ocean_target(user_id):
-    import time
-    now = time.time()
-    cached = _OCEAN_TARGET_CACHE.get(user_id)
-    if cached and (now - cached[1]) < _CACHE_TTL:
-        return cached[0]
-    await init_db()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT ocean_target_chat_id, ocean_target_chat_title FROM users WHERE user_id = $1', user_id)
-        res = None
-        if row and row['ocean_target_chat_id']:
-            res = {"chat_id": row['ocean_target_chat_id'], "chat_title": row['ocean_target_chat_title'] or ''}
-        _OCEAN_TARGET_CACHE[user_id] = (res, now)
-        return res
+    return None
 
 async def get_all_ocean_active_users():
-    await init_db()
-    async with pool.acquire() as conn:
-        return await conn.fetch('SELECT user_id FROM users WHERE ocean_active = 1')
+    return []
 
 
 async def set_save_cat_active(user_id, is_active):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_active INTEGER DEFAULT 0")
-        await conn.execute("UPDATE users SET save_cat_active = $1 WHERE user_id = $2", is_active, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute("UPDATE user_config SET save_cat_active = $1 WHERE user_id = $2", int(bool(is_active)), user_id)
 
 async def get_save_cat_active(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_active INTEGER DEFAULT 0")
-        row = await conn.fetchrow("SELECT save_cat_active FROM users WHERE user_id = $1", user_id)
+        row = await conn.fetchrow("SELECT save_cat_active FROM user_config WHERE user_id = $1", user_id)
         return bool(row['save_cat_active']) if row and row['save_cat_active'] else False
 
 async def set_save_cat_scanning(user_id, on):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_scanning INTEGER DEFAULT 0")
-        await conn.execute("UPDATE users SET save_cat_scanning = $1 WHERE user_id = $2", on, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute("UPDATE user_config SET save_cat_scanning = $1 WHERE user_id = $2", int(bool(on)), user_id)
 
 async def get_save_cat_scanning(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_scanning INTEGER DEFAULT 0")
-        row = await conn.fetchrow("SELECT save_cat_scanning FROM users WHERE user_id = $1", user_id)
+        row = await conn.fetchrow("SELECT save_cat_scanning FROM user_config WHERE user_id = $1", user_id)
         return bool(row['save_cat_scanning']) if row and row['save_cat_scanning'] else False
 
 async def set_save_cat_announce(user_id, on):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_announce INTEGER DEFAULT 0")
-        await conn.execute("UPDATE users SET save_cat_announce = $1 WHERE user_id = $2", on, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute("UPDATE user_config SET save_cat_announce = $1 WHERE user_id = $2", int(bool(on)), user_id)
 
 async def get_save_cat_announce(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS save_cat_announce INTEGER DEFAULT 0")
-        row = await conn.fetchrow("SELECT save_cat_announce FROM users WHERE user_id = $1", user_id)
+        row = await conn.fetchrow("SELECT save_cat_announce FROM user_config WHERE user_id = $1", user_id)
         return bool(row['save_cat_announce']) if row and row['save_cat_announce'] else False
 
 async def get_all_save_cat_active_users():
     await init_db()
     async with pool.acquire() as conn:
-        return await conn.fetch("SELECT user_id FROM users WHERE save_cat_active = 1")
+        return await conn.fetch("SELECT user_id FROM user_config WHERE save_cat_active = 1")
 
 async def get_meow_interval(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT meow_interval FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT meow_interval FROM user_config WHERE user_id = $1', user_id)
         return row['meow_interval'] if row and row['meow_interval'] else None
 
 async def set_meow_target_db(user_id, chat_id, chat_title):
     await init_db()
     async with pool.acquire() as conn:
-        # Ensure user exists before updating
-        await conn.execute('''
-            INSERT INTO users (user_id, meow_chat_id, meow_chat_title) VALUES ($1, $2, $3)
-            ON CONFLICT (user_id) DO UPDATE SET meow_chat_id = $2, meow_chat_title = $3
-        ''', user_id, chat_id, chat_title)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute(
+            'UPDATE user_config SET meow_chat_id = $1, meow_chat_title = $2 WHERE user_id = $3',
+            chat_id, chat_title, user_id,
+        )
 
 async def get_meow_target_db(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT meow_chat_id, meow_chat_title FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT meow_chat_id, meow_chat_title FROM user_config WHERE user_id = $1', user_id)
         if row and row['meow_chat_id']:
             return {"chat_id": row['meow_chat_id'], "chat_title": row['meow_chat_title']}
         return None
@@ -691,7 +729,7 @@ async def get_feature_flags(user_id):
     await init_db()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT calc_on, trans_on, g_deleted, g_selfdestruct, g_edited FROM users WHERE user_id = $1",
+            "SELECT calc_on, trans_on, g_deleted, g_selfdestruct, g_edited FROM user_config WHERE user_id = $1",
             user_id,
         )
         if not row:
@@ -716,12 +754,11 @@ async def toggle_feature(user_id, column, default=1):
     if column not in allowed:
         raise ValueError("bad column")
     async with pool.acquire() as conn:
-        # ensure row exists
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        row = await conn.fetchrow(f"SELECT {column} FROM users WHERE user_id = $1", user_id)
+        await _ensure_cfg(conn, user_id)
+        row = await conn.fetchrow(f"SELECT {column} FROM user_config WHERE user_id = $1", user_id)
         cur = row[column] if row else default
         new = 0 if cur else 1
-        await conn.execute(f"UPDATE users SET {column} = $1 WHERE user_id = $2", new, user_id)
+        await conn.execute(f"UPDATE user_config SET {column} = $1 WHERE user_id = $2", new, user_id)
         return bool(new)
 
 
@@ -731,8 +768,8 @@ async def set_feature(user_id, column, value: bool):
     if column not in allowed:
         raise ValueError("bad column")
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute(f"UPDATE users SET {column} = $1 WHERE user_id = $2", 1 if value else 0, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute(f"UPDATE user_config SET {column} = $1 WHERE user_id = $2", 1 if value else 0, user_id)
 
 
 async def get_all_active_users():
@@ -942,8 +979,7 @@ async def remove_premium_emoji(user_id, trigger):
 async def get_premium_trigger_on(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_trigger_on INTEGER DEFAULT 1')
-        row = await conn.fetchrow('SELECT premium_trigger_on FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT premium_trigger_on FROM user_config WHERE user_id = $1', user_id)
         return bool(row['premium_trigger_on']) if row and row['premium_trigger_on'] is not None else True
 
 
@@ -951,12 +987,11 @@ async def toggle_premium_trigger(user_id):
     _invalidate_cache(user_id)
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_trigger_on INTEGER DEFAULT 1')
-        row = await conn.fetchrow('SELECT premium_trigger_on FROM users WHERE user_id = $1', user_id)
+        await _ensure_cfg(conn, user_id)
+        row = await conn.fetchrow('SELECT premium_trigger_on FROM user_config WHERE user_id = $1', user_id)
         cur = row['premium_trigger_on'] if row and row['premium_trigger_on'] is not None else 1
         new = 0 if cur else 1
-        await conn.execute('UPDATE users SET premium_trigger_on = $1 WHERE user_id = $2', new, user_id)
+        await conn.execute('UPDATE user_config SET premium_trigger_on = $1 WHERE user_id = $2', new, user_id)
         return bool(new)
 
 
@@ -983,37 +1018,36 @@ async def get_setting(user_id, col, default=None):
     allowed = {"secretary_on","secretary_text","lock_pv","always_online","always_typing","auto_seen"}
     if col not in allowed:
         raise ValueError("bad col")
+    tbl = 'user_texts' if col == 'secretary_text' else 'user_config'
     async with pool.acquire() as conn:
-        row = await conn.fetchrow(f"SELECT {col} FROM users WHERE user_id = $1", user_id)
+        row = await conn.fetchrow(f"SELECT {col} FROM {tbl} WHERE user_id = $1", user_id)
         return row[col] if row and row[col] is not None else default
 
 async def set_secretary_persona(user_id, persona):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_persona TEXT')
-        await conn.execute('UPDATE users SET secretary_persona = $1 WHERE user_id = $2', persona, user_id)
+        await _ensure_texts(conn, user_id)
+        await conn.execute('UPDATE user_texts SET secretary_persona = $1 WHERE user_id = $2', persona, user_id)
 
 
 async def get_secretary_persona(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_persona TEXT')
-        row = await conn.fetchrow('SELECT secretary_persona FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT secretary_persona FROM user_texts WHERE user_id = $1', user_id)
         return row['secretary_persona'] if row and row['secretary_persona'] else None
 
 
 async def set_secretary_smart(user_id, is_on):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_smart INTEGER DEFAULT 0')
-        await conn.execute('UPDATE users SET secretary_smart = $1 WHERE user_id = $2', int(bool(is_on)), user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET secretary_smart = $1 WHERE user_id = $2', int(bool(is_on)), user_id)
 
 
 async def get_secretary_smart(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS secretary_smart INTEGER DEFAULT 0')
-        row = await conn.fetchrow('SELECT secretary_smart FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT secretary_smart FROM user_config WHERE user_id = $1', user_id)
         return bool(row['secretary_smart']) if row and row['secretary_smart'] else False
 
 
@@ -1023,8 +1057,12 @@ async def set_setting(user_id, col, value):
     if col not in allowed:
         raise ValueError("bad col")
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute(f"UPDATE users SET {col} = $1 WHERE user_id = $2", value, user_id)
+        if col == 'secretary_text':
+            await _ensure_texts(conn, user_id)
+            await conn.execute("UPDATE user_texts SET secretary_text = $1 WHERE user_id = $2", value, user_id)
+        else:
+            await _ensure_cfg(conn, user_id)
+            await conn.execute(f"UPDATE user_config SET {col} = $1 WHERE user_id = $2", value, user_id)
 
 async def toggle_setting(user_id, col):
     cur = await get_setting(user_id, col, 0)
@@ -1035,18 +1073,18 @@ async def toggle_setting(user_id, col):
 async def add_muted(user_id, target_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute('UPDATE users SET muted_users = array_append(COALESCE(muted_users, \'{}\'), $1) WHERE user_id = $2 AND NOT ($1 = ANY(COALESCE(muted_users, \'{}\')))', target_id, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET muted_users = array_append(COALESCE(muted_users, \'{}\'), $1) WHERE user_id = $2 AND NOT ($1 = ANY(COALESCE(muted_users, \'{}\')))', target_id, user_id)
 
 async def remove_muted(user_id, target_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('UPDATE users SET muted_users = array_remove(COALESCE(muted_users, \'{}\'), $1) WHERE user_id = $2', target_id, user_id)
+        await conn.execute('UPDATE user_config SET muted_users = array_remove(COALESCE(muted_users, \'{}\'), $1) WHERE user_id = $2', target_id, user_id)
 
 async def get_muted(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT muted_users FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT muted_users FROM user_config WHERE user_id = $1', user_id)
         return list(row['muted_users'] or []) if row else []
 
 async def is_muted(user_id, target_id):
@@ -1136,63 +1174,61 @@ async def reset_session(user_id):
 async def set_panel_chat_id(user_id, chat_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('''
-            INSERT INTO users (user_id, panel_chat_id) VALUES ($1, $2)
-            ON CONFLICT (user_id) DO UPDATE SET panel_chat_id = EXCLUDED.panel_chat_id
-        ''', user_id, chat_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET panel_chat_id = $1 WHERE user_id = $2', chat_id, user_id)
 
 async def set_tabchi_active(user_id, active):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute('UPDATE users SET tabchi_active = $1 WHERE user_id = $2', 1 if active else 0, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET tabchi_active = $1 WHERE user_id = $2', 1 if active else 0, user_id)
 
 async def get_tabchi_active(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT tabchi_active FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT tabchi_active FROM user_config WHERE user_id = $1', user_id)
         return bool(row['tabchi_active']) if row and row['tabchi_active'] else False
 
 async def set_tabchi_text(user_id, text):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute('UPDATE users SET tabchi_text = $1 WHERE user_id = $2', text, user_id)
+        await _ensure_texts(conn, user_id)
+        await conn.execute('UPDATE user_texts SET tabchi_text = $1 WHERE user_id = $2', text, user_id)
 
 async def get_tabchi_text(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT tabchi_text FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT tabchi_text FROM user_texts WHERE user_id = $1', user_id)
         return row['tabchi_text'] if row and row['tabchi_text'] else None
 
 async def set_tabchi_interval(user_id, interval):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute('UPDATE users SET tabchi_interval = $1 WHERE user_id = $2', interval, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET tabchi_interval = $1 WHERE user_id = $2', interval, user_id)
 
 async def get_tabchi_interval(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT tabchi_interval FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT tabchi_interval FROM user_config WHERE user_id = $1', user_id)
         return row['tabchi_interval'] if row and row['tabchi_interval'] else None
 
 async def set_tabchi_target(user_id, target, title):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
-        await conn.execute('UPDATE users SET tabchi_target = $1, tabchi_target_title = $2 WHERE user_id = $3', target, title, user_id)
+        await _ensure_cfg(conn, user_id)
+        await conn.execute('UPDATE user_config SET tabchi_target = $1, tabchi_target_title = $2 WHERE user_id = $3', target, title, user_id)
 
 async def get_tabchi_target(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT tabchi_target FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT tabchi_target FROM user_config WHERE user_id = $1', user_id)
         return row['tabchi_target'] if row and row['tabchi_target'] else None
 
 async def get_tabchi_target_title(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT tabchi_target_title FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT tabchi_target_title FROM user_config WHERE user_id = $1', user_id)
         return row['tabchi_target_title'] if row and row['tabchi_target_title'] else "تنظیم نشده"
 
 # ── Tabchi banner: stored as a MESSAGE REFERENCE in Saved Messages ──
@@ -1201,12 +1237,16 @@ async def get_tabchi_target_title(user_id):
 async def set_tabchi_banner_ref(user_id, msg_id, msg_chat, kind, name, text):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await _ensure_cfg(conn, user_id)
+        await _ensure_texts(conn, user_id)
         await conn.execute(
-            'UPDATE users SET tabchi_banner_msg_id = $1, tabchi_banner_msg_chat = $2, '
-            'tabchi_banner_kind = $3, tabchi_banner_name = $4, tabchi_banner_text = $5 '
-            'WHERE user_id = $6',
-            msg_id, msg_chat, kind, name, text, user_id,
+            'UPDATE user_config SET tabchi_banner_msg_id = $1, tabchi_banner_msg_chat = $2, '
+            'tabchi_banner_kind = $3, tabchi_banner_name = $4 WHERE user_id = $5',
+            msg_id, msg_chat, kind, name, user_id,
+        )
+        await conn.execute(
+            'UPDATE user_texts SET tabchi_banner_text = $1 WHERE user_id = $2',
+            text, user_id,
         )
 
 
@@ -1214,9 +1254,12 @@ async def clear_tabchi_banner(user_id):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute(
-            'UPDATE users SET tabchi_banner_msg_id = NULL, tabchi_banner_msg_chat = NULL, '
-            'tabchi_banner_kind = NULL, tabchi_banner_name = NULL, tabchi_banner_text = NULL '
-            'WHERE user_id = $1',
+            'UPDATE user_config SET tabchi_banner_msg_id = NULL, tabchi_banner_msg_chat = NULL, '
+            'tabchi_banner_kind = NULL, tabchi_banner_name = NULL WHERE user_id = $1',
+            user_id,
+        )
+        await conn.execute(
+            'UPDATE user_texts SET tabchi_banner_text = NULL WHERE user_id = $1',
             user_id,
         )
 
@@ -1231,9 +1274,10 @@ async def get_tabchi_banner(user_id):
     await init_db()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            'SELECT tabchi_banner_msg_id, tabchi_banner_msg_chat, '
-            'tabchi_banner_kind, tabchi_banner_name, tabchi_banner_text '
-            'FROM users WHERE user_id = $1',
+            'SELECT c.tabchi_banner_msg_id, c.tabchi_banner_msg_chat, '
+            'c.tabchi_banner_kind, c.tabchi_banner_name, t.tabchi_banner_text '
+            'FROM user_config c LEFT JOIN user_texts t ON t.user_id = c.user_id '
+            'WHERE c.user_id = $1',
             user_id,
         )
     if not row:
@@ -1258,7 +1302,7 @@ async def get_tabchi_targets(user_id):
     import json as _json
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT tabchi_targets FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT tabchi_targets FROM user_texts WHERE user_id = $1', user_id)
         if not row or not row['tabchi_targets']:
             return []
         try:
@@ -1274,9 +1318,9 @@ async def set_tabchi_targets(user_id, targets):
     import json as _json
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+        await _ensure_texts(conn, user_id)
         await conn.execute(
-            'UPDATE users SET tabchi_targets = $1 WHERE user_id = $2',
+            'UPDATE user_texts SET tabchi_targets = $1 WHERE user_id = $2',
             _json.dumps(targets, ensure_ascii=False), user_id,
         )
 
@@ -1361,7 +1405,7 @@ async def get_global_setting(key, default=None):
 async def get_panel_chat_id(user_id):
     await init_db()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow('SELECT panel_chat_id FROM users WHERE user_id = $1', user_id)
+        row = await conn.fetchrow('SELECT panel_chat_id FROM user_config WHERE user_id = $1', user_id)
         return int(row['panel_chat_id']) if row and row['panel_chat_id'] else None
 
 
@@ -1440,20 +1484,19 @@ async def claim_selfbot(user_id, host_id, force=False):
       - a user explicitly presses the Start button in the panel."""
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner TEXT')
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner_ts TIMESTAMPTZ')
+        await _ensure_runtime(conn, user_id)
         if not force:
             row = await conn.fetchrow(
-                'SELECT selfbot_owner, selfbot_owner_ts, EXTRACT(EPOCH FROM (NOW() - selfbot_owner_ts)) AS age '
-                'FROM users WHERE user_id = $1',
+                'SELECT owner, EXTRACT(EPOCH FROM (NOW() - owner_ts)) AS age '
+                'FROM selfbot_runtime WHERE user_id = $1',
                 user_id,
             )
-            if row and row['selfbot_owner'] and row['selfbot_owner'] != host_id:
+            if row and row['owner'] and row['owner'] != host_id:
                 age = row['age'] if row['age'] is not None else 999999
                 if age < SELFBOT_OWNER_STALE:
                     return False
         await conn.execute(
-            'UPDATE users SET selfbot_owner = $1, selfbot_owner_ts = NOW() WHERE user_id = $2',
+            'UPDATE selfbot_runtime SET owner = $1, owner_ts = NOW() WHERE user_id = $2',
             host_id, user_id,
         )
         return True
@@ -1463,8 +1506,8 @@ async def renew_selfbot(user_id, host_id):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute(
-            'UPDATE users SET selfbot_owner_ts = NOW() '
-            'WHERE user_id = $1 AND selfbot_owner = $2',
+            'UPDATE selfbot_runtime SET owner_ts = NOW() '
+            'WHERE user_id = $1 AND owner = $2',
             user_id, host_id,
         )
 
@@ -1473,8 +1516,8 @@ async def release_selfbot(user_id, host_id):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute(
-            'UPDATE users SET selfbot_owner = NULL, selfbot_owner_ts = NULL '
-            'WHERE user_id = $1 AND selfbot_owner = $2',
+            'UPDATE selfbot_runtime SET owner = NULL, owner_ts = NULL '
+            'WHERE user_id = $1 AND owner = $2',
             user_id, host_id,
         )
 
@@ -1482,16 +1525,15 @@ async def release_selfbot(user_id, host_id):
 async def selfbot_is_owned_elsewhere(user_id, host_id):
     await init_db()
     async with pool.acquire() as conn:
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner TEXT')
-        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS selfbot_owner_ts TIMESTAMPTZ')
+        await _ensure_runtime(conn, user_id)
         row = await conn.fetchrow(
-            'SELECT selfbot_owner, EXTRACT(EPOCH FROM (NOW() - selfbot_owner_ts)) AS age '
-            'FROM users WHERE user_id = $1',
+            'SELECT owner, EXTRACT(EPOCH FROM (NOW() - owner_ts)) AS age '
+            'FROM selfbot_runtime WHERE user_id = $1',
             user_id,
         )
-        if not row or not row['selfbot_owner']:
+        if not row or not row['owner']:
             return False
-        if row['selfbot_owner'] == host_id:
+        if row['owner'] == host_id:
             return False
         age = row['age'] if row['age'] is not None else 999999
         return age < SELFBOT_OWNER_STALE
