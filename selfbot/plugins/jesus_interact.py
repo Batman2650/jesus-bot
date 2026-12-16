@@ -68,36 +68,36 @@ async def _save(uid, st):
  await _ensure_columns()
  from bot.database import pool
  async with pool.acquire() as conn:
- await conn.execute(
- "INSERT INTO user_config (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
- )
- await conn.execute(
- "UPDATE user_config SET jesus_interact_on=$1, jesus_interact_chat=$2, "
- "jesus_interact_mode=$3, jesus_interact_target=$4, jesus_interact_target_name=$5 "
- "WHERE user_id=$6",
- (1 if st.get("on") else 0), st.get("chat_id"), st.get("mode"),
- st.get("target_id"), st.get("target_name"), uid,
- )
+  await conn.execute(
+   "INSERT INTO user_config (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
+  )
+  await conn.execute(
+   "UPDATE user_config SET jesus_interact_on=$1, jesus_interact_chat=$2, "
+   "jesus_interact_mode=$3, jesus_interact_target=$4, jesus_interact_target_name=$5 "
+   "WHERE user_id=$6",
+   (1 if st.get("on") else 0), st.get("chat_id"), st.get("mode"),
+   st.get("target_id"), st.get("target_name"), uid,
+  )
 
 
 async def _load(uid):
  await _ensure_columns()
  from bot.database import pool
  async with pool.acquire() as conn:
- row = await conn.fetchrow(
- "SELECT jesus_interact_on, jesus_interact_chat, jesus_interact_mode, "
- "jesus_interact_target, jesus_interact_target_name FROM user_config WHERE user_id=$1",
- uid,
- )
+  row = await conn.fetchrow(
+   "SELECT jesus_interact_on, jesus_interact_chat, jesus_interact_mode, "
+   "jesus_interact_target, jesus_interact_target_name FROM user_config WHERE user_id=$1",
+   uid,
+  )
  if not row or not row["jesus_interact_on"]:
- return None
+  return None
  return {
- "on": True,
- "chat_id": row["jesus_interact_chat"],
- "mode": row["jesus_interact_mode"] or "idle",
- "target_id": row["jesus_interact_target"],
- "target_name": row["jesus_interact_target_name"] or "",
- "owner_id": uid,
+  "on": True,
+  "chat_id": row["jesus_interact_chat"],
+  "mode": row["jesus_interact_mode"] or "idle",
+  "target_id": row["jesus_interact_target"],
+  "target_name": row["jesus_interact_target_name"] or "",
+  "owner_id": uid,
  }
 
 
