@@ -51,17 +51,17 @@ async def _ensure_columns():
  from bot.database import init_db, pool
  await init_db()
  async with pool.acquire() as conn:
- for col, decl in (
- ("jesus_interact_on", "INTEGER DEFAULT 0"),
- ("jesus_interact_chat", "BIGINT"),
- ("jesus_interact_mode", "TEXT"),
- ("jesus_interact_target", "BIGINT"),
- ("jesus_interact_target_name", "TEXT"),
- ):
- try:
- await conn.execute(f"ALTER TABLE user_config ADD COLUMN IF NOT EXISTS {col} {decl}")
- except Exception as e:
- log.debug(f"ALTER {col} failed: {e}")
+  for col, decl in (
+   ("jesus_interact_on", "INTEGER DEFAULT 0"),
+   ("jesus_interact_chat", "BIGINT"),
+   ("jesus_interact_mode", "TEXT"),
+   ("jesus_interact_target", "BIGINT"),
+   ("jesus_interact_target_name", "TEXT"),
+  ):
+   try:
+    await conn.execute(f"ALTER TABLE user_config ADD COLUMN IF NOT EXISTS {col} {decl}")
+   except Exception as e:
+    log.debug(f"ALTER {col} failed: {e}")
 
 
 async def _save(uid, st):
