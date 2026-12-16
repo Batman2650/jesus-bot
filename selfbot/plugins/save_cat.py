@@ -253,7 +253,7 @@ async def global_scan_loop(client, uid):
                                 await _try_rescue(client, dialog.id, msg, uid=uid)
                     except Exception:
                         pass
-            await asyncio.sleep(20)
+            await asyncio.sleep(2)
         except Exception as e:
             print(f"[SAVE CAT GLOBAL] Error: {e}")
             txt = str(e).lower()

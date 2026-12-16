@@ -208,13 +208,17 @@ def register(client) -> None:
             try:
                 markup = getattr(msg, "reply_markup", None)
                 if not markup:
-                    try:
-                        refreshed = await client.get_messages(current_chat_id, ids=msg.id)
-                        if refreshed:
-                            msg = refreshed
-                            markup = getattr(msg, "reply_markup", None)
-                    except Exception as exc:
-                        print(f"[FISH] message refresh failed: {type(exc).__name__}: {exc}")
+                    for _try in range(4):
+                        await asyncio.sleep(0.7)
+                        try:
+                            refreshed = await client.get_messages(current_chat_id, ids=msg.id)
+                            if refreshed:
+                                msg = refreshed
+                                markup = getattr(msg, "reply_markup", None)
+                                if markup:
+                                    break
+                        except Exception as exc:
+                            print(f"[FISH] message refresh failed: {type(exc).__name__}: {exc}")
                 if not markup:
                     print(f"[FISH] catch result has no inline keyboard yet: chat={current_chat_id} message={msg.id}")
                     return

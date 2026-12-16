@@ -31,24 +31,41 @@ async def meow_loop_wrapper(client, chat_id, interval_str, immediate=True):
     print(f"[MEOW] Start {chat_id} cooldown={cooldown}s")
     while True:
         try:
+            # Re-read the user's latest interval on every tick so live changes apply
+            try:
+                _me = await client.get_me()
+                from bot.database import get_meow_interval as _gmi
+                _iv = await _gmi(_me.id)
+                if _iv:
+                    _parts = str(_iv).strip().split(":")
+                    _cool = (int(_parts[0]) * 60 + int(_parts[1])) if len(_parts) == 2 else int(_parts[0])
+                    if _cool >= 90 and _cool != cooldown:
+                        print(f"[MEOW] interval changed {cooldown}s -> {_cool}s")
+                        cooldown = _cool
+                        next_send = loop.time() + cooldown
+            except Exception:
+                pass
             now = loop.time()
             delay = next_send - now
             if delay > 0:
                 await asyncio.sleep(delay)
-            while not client.is_connected():
+            _wait = 0
+            while not client.is_connected() and _wait < 60:
                 await asyncio.sleep(1)
+                _wait += 1
+            if not client.is_connected():
+                await asyncio.sleep(30)
+                next_send = loop.time() + cooldown
+                continue
             try:
-                import random as _r
-                await asyncio.sleep(_r.uniform(1.5, 4.0))
                 await client.send_message(chat_id, "میو")
                 print(f"[MEOW] Sent to {chat_id}")
             except Exception as e:
                 print(f"[MEOW] Send error {e}")
-                next_send += cooldown
+                next_send = loop.time() + cooldown
                 continue
-            next_send += cooldown
-            if next_send < loop.time():
-                next_send = loop.time()
+            # Fixed cadence: advance by the configured interval (no send-time drift)
+            next_send = loop.time() + cooldown
         except asyncio.CancelledError:
             print(f"[MEOW] Task {chat_id} cancelled")
             break

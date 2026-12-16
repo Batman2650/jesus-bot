@@ -279,18 +279,21 @@ async def _fridge_cycle(client, chat_id, owner_id):
     except Exception as e:
         print(f"[FRIDGE] send error: {type(e).__name__}: {e}")
         return
-    await asyncio.sleep(4)
     fridge_msg = None
-    try:
-        recent = await client.get_messages(chat_id, limit=6)
-    except Exception:
-        return
-    for m in recent:
-        if m.id <= sent.id:
+    for _ in range(10):
+        await asyncio.sleep(1)
+        try:
+            recent = await client.get_messages(chat_id, limit=6)
+        except Exception:
             continue
-        text = getattr(m, "raw_text", "") or ""
-        if "یخچال" in text and getattr(m, "reply_markup", None):
-            fridge_msg = m
+        for m in recent:
+            if m.id <= sent.id:
+                continue
+            text = getattr(m, "raw_text", "") or ""
+            if "یخچال" in text and getattr(m, "reply_markup", None):
+                fridge_msg = m
+                break
+        if fridge_msg is not None:
             break
     if fridge_msg is None:
         print("[FRIDGE] no fridge reply detected")
