@@ -280,40 +280,65 @@ def register(client) -> None:
                     skip_ids.add(status.id)
 
                 ids = []
-                hard_cap = max(cnt * 50, 500)
                 scanned = 0
-                async for msg in client.iter_messages(entity, limit=hard_cap):
-                    scanned += 1
-                    mid = getattr(msg, "id", None)
-                    if not mid or mid in skip_ids:
-                        continue
-                    r = getattr(msg, "reply_to", None)
-                    if topic_id:
-                        if r is None:
+                try:
+                    _iter = client.iter_messages(entity, limit=None)
+                    async for msg in _iter:
+                        scanned += 1
+                        mid = getattr(msg, "id", None)
+                        if not mid or mid in skip_ids:
                             continue
-                        mt = getattr(r, "reply_to_top_id", None)
-                        if mt is None and getattr(r, "forum_topic", False):
-                            mt = getattr(r, "reply_to_msg_id", None)
-                        if mt != topic_id:
-                            continue
-                    else:
-                        if r is not None and getattr(r, "forum_topic", False):
-                            continue
-                    ids.append(mid)
-                    if len(ids) >= cnt:
-                        break
+                        r = getattr(msg, "reply_to", None)
+                        if topic_id:
+                            mt = getattr(r, "reply_to_top_id", None) if r is not None else None
+                            if mt is None and r is not None and getattr(r, "forum_topic", False):
+                                mt = getattr(r, "reply_to_msg_id", None)
+                            if mt != topic_id:
+                                continue
+                        else:
+                            if r is not None and getattr(r, "forum_topic", False) and getattr(r, "reply_to_top_id", None) is not None:
+                                continue
+                        ids.append(mid)
+                        if len(ids) >= cnt:
+                            break
+                except Exception as _iter_err:
+                    log.warning(f"[DEL] iter failed: {_iter_err}")
                 log.info(f"[DEL] topic={topic_id} collected={len(ids)} (want {cnt}) scanned={scanned}")
-                # Delete in safe chunks of 100
+                # Delete in safe chunks of 100, with FloodWait retry
                 deleted = 0
                 for i in range(0, len(ids), 100):
                     chunk = ids[i:i+100]
-                    try:
-                        await client.delete_messages(chat_id, chunk, revoke=True)
-                        deleted += len(chunk)
-                    except Exception as exc:
-                        log.warning(f"chunk delete failed: {exc}")
-                    await asyncio.sleep(0.15)
-                body = f"🧹 <b>پاکسازی با موفقیت انجام شد</b> ({deleted} پیام)\n\n{SIG}"
+                    for attempt in range(4):
+                        try:
+                            _res = await client.delete_messages(chat_id, chunk, revoke=True)
+                            try:
+                                _pc = getattr(_res, "pts_count", None)
+                                if _pc is not None:
+                                    deleted += max(0, int(_pc))
+                                else:
+                                    deleted += len(chunk)
+                            except Exception:
+                                deleted += len(chunk)
+                            break
+                        except Exception as exc:
+                            emsg = str(exc).lower()
+                            if "flood" in emsg or "wait" in emsg or "too many" in emsg:
+                                import re as _r
+                                mm = _r.search(r"(\d+)", str(exc))
+                                wait = int(mm.group(1)) + 2 if mm else 10
+                                log.warning(f"[DEL] flood wait {wait}s")
+                                await asyncio.sleep(wait)
+                                continue
+                            log.warning(f"chunk delete failed: {exc}")
+                            break
+                    await asyncio.sleep(0.2)
+                if deleted < len(ids):
+                    body = (
+                        f"🧹 <b>پاکسازی انجام شد</b> ({deleted} از {len(ids)} پیام)\n"
+                        f"⚠️ بعضی پیام‌ها حذف نشدند — برای حذف پیام دیگران باید در گروه ادمین باشی.\n\n{SIG}"
+                    )
+                else:
+                    body = f"🧹 <b>پاکسازی با موفقیت انجام شد</b> ({deleted} پیام)\n\n{SIG}"
                 if status is not None:
                     try:
                         await status.edit(body, parse_mode="html")
@@ -559,6 +584,11 @@ def register(client) -> None:
         if not text:
             return
         chat_id = event.chat_id
+        # Detect forum topic so spam stays INSIDE the topic where the command was sent.
+        spam_topic_id = None
+        _srt = getattr(event.message, "reply_to", None)
+        if _srt is not None and getattr(_srt, "forum_topic", False):
+            spam_topic_id = getattr(_srt, "reply_to_top_id", None) or getattr(_srt, "reply_to_msg_id", None)
         try:
             await event.delete()
         except Exception:
@@ -570,10 +600,11 @@ def register(client) -> None:
         while sent < n and attempts < max_attempts:
             attempts += 1
             chunk = min(batch, n - sent)
-            results = await _aio.gather(
-                *[client.send_message(chat_id, text) for _ in range(chunk)],
-                return_exceptions=True,
-            )
+            if spam_topic_id:
+                _sends = [client.send_message(chat_id, text, reply_to=spam_topic_id) for _ in range(chunk)]
+            else:
+                _sends = [client.send_message(chat_id, text) for _ in range(chunk)]
+            results = await _aio.gather(*_sends, return_exceptions=True)
             failed = False
             for r in results:
                 if isinstance(r, FloodWaitError):
@@ -589,7 +620,10 @@ def register(client) -> None:
             if failed:
                 await _aio.sleep(0.3)
         try:
-            await client.send_message(chat_id, f"✅ اسپم با موفقیت به پایان رسید ({sent}/{n}) — {SIG}")
+            if spam_topic_id:
+                await client.send_message(chat_id, f"✅ اسپم با موفقیت به پایان رسید ({sent}/{n}) — {SIG}", reply_to=spam_topic_id)
+            else:
+                await client.send_message(chat_id, f"✅ اسپم با موفقیت به پایان رسید ({sent}/{n}) — {SIG}")
         except Exception:
             pass
 

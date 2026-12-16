@@ -19,6 +19,7 @@ can toggle them live without restart.
 import asyncio
 import datetime
 import logging
+import random
 import re
 
 import pytz
@@ -96,13 +97,13 @@ _FONTS = {
         "U": "ⒶⒷⒸⒹⒺⒻⒼⒽⒾⒿⓀⓁⓂⓃⓄⓅⓆⓇⓈⓉⓊⓋⓌⓍⓎⓏ",
         "D": "⓪①②③④⑤⑥⑦⑧⑨",
     },
-    "bubble_black": {
+    "sans_bold": {
         "l": "abcdefghijklmnopqrstuvwxyz",
         "u": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
         "d": "0123456789",
-        "L": "🅐🅑🅒🅓🅔🅕🅖🅗🅘🅙🅚🅛🅜🅝🅞🅟🅠🅡🅢🅣🅤🅥🅦🅧🅨🅩",
-        "U": "🅐🅑🅒🅓🅔🅕🅖🅗🅘🅙🅚🅛🅜🅝🅞🅟🅠🅡🅢🅣🅤🅥🅦🅧🅨🅩",
-        "D": "⓿❶❷❸❹❺❻❼❽❾",
+        "L": "𝗮𝗯𝗰𝗱𝗲𝗳𝗴𝗵𝗶𝗷𝗸𝗹𝗺𝗻𝗼𝗽𝗾𝗿𝘀𝘁𝘂𝘃𝘄𝘅𝘆𝘇",
+        "U": "𝗔𝗕𝗖𝗗𝗘𝗙𝗚𝗛𝗜𝗝𝗞𝗟𝗠𝗡𝗢𝗣𝗤𝗥𝗦𝗧𝗨𝗩𝗪𝗫𝗬𝗭",
+        "D": "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵",
     },
     "square": {
         "l": "abcdefghijklmnopqrstuvwxyz",
@@ -168,21 +169,21 @@ _FONTS = {
         "U": "⒜⒝⒞⒟⒠⒡⒢⒣⒤⒥⒦⒧⒨⒩⒪⒫⒬⒭⒮⒯⒰⒱⒲⒳⒴⒵",
         "D": "⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽",
     },
-    "regional": {
+    "sans_italic": {
         "l": "abcdefghijklmnopqrstuvwxyz",
         "u": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
         "d": "0123456789",
-        "L": "🇦🇧🇨🇩🇪🇫🇬🇭🇮🇯🇰🇱🇲🇳🇴🇵🇶🇷🇸🇹🇺🇻🇼🇽🇾🇿",
-        "U": "🇦🇧🇨🇩🇪🇫🇬🇭🇮🇯🇰🇱🇲🇳🇴🇵🇶🇷🇸🇹🇺🇻🇼🇽🇾🇿",
+        "L": "𝘢𝘣𝘤𝘥𝘦𝘧𝘨𝘩𝘪𝘫𝘬𝘭𝘮𝘯𝘰𝘱𝘲𝘳𝘴𝘵𝘶𝘷𝘸𝘹𝘺𝘻",
+        "U": "𝘈𝘉𝘊𝘋𝘌𝘍𝘎𝘏𝘐𝘑𝘒𝘓𝘔𝘕𝘖𝘗𝘘𝘙𝘚𝘛𝘜𝘝𝘞𝘟𝘠𝘡",
         "D": "0123456789",
     },
-    "squared": {
+    "bold_fraktur": {
         "l": "abcdefghijklmnopqrstuvwxyz",
         "u": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
         "d": "0123456789",
-        "L": "🄰🄱🄲🄳🄴🄵🄶🄷🄸🄹🄺🄻🄼🄽🄾🄿🅀🅁🅂🅃🅄🅅🅆🅇🅈🅉",
-        "U": "🄰🄱🄲🄳🄴🄵🄶🄷🄸🄹🄺🄻🄼🄽🄾🄿🅀🅁🅂🅃🅄🅅🅆🅇🅈🅉",
-        "D": "0123456789",
+        "L": "𝖆𝖇𝖈𝖉𝖊𝖋𝖌𝖍𝖎𝖏𝖐𝖑𝖒𝖓𝖔𝖕𝖖𝖗𝖘𝖙𝖚𝖛𝖜𝖝𝖞𝖟",
+        "U": "𝕬𝕭𝕮𝕯𝕰𝕱𝕲𝕳𝕴𝕵𝕶𝕷𝕸𝕹𝕺𝕻𝕼𝕽𝕾𝕿𝖀𝖁𝖂𝖃𝖄𝖅",
+        "D": "𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗",
     },
     "fraktur": {
         "l": "abcdefghijklmnopqrstuvwxyz",
@@ -195,6 +196,38 @@ _FONTS = {
 }
 
 _FONT_NAMES = list(_FONTS.keys())
+
+# ── Clock styles (10 decorative layouts) ────────────────────────────
+_PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def _fa_digits(s: str) -> str:
+    return s.translate(_PERSIAN_DIGITS)
+
+
+_CLOCK_STYLES = {
+    "SC1":  {"name": "کلاسیک — base | 21:47",        "tpl": "{base} | {t}"},
+    "SC2":  {"name": "ساعت‌دار — base ⏰ 21:47",     "tpl": "{base} ⏰ {t}"},
+    "SC3":  {"name": "نقطه‌ای — base • 21:47 •",     "tpl": "{base} • {t} •"},
+    "SC4":  {"name": "براکت — [21:47] base",         "tpl": "[{t}] {base}"},
+    "SC5":  {"name": "فارسی — base ⌚ ۲۱:۴۷",        "tpl": "{base} ⌚ {t_fa}"},
+    "SC6":  {"name": "نگینی — base ◈ 21:47 ◈",       "tpl": "{base} ◈ {t} ◈"},
+    "SC7":  {"name": "خط‌دار — base ┃ 21:47",        "tpl": "{base} ┃ {t}"},
+    "SC8":  {"name": "قوس‌دار — base ╭ 21:47 ╮",     "tpl": "{base} ╭ {t} ╮"},
+    "SC9":  {"name": "ستاره‌ای — base ✦ 21:47 ✦",    "tpl": "{base} ✦ {t} ✦"},
+    "SC10": {"name": "زمان‌سنج — base ⏱ 21:47",      "tpl": "{base} ⏱ {t}"},
+}
+_DEFAULT_CLOCK_STYLE = "SC1"
+
+
+def _format_clock_name(base: str, stamp: str, style_key=None) -> str:
+    key = style_key or _DEFAULT_CLOCK_STYLE
+    st = _CLOCK_STYLES.get(key) or _CLOCK_STYLES[_DEFAULT_CLOCK_STYLE]
+    try:
+        out = st["tpl"].format(base=base, t=stamp, t_fa=_fa_digits(stamp))
+    except Exception:
+        out = f"{base} | {stamp}"
+    return out[:64]
 
 
 def _stylize(text, font_key):
@@ -230,6 +263,7 @@ async def _ensure_columns():
             ("rotating_font_base", "TEXT"),
             ("clock_name_on", "INTEGER DEFAULT 0"),
             ("clock_name_base", "TEXT"),
+            ("clock_style", "TEXT"),
         ):
             try:
                 await conn.execute(f"ALTER TABLE user_config ADD COLUMN IF NOT EXISTS {col} {decl}")
@@ -245,23 +279,24 @@ async def _read_state(uid):
             "INSERT INTO user_config (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
         )
         row = await conn.fetchrow(
-            "SELECT rotating_font_on, rotating_font_base, clock_name_on, clock_name_base "
+            "SELECT rotating_font_on, rotating_font_base, clock_name_on, clock_name_base, clock_style "
             "FROM user_config WHERE user_id = $1", uid,
         )
     if not row:
-        return {"font_on": False, "font_base": None, "clock_on": False, "clock_base": None}
+        return {"font_on": False, "font_base": None, "clock_on": False, "clock_base": None, "clock_style": None}
     return {
         "font_on": bool(row["rotating_font_on"]),
         "font_base": row["rotating_font_base"],
         "clock_on": bool(row["clock_name_on"]),
         "clock_base": row["clock_name_base"],
+        "clock_style": row["clock_style"],
     }
 
 
 async def _write_state(uid, field, value):
     await _ensure_columns()
     from bot.database import pool
-    allowed = {"rotating_font_on", "rotating_font_base", "clock_name_on", "clock_name_base"}
+    allowed = {"rotating_font_on", "rotating_font_base", "clock_name_on", "clock_name_base", "clock_style"}
     if field not in allowed:
         raise ValueError("bad field")
     async with pool.acquire() as conn:
@@ -272,6 +307,7 @@ async def _write_state(uid, field, value):
 
 
 # ── Loops ──────────────────────────────────────────────────────────
+_LAST_FONT = {}  # uid -> last applied font key (avoid repeats)
 _FONT_INTERVAL = 600  # 10 minutes
 _CLOCK_INTERVAL = 60  # 1 minute
 _RUNNING = {}  # uid -> {"font": task, "clock": task}
@@ -292,7 +328,10 @@ async def _font_loop(client, uid):
             if not base:
                 await asyncio.sleep(30)
                 continue
-            fam = _FONT_NAMES[idx % len(_FONT_NAMES)]
+            last = _LAST_FONT.get(uid)
+            pool = [f for f in _FONT_NAMES if f != last] or _FONT_NAMES
+            fam = random.choice(pool)
+            _LAST_FONT[uid] = fam
             styled = _stylize(base, fam)
             idx += 1
             try:
@@ -322,7 +361,7 @@ async def _clock_loop(client, uid):
                 continue
             now = datetime.datetime.now(pytz.timezone("Asia/Tehran"))
             stamp = now.strftime("%H:%M")
-            name = f"{base} | {stamp}"[:64]
+            name = _format_clock_name(base, stamp, state.get("clock_style"))
             try:
                 await client(functions.account.UpdateProfileRequest(first_name=name))
             except Exception as e:
@@ -431,6 +470,8 @@ def register(client) -> None:
                 f"✅ <b>ساعت اسم روشن شد</b>\n\n"
                 f"📝 نام پایه: <code>{base}</code>\n"
                 f"⏱ هر ۱ دقیقه با ساعت تهران آپدیت می‌شود.\n"
+                f"🎨 ظاهر فعلی: <code>{(state.get('clock_style') or _DEFAULT_CLOCK_STYLE)}</code>\n"
+                f"برای تغییر ظاهر: <code>{p}تنظیم ظاهر ساعت</code>\n"
                 f"برای خاموش: <code>{p}ساعت اسم خاموش</code>",
                 parse_mode="html",
             )
@@ -446,14 +487,87 @@ def register(client) -> None:
             await event.edit("🔴 ساعت اسم خاموش شد و نام اصلی بازگردانده شد.")
             return
         status = "🟢 روشن" if state["clock_on"] else "🔴 خاموش"
+        _cur_style = state.get("clock_style") or _DEFAULT_CLOCK_STYLE
         await event.edit(
             f"⏰ <b>ساعت در نام</b>\n\n"
             f"وضعیت: <b>{status}</b>\n"
-            f"نام پایه: <code>{state['clock_base'] or '—'}</code>\n\n"
+            f"نام پایه: <code>{state['clock_base'] or '—'}</code>\n"
+            f"ظاهر ساعت: <code>{_cur_style}</code>\n\n"
             f"<code>{p}ساعت اسم روشن</code>\n"
-            f"<code>{p}ساعت اسم خاموش</code>",
+            f"<code>{p}ساعت اسم خاموش</code>\n"
+            f"<code>{p}تنظیم ظاهر ساعت</code>",
             parse_mode="html",
         )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:تنظیم ظاهر ساعت|clock style)$"))
+    async def _clock_style_cmd(event: events.NewMessage.Event) -> None:
+        uid = await _me_id()
+        if uid is None:
+            return
+        state = await _read_state(uid)
+        cur = state.get("clock_style") or _DEFAULT_CLOCK_STYLE
+        lines = [
+            "⏰ <b>تنظیم ظاهر ساعت</b>",
+            "",
+            "یکی از کدهای زیر را ارسال کن تا ساعت پروفایلت با آن ظاهر تنظیم شود:",
+            "",
+        ]
+        for k, v in _CLOCK_STYLES.items():
+            mark = "✅" if k == cur else "•"
+            lines.append(f"{mark} <code>{k}</code> — {v['name']}")
+        lines.append("")
+        lines.append(f"<b>کد فعلی:</b> <code>{cur}</code>")
+        lines.append(f"<b>پیش‌فرض:</b> <code>{_DEFAULT_CLOCK_STYLE}</code>")
+        lines.append("")
+        lines.append(f"کد را در هر چتی بفرست (مثلاً <code>SC5</code> یا <code>{p}SC5</code>)")
+        lines.append("اگر ساعتی انتخاب نکنی، همان پیش‌فرض استفاده می‌شود.")
+        try:
+            await event.edit("\n".join(lines), parse_mode="html")
+        except Exception:
+            pass
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"(?i)^{_ep}?SC(\d+)$"))
+    async def _clock_style_pick(event: events.NewMessage.Event) -> None:
+        uid = await _me_id()
+        if uid is None:
+            return
+        num = event.pattern_match.group(1)
+        try:
+            key = f"SC{int(num)}"
+        except Exception:
+            key = ""
+        if key not in _CLOCK_STYLES:
+            try:
+                await event.edit(
+                    f"❌ کد <code>{key or num}</code> وجود ندارد. کدهای معتبر: SC1 تا SC10.",
+                    parse_mode="html",
+                )
+            except Exception:
+                pass
+            return
+        await _write_state(uid, "clock_style", key)
+        state = await _read_state(uid)
+        base = state["clock_base"] or ""
+        applied = False
+        if state["clock_on"] and base:
+            now = datetime.datetime.now(pytz.timezone("Asia/Tehran"))
+            stamp = now.strftime("%H:%M")
+            name = _format_clock_name(base, stamp, key)
+            try:
+                await client(functions.account.UpdateProfileRequest(first_name=name))
+                applied = True
+            except Exception as e:
+                log.debug(f"[clock-style] apply failed: {e}")
+        label = _CLOCK_STYLES[key]["name"]
+        msg = f"✅ ظاهر ساعت روی <b>{label}</b> (<code>{key}</code>) تنظیم شد."
+        if applied:
+            msg += "\n\n✅ به پروفایل تو اعمال شد."
+        elif not state["clock_on"]:
+            msg += f"\n\nبرای فعال شدن ساعت در اسم: <code>{p}ساعت اسم روشن</code>"
+        try:
+            await event.edit(msg, parse_mode="html")
+        except Exception:
+            pass
 
     # Try to start loops on register if the user had them enabled.
     async def _bootstrap():

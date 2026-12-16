@@ -1841,6 +1841,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         _premium_enabled = bool(_prem_token and _prem_user)
         _tools_rows = [
             [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data=_cb("tool_ai_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🤝 تعامل جیزس با دیگران", callback_data=_cb("tool_jesus_interact_info", callback.from_user.id), style="success", color="success")],
             [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🤖 منشی", callback_data=_cb("tool_secretary_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
@@ -2406,11 +2407,12 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<blockquote>تمام پیام‌های دریافتی خودکار خوانده و تیک می‌خورند.\n"
             "دستور: <code>.خواندن خودکار</code></blockquote>\n\n"
             "🎨 <b>فونت چرخشی</b>\n"
-            "<blockquote>هر ۱۰ دقیقه نام پروفایل شما با یک فونت جدید یونیکد عوض می‌شود.\n"
+            "<blockquote>هر ۱۰ دقیقه نام پروفایل شما با یکی از ۲۰ فونت یونیکد محبوب و تصادفی عوض می‌شود.\n"
             "دستور: <code>.فونت چرخشی روشن</code> / <code>.فونت چرخشی خاموش</code></blockquote>\n\n"
             "⏰ <b>ساعت در اسم</b>\n"
-            "<blockquote>ساعت تهران هر دقیقه به انتهای نام پروفایل اضافه می‌شود.\n"
-            "دستور: <code>.ساعت اسم روشن</code> / <code>.ساعت اسم خاموش</code></blockquote>\n\n"
+            "<blockquote>ساعت تهران هر دقیقه به نام پروفایل اضافه می‌شود — با ۱۰ ظاهر مختلف.\n"
+            "دستور: <code>.ساعت اسم روشن</code> / <code>.ساعت اسم خاموش</code>\n"
+            "انتخاب ظاهر: <code>.تنظیم ظاهر ساعت</code></blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "👇 برای تغییر وضعیت روی دکمه‌ها کلیک کنید:"
         )
@@ -2491,6 +2493,47 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         text, kb = _panel_main(callback.from_user.id, balance)
         try:
             await _edit_panel(callback, text, kb, parse_mode="Markdown")
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "tool_jesus_interact_info":
+        info_text = (
+            "🤝 <b>تعامل جیزس با دیگران</b>\n\n"
+            "<blockquote>جیزس را مثل یکی از اعضای چت روشن کن؛ سؤال‌ها را جواب می‌دهد، با اعضا تعامل می‌کند و اگر لازم باشد با کسی که تو بخواهی درگیر می‌شود.</blockquote>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🚀 <b>روشن کردن:</b>\n"
+            "<code>.جیزس روشن شو</code>\n"
+            "<blockquote>در همان چت (گروه یا پیوی) بفرست. جیزس می‌گوید روشن شد و می‌پرسد چه کاری برات انجام دهد.</blockquote>\n\n"
+            "🎯 <b>دادن مأموریت:</b>\n"
+            "• دعوا: <code>با فلان کس دعوام شده، جوابش رو بده</code>\n"
+            "• تعامل: <code>با اعضای چت تعامل کن</code>\n"
+            "• سؤال‌ها: هر کس «جیزس» بنویسد یا سؤال بپرسد، جواب می‌گیرد\n\n"
+            "🛑 <b>توقف:</b>\n"
+            "<code>.جیزس خاموش شو</code> — یا در چت بگو «تموم شد / بسه»\n\n"
+            "📊 <b>وضعیت:</b> <code>.جیزس وضعیت</code>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<b>قواعد:</b>\n"
+            "• صاحب سلف همیشه اولویت دارد؛ فقط خودش می‌تواند جیزس را خاموش کند.\n"
+            "• جیزس فحش ناموسی و کلمات رکیک نمی‌دهد؛ با طعنه و کنایه جواب می‌دهد.\n"
+            "• جواب‌ها کوتاه و فارسی است و از بافت همان چت استفاده می‌کند."
+        )
+        rows = []
+        try:
+            from aiogram.types import CopyTextButton
+            _cp = lambda t, s="primary": InlineKeyboardButton(text=f"📋 {t}", copy_text=CopyTextButton(text=t), style=s)
+            rows = [
+                [_cp(".جیزس روشن شو", "success")],
+                [_cp(".جیزس خاموش شو", "danger")],
+                [_cp(".جیزس وضعیت", "primary")],
+            ]
+        except Exception:
+            pass
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
+        try:
+            await _edit_panel(callback, info_text, kb)
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)

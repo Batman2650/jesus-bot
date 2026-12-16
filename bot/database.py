@@ -217,7 +217,13 @@ async def init_db():
                     rotating_font_on INTEGER DEFAULT 0,
                     rotating_font_base TEXT,
                     clock_name_on INTEGER DEFAULT 0,
-                    clock_name_base TEXT
+                    clock_name_base TEXT,
+                    clock_style TEXT,
+                    jesus_interact_on INTEGER DEFAULT 0,
+                    jesus_interact_chat BIGINT,
+                    jesus_interact_mode TEXT,
+                    jesus_interact_target BIGINT,
+                    jesus_interact_target_name TEXT
                 )
             ''')
             await conn.execute('''
