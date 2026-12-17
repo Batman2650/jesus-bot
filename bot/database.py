@@ -791,6 +791,68 @@ async def get_all_save_cat_active_users():
     async with pool.acquire() as conn:
         return await conn.fetch("SELECT user_id FROM user_config WHERE save_cat_active = 1")
 
+
+# ── Save-cat rescue watch (very compact: one row per user+chat) ─────
+async def ensure_save_cat_watch_table():
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS save_cat_watch (
+                user_id BIGINT NOT NULL,
+                chat_id BIGINT NOT NULL,
+                next_ts DOUBLE PRECISION NOT NULL,
+                PRIMARY KEY (user_id, chat_id)
+            )
+        ''')
+
+
+async def seed_save_cat_watch(user_id, chat_ids, next_ts):
+    await ensure_save_cat_watch_table()
+    if not chat_ids:
+        return
+    async with pool.acquire() as conn:
+        await conn.executemany(
+            "INSERT INTO save_cat_watch (user_id, chat_id, next_ts) "
+            "VALUES ($1, $2, $3) ON CONFLICT (user_id, chat_id) DO NOTHING",
+            [(int(user_id), int(cid), float(next_ts)) for cid in chat_ids],
+        )
+
+
+async def get_due_save_cat_watch(user_id, now_ts, lead=60.0, limit=10):
+    await ensure_save_cat_watch_table()
+    async with pool.acquire() as conn:
+        return await conn.fetch(
+            "SELECT chat_id, next_ts FROM save_cat_watch "
+            "WHERE user_id = $1 AND next_ts <= $2 "
+            "ORDER BY next_ts LIMIT $3",
+            int(user_id), float(now_ts) + float(lead), int(limit),
+        )
+
+
+async def set_save_cat_watch_next(user_id, chat_id, next_ts):
+    await ensure_save_cat_watch_table()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO save_cat_watch (user_id, chat_id, next_ts) "
+            "VALUES ($1, $2, $3) "
+            "ON CONFLICT (user_id, chat_id) DO UPDATE SET next_ts = EXCLUDED.next_ts",
+            int(user_id), int(chat_id), float(next_ts),
+        )
+
+
+async def touch_save_cat_watch(user_id, chat_id, rescue_ts, interval=1500.0):
+    """Record the last rescue-message time; next scan = rescue_ts + interval."""
+    await ensure_save_cat_watch_table()
+    next_ts = float(rescue_ts) + float(interval)
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO save_cat_watch (user_id, chat_id, next_ts) "
+            "VALUES ($1, $2, $3) "
+            "ON CONFLICT (user_id, chat_id) DO UPDATE SET "
+            "next_ts = GREATEST(save_cat_watch.next_ts, EXCLUDED.next_ts)",
+            int(user_id), int(chat_id), next_ts,
+        )
+
 async def get_meow_interval(user_id):
     await init_db()
     async with pool.acquire() as conn:

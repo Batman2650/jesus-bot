@@ -14,6 +14,14 @@ _RESTORE_STARTED = set()       # uid guards against duplicate _restore
 _CLICKED = set()
 _INFLIGHT = set()
 
+# ── Rescue cadence (Meowie posts a rescue prompt every ~25 min per group) ──
+_WATCH_INTERVAL = 1500.0     # 25 minutes between rescue prompts in one chat
+_WATCH_LEAD = 60.0           # start watching 1 minute early (hard window)
+_WATCH_TASKS = {}            # uid -> asyncio.Task
+_WATCH_CHAT_CACHE = {}       # id(client) -> (uid, [(chat_id, ts), ...], cache_ts)
+_SEEN_RESCUE_TS = {}         # (uid, chat_id) -> last rescue message ts
+_WATCH_WINDOW = 75.0         # how long the tight window stays armed after the 25-min mark
+
 # ── Hot-path caches (avoid awaits on every incoming message) ──
 _SELF_INFO = {}   # id(client) -> (uid, first_name, username, ts)
 _PEER_CACHE = {}  # (id(client), chat_id) -> InputPeer
@@ -339,6 +347,110 @@ async def _try_rescue(client, chat_id, msg, uid=None):
         _INFLIGHT.discard(key)
 
 
+def _is_group_chat(dialog):
+    try:
+        return bool(dialog.is_group)
+    except Exception:
+        return False
+
+
+async def _collect_group_chat_ids(client):
+    """Return all group chat ids this account can see (one full pass)."""
+    out = []
+    try:
+        async for dialog in client.iter_dialogs():
+            if _is_group_chat(dialog):
+                out.append(int(dialog.id))
+    except Exception as exc:
+        print(f"[SAVE CAT WATCH] dialog scan failed: {type(exc).__name__}: {exc}")
+    return out
+
+
+async def watch_loop(client, uid):
+    """Per-chat 25-minute rescue watcher.
+
+    Meowie emits a «نجات پیشی خیابونی» prompt roughly every 25 min in each
+    group. We persist only `next_ts` per (user, chat) — tiny rows — and start
+    tight 1-minute-window scanning one minute before that mark so the click
+    lands on time in every chat.
+    """
+    try:
+        from bot.database import (
+            seed_save_cat_watch, get_due_save_cat_watch,
+            set_save_cat_watch_next, touch_save_cat_watch,
+        )
+    except Exception:
+        return
+    # Seed the watch table once from the current dialog list.
+    try:
+        chats = await _collect_group_chat_ids(client)
+        if chats:
+            now_ts = time.time()
+            # Stagger the first scan so all chats don't fire at the same second.
+            await seed_save_cat_watch(uid, chats, now_ts + _WATCH_LEAD)
+            print(f"[SAVE CAT WATCH] seeded {len(chats)} chats for uid={uid}")
+    except Exception as exc:
+        print(f"[SAVE CAT WATCH] seed failed: {type(exc).__name__}: {exc}")
+
+    while _stat(uid).get("scanning") or _stat(uid).get("active"):
+        try:
+            now_ts = time.time()
+            due = await get_due_save_cat_watch(uid, now_ts, lead=_WATCH_LEAD, limit=8)
+            if not due:
+                # Re-seed new chats (joined after the watcher started) occasionally.
+                try:
+                    chats = await _collect_group_chat_ids(client)
+                    if chats:
+                        await seed_save_cat_watch(uid, chats, now_ts + _WATCH_INTERVAL)
+                except Exception:
+                    pass
+                await asyncio.sleep(5)
+                continue
+
+            for row in due:
+                chat_id = int(row["chat_id"])
+                target_ts = float(row["next_ts"])
+                # Tight window: poll the last messages of THIS chat every 0.4s
+                # from 1 minute before the mark until the prompt appears or the
+                # window expires. This is the «خیلی سخت‌گیرانه» part.
+                deadline = target_ts + _WATCH_WINDOW
+                found = False
+                while time.time() < deadline:
+                    if not (_stat(uid).get("scanning") or _stat(uid).get("active")):
+                        return
+                    try:
+                        msgs = await client.get_messages(chat_id, limit=8)
+                    except Exception:
+                        msgs = None
+                    for m in msgs or []:
+                        try:
+                            if _has_rescue(m):
+                                await _try_rescue(client, chat_id, m, uid=uid)
+                                found = True
+                                break
+                        except Exception:
+                            pass
+                    if found:
+                        break
+                    await asyncio.sleep(0.4)
+
+                if found:
+                    # Next prompt ~25 min after this one.
+                    await set_save_cat_watch_next(uid, chat_id, time.time() + _WATCH_INTERVAL)
+                else:
+                    # No prompt seen in the window → check again in 2 minutes,
+                    # not the full 25, so a shifted schedule is never missed.
+                    await set_save_cat_watch_next(uid, chat_id, time.time() + 120.0)
+                await asyncio.sleep(0.1)
+
+            await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[SAVE CAT WATCH] loop error: {type(exc).__name__}: {exc}")
+            await asyncio.sleep(5)
+
+
 async def global_scan_loop(client, uid):
     while _stat(uid).get("scanning"):
         try:
@@ -374,11 +486,18 @@ def register(client) -> None:
             s["active"] = True
             await set_save_cat_active(me.id, 1)
             _sync_legacy(me.id)
+            _ensure_watch_task(client, int(me.id))
             await event.edit("✅ **نجات پیشی روشن شد.** از این به بعد گربه‌ها رو نجات می‌دم!")
         else:
             s["active"] = False
             await set_save_cat_active(me.id, 0)
             _sync_legacy(me.id)
+            t = _WATCH_TASKS.pop(int(me.id), None)
+            if t and not t.done():
+                try:
+                    t.cancel()
+                except Exception:
+                    pass
             await event.edit("❌ **نجات پیشی خاموش شد.**")
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:اعلان|اعلام)[\s\u200c]+نجات(?:[\s\u200c]+پیشی)?[\s\u200c]*(روشن|خاموش)[\s\u200c]*$"))
@@ -416,6 +535,7 @@ def register(client) -> None:
         task = asyncio.create_task(global_scan_loop(client, me.id))
         _GLOBAL_SCAN_TASKS[int(me.id)] = task
         GLOBAL_SCAN_TASK = task  # legacy alias
+        _ensure_watch_task(client, int(me.id))
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}توقف[\s\u200c]+نجات[\s\u200c]+سراسری[\s\u200c]*$"))
     async def stop_global_scan(event: events.NewMessage.Event) -> None:
@@ -433,9 +553,23 @@ def register(client) -> None:
                 except Exception:
                     pass
             GLOBAL_SCAN_TASK = None
+            wt = _WATCH_TASKS.pop(int(me.id), None)
+            if wt and not wt.done():
+                try:
+                    wt.cancel()
+                except Exception:
+                    pass
         except Exception:
             pass
         await event.edit("OK stopped global scan")
+
+    def _ensure_watch_task(client, uid):
+        t = _WATCH_TASKS.get(uid)
+        if t and not t.done():
+            return t
+        t = asyncio.create_task(watch_loop(client, uid))
+        _WATCH_TASKS[uid] = t
+        return t
 
     async def _restore():
         for _ in range(90):
@@ -473,6 +607,8 @@ def register(client) -> None:
                         pass
                 _GLOBAL_SCAN_TASKS[uid] = asyncio.create_task(global_scan_loop(client, uid))
                 print(f"[SAVE CAT] resumed global scan for uid={uid}")
+            if s.get("active") or s.get("scanning"):
+                _ensure_watch_task(client, uid)
             else:
                 s["scanning"] = False
                 try:
@@ -551,6 +687,16 @@ def register(client) -> None:
                     return
 
             print(f"[SAVE CAT] proceeding to rescue: chat={event.chat_id} msg_id={msg.id}")
+            # Learn this chat's cadence: next rescue prompt ≈ this ts + 25min.
+            try:
+                from bot.database import touch_save_cat_watch
+                import time as _t
+                _ts = getattr(msg, "date", None)
+                _ts = float(_ts.timestamp()) if _ts is not None else _t.time()
+                await touch_save_cat_watch(_uid, int(event.chat_id), _ts, _WATCH_INTERVAL)
+                _SEEN_RESCUE_TS[(_uid, int(event.chat_id))] = _ts
+            except Exception:
+                pass
             await _try_rescue(client, event.chat_id, msg, uid=_uid)
         except Exception as exc:
             print(f"[SAVE CAT] handler error: {type(exc).__name__}: {exc}")
