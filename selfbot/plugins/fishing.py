@@ -178,10 +178,14 @@ def register(client) -> None:
             allowed_chats = set()
             if target_chat_id:
                 allowed_chats.add(target_chat_id)
-            for cid in FISHING_TASKS.keys():
+            for _fk in FISHING_TASKS.keys():
                 try:
-                    if int(cid[0]) == int(uid):
-                        allowed_chats.add(int(cid[1]))
+                    if isinstance(_fk, tuple) and len(_fk) == 2:
+                        if int(_fk[0]) == int(uid):
+                            allowed_chats.add(int(_fk[1]))
+                    else:
+                        # Legacy int key (chat_id only): allow it for safety.
+                        allowed_chats.add(int(_fk))
                 except Exception:
                     pass
             # No configured target → do NOT click anything anywhere.
@@ -275,7 +279,11 @@ def register(client) -> None:
                 await event.edit("⚠️ ماهیگیری در این چت از قبل روشن است.")
                 return
             for k in list(FISHING_TASKS.keys()):
-                if k[0] != int(me.id):
+                try:
+                    _uid = int(k[0]) if (isinstance(k, tuple) and len(k) == 2) else None
+                except Exception:
+                    _uid = None
+                if _uid != int(me.id):
                     continue
                 t = FISHING_TASKS.pop(k, None)
                 if t and not t.done():
@@ -305,7 +313,11 @@ def register(client) -> None:
             stopped = True
         # Also cancel any orphan tasks for this user (safety)
         for k in list(FISHING_TASKS.keys()):
-            if k[0] == int(me.id):
+            try:
+                _uid = int(k[0]) if (isinstance(k, tuple) and len(k) == 2) else None
+            except Exception:
+                _uid = None
+            if _uid == int(me.id):
                 t = FISHING_TASKS.pop(k, None)
                 if t and not t.done():
                     t.cancel()

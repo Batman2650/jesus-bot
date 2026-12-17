@@ -419,7 +419,11 @@ def register(client) -> None:
                 await event.edit("⚠️ یخچال در این چت از قبل روشن است.")
                 return
             for k in list(FRIDGE_TASKS.keys()):
-                if k[0] != int(me.id):
+                try:
+                    _uid = int(k[0]) if (isinstance(k, tuple) and len(k) == 2) else None
+                except Exception:
+                    _uid = None
+                if _uid != int(me.id):
                     continue
                 t = FRIDGE_TASKS.pop(k, None)
                 if t and not t.done():
@@ -444,7 +448,11 @@ def register(client) -> None:
         from bot.database import set_fridge_active
         stopped = False
         for k in list(FRIDGE_TASKS.keys()):
-            if k[0] != int(me.id):
+            try:
+                _uid = int(k[0]) if (isinstance(k, tuple) and len(k) == 2) else None
+            except Exception:
+                _uid = None
+            if _uid != int(me.id):
                 continue
             t = FRIDGE_TASKS.pop(k, None)
             if t and not t.done():

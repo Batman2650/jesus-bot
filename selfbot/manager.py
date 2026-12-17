@@ -698,16 +698,28 @@ async def manager_loop():
                     continue
                 fuid = fu['user_id']
                 active_fishing_ids.add(fcid)
-                if fcid not in FISHING_TASKS:
+                _fkey = (int(fuid), int(fcid))
+                if _fkey not in FISHING_TASKS:
                     fclient = ACTIVE_CLIENTS.get(fuid)
                     if fclient and fclient.is_connected():
                         finterval = await get_fishing_interval(fuid)
                         if finterval:
-                            FISHING_TASKS[fcid] = asyncio.create_task(fishing_loop_wrapper(fclient, fcid, finterval))
-            for fcid in list(FISHING_TASKS.keys()):
-                if fcid not in active_fishing_ids:
-                    FISHING_TASKS[fcid].cancel()
-                    del FISHING_TASKS[fcid]
+                            FISHING_TASKS[_fkey] = asyncio.create_task(
+                                fishing_loop_wrapper(fclient, fcid, finterval, fuid, immediate=False)
+                            )
+            for _fk in list(FISHING_TASKS.keys()):
+                # Keys must be (uid, chat_id) tuples; drop legacy int keys safely.
+                try:
+                    _ok_key = isinstance(_fk, tuple) and len(_fk) == 2
+                    _chat = int(_fk[1]) if _ok_key else int(_fk)
+                except Exception:
+                    _chat = None
+                if _chat not in active_fishing_ids:
+                    try:
+                        FISHING_TASKS[_fk].cancel()
+                    except Exception:
+                        pass
+                    FISHING_TASKS.pop(_fk, None)
 
             # 5. Forcefully restore active meow tasks
             from selfbot.plugins.meow import MEOW_TASKS, meow_loop_wrapper
@@ -760,24 +772,27 @@ async def manager_loop():
                         continue
                     _fuid = _fu['user_id']
                     _active_fridge_ids.add(_fcid)
-                    if _fcid not in _FRIDGE:
+                    _frkey = (int(_fuid), int(_fcid))
+                    if _frkey not in _FRIDGE:
                         _fclient = ACTIVE_CLIENTS.get(_fuid)
                         if _fclient and _fclient.is_connected():
                             _finterval = await _gfri(_fuid)
                             if _finterval:
-                                _FRIDGE[_fcid] = asyncio.create_task(
+                                _FRIDGE[_frkey] = asyncio.create_task(
                                     _frlw(_fclient, _fcid, _finterval, _fuid, immediate=False)
                                 )
-                for _fcid in list(_FRIDGE.keys()):
-                    if _fcid not in _active_fridge_ids:
+                for _frk in list(_FRIDGE.keys()):
+                    try:
+                        _ok_key = isinstance(_frk, tuple) and len(_frk) == 2
+                        _fchat = int(_frk[1]) if _ok_key else int(_frk)
+                    except Exception:
+                        _fchat = None
+                    if _fchat not in _active_fridge_ids:
                         try:
-                            _FRIDGE[_fcid].cancel()
+                            _FRIDGE[_frk].cancel()
                         except Exception:
                             pass
-                        try:
-                            del _FRIDGE[_fcid]
-                        except KeyError:
-                            pass
+                        _FRIDGE.pop(_frk, None)
             except Exception as _fre:
                 log.warning(f"Fridge restore failed: {_fre}")
 
