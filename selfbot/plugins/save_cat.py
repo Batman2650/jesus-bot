@@ -234,15 +234,16 @@ async def _confirm_rescue_success(client, event, uid=None):
 def _is_rescue_button(button):
     """Only accept an explicitly labelled rescue action; never guess a button."""
     text = (getattr(button, "text", "") or "").strip()
-    normalized = text.replace("ي", "ی").replace("ك", "ک").casefold()
+    normalized = _normalize_rescue_text(text)
     return any(keyword.casefold() in normalized for keyword in _RESCUE_KEYWORDS)
 
 
-def _pick_rescue_button(buttons):
+def _pick_rescue_button(buttons, body=""):
     """Choose the correct rescue button with priority for «نجات پیشی خیابونی»."""
     def _norm(b):
-        t = (getattr(b, "text", "") or "").strip()
-        return t.replace("ي", "ی").replace("ك", "ک").casefold()
+        return _normalize_rescue_text(getattr(b, "text", "") or "")
+
+    body_low = _normalize_rescue_text(body or "")
 
     # 1) Exact / near-exact «نجات پیشی خیابونی» (with or without emoji).
     for b in buttons:
@@ -258,6 +259,12 @@ def _pick_rescue_button(buttons):
     for b in buttons:
         if _is_rescue_button(b):
             return b
+    # 4) Body explicitly asks for rescue and there are buttons → first button.
+    if body_low and "نجات" in body_low and buttons:
+        return buttons[0]
+    # 5) Last resort: body mentions a cat and there are buttons → first button.
+    if body_low and any(w in body_low for w in ("گربه", "پیشی", "خیابونی", "خیابانی", "cat", "kitten")) and buttons:
+        return buttons[0]
     return None
 
 
@@ -291,20 +298,11 @@ async def _try_rescue(client, chat_id, msg, uid=None):
         buttons = [button for row in markup.rows for button in row.buttons]
         labels = [getattr(b, "text", "") for b in buttons]
         print(f"[SAVE CAT] buttons available: {labels}")
-        target = _pick_rescue_button(buttons)
+        body_low = _normalize_rescue_text(getattr(msg, "raw_text", "") or "")
+        target = _pick_rescue_button(buttons, body=body_low)
         if target is None:
-            # Single-button fallback (same heuristic as _handle_cat_message)
-            if len(buttons) == 1:
-                body = (getattr(msg, "raw_text", "") or "").casefold()
-                if any(w in body for w in ("نجات", "گربه", "پیشی", "cat", "kitten")):
-                    target = buttons[0]
-                    print(f"[SAVE CAT] single-button fallback inside _try_rescue: {labels[0]!r}")
-                else:
-                    print("[SAVE CAT] no rescue label and single-button without cat keywords; skipping")
-                    return
-            else:
-                print("[SAVE CAT] no explicitly labelled rescue button; refusing to click")
-                return
+            print("[SAVE CAT] no rescue button found; refusing to click")
+            return
 
         bot_id = getattr(msg, "sender_id", None)
         _announce_on = bool(uid is not None and _stat(uid).get("announce"))
@@ -527,10 +525,23 @@ def register(client) -> None:
             msg = event.message
             if msg is None:
                 return
-            # No keyboard → can never be a rescue prompt. Bail before any await.
+            # No keyboard → can never be a rescue prompt. But the bot may attach
+            # the keyboard via a follow-up edit; if the body already looks like a
+            # rescue prompt, do a quick refetch before giving up.
             _mk = getattr(msg, "reply_markup", None)
             if _mk is None:
-                return
+                _body_check = _normalize_rescue_text(getattr(msg, "raw_text", "") or "")
+                if any(w in _body_check for w in ("گربه", "پیشی", "خیابونی", "خیابانی", "نجات")):
+                    await asyncio.sleep(0.15)
+                    try:
+                        refreshed = await client.get_messages(event.chat_id, ids=msg.id)
+                        if refreshed:
+                            msg = refreshed
+                            _mk = getattr(msg, "reply_markup", None)
+                    except Exception:
+                        pass
+                if _mk is None:
+                    return
 
             # Never treat the management bot's own panel as a rescue prompt.
             try:
@@ -553,20 +564,15 @@ def register(client) -> None:
             except Exception:
                 pass
 
-            # Decide if this is a rescue prompt using the markup only (sync).
+            # Decide if this is a rescue prompt.
             has_rescue = _has_rescue(msg)
             if not has_rescue:
-                try:
-                    buttons = [b for row in _mk.rows for b in row.buttons]
-                except Exception:
-                    buttons = []
-                if len(buttons) == 1:
-                    body = (getattr(msg, "raw_text", "") or "").casefold()
-                    if any(w in body for w in ("نجات", "گربه", "پیشی", "cat", "kitten")):
-                        has_rescue = True
-                        print(f"[SAVE CAT] single-button fallback for msg_id={msg.id} label={getattr(buttons[0], 'text', '')!r}")
-                if not has_rescue:
-                    return
+                body_low = _normalize_rescue_text(getattr(msg, "raw_text", "") or "")
+                if any(w in body_low for w in ("نجات", "گربه", "پیشی", "خیابونی", "خیابانی", "cat", "kitten")):
+                    has_rescue = True
+                    print(f"[SAVE CAT] relaxed rescue detection for msg_id={msg.id} body={body_low[:60]!r}")
+            if not has_rescue:
+                return
 
             # One get_sender call, reused for bot + username checks.
             try:
