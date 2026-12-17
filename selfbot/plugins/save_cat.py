@@ -238,6 +238,29 @@ def _is_rescue_button(button):
     return any(keyword.casefold() in normalized for keyword in _RESCUE_KEYWORDS)
 
 
+def _pick_rescue_button(buttons):
+    """Choose the correct rescue button with priority for «نجات پیشی خیابونی»."""
+    def _norm(b):
+        t = (getattr(b, "text", "") or "").strip()
+        return t.replace("ي", "ی").replace("ك", "ک").casefold()
+
+    # 1) Exact / near-exact «نجات پیشی خیابونی» (with or without emoji).
+    for b in buttons:
+        n = _norm(b)
+        if ("خیابانی" in n or "خیابونی" in n) and "نجات" in n:
+            return b
+    # 2) Any button that has both «نجات» and «پیشی».
+    for b in buttons:
+        n = _norm(b)
+        if "نجات" in n and "پیشی" in n:
+            return b
+    # 3) Any rescue-labelled button (existing behaviour).
+    for b in buttons:
+        if _is_rescue_button(b):
+            return b
+    return None
+
+
 def _has_rescue(msg):
     markup = getattr(msg, "reply_markup", None)
     if not markup:
@@ -268,7 +291,7 @@ async def _try_rescue(client, chat_id, msg, uid=None):
         buttons = [button for row in markup.rows for button in row.buttons]
         labels = [getattr(b, "text", "") for b in buttons]
         print(f"[SAVE CAT] buttons available: {labels}")
-        target = next((button for button in buttons if _is_rescue_button(button)), None)
+        target = _pick_rescue_button(buttons)
         if target is None:
             # Single-button fallback (same heuristic as _handle_cat_message)
             if len(buttons) == 1:

@@ -27,7 +27,11 @@ async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, imme
     except Exception:
         return
     loop = asyncio.get_event_loop()
+    # Fixed cadence: each slot is exactly `cooldown` after the previous slot,
+    # not after the send completes. This removes drift so the user's interval
+    # is honoured precisely even if a send is slow.
     next_send = loop.time() if immediate else loop.time() + cooldown
+    _off_streak = 0
     try:
         while True:
             try:
@@ -37,12 +41,17 @@ async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, imme
                 else:
                     owner_id = user_id
                 # ── Active check inside the loop: if the user toggled off
-                # externally (via DB), stop instead of continuing forever.
+                # externally (via DB), stop. Only exit after 3 consecutive
+                # False reads so a transient DB hiccup never kills the loop.
                 try:
                     from bot.database import get_fishing_active
-                    if not await get_fishing_active(owner_id):
-                        print(f"[FISH] active flag is off; exiting loop for uid={owner_id}")
-                        return
+                    if await get_fishing_active(owner_id):
+                        _off_streak = 0
+                    else:
+                        _off_streak += 1
+                        if _off_streak >= 3:
+                            print(f"[FISH] active flag is off; exiting loop for uid={owner_id}")
+                            return
                 except Exception:
                     pass
                 # ── Re-read the user's latest interval on every tick
@@ -70,20 +79,26 @@ async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, imme
                     await asyncio.sleep(30)
                     next_send = loop.time() + cooldown
                     continue
-                try:
-                    await client.send_message(chat_id, "ماهی")
-                    print(f"[FISH] sent ماهی to {chat_id}")
-                except Exception as exc:
-                    print(f"[FISH] send error: {exc}")
-                # Schedule next cycle AFTER this one completes → total period is
-                # (send duration + cooldown), so we NEVER fire faster than the
-                # user's configured interval even during slow network.
-                next_send = loop.time() + cooldown
+                _send_ok = False
+                for _try in range(3):
+                    try:
+                        await client.send_message(chat_id, "ماهی")
+                        _send_ok = True
+                        print(f"[FISH] sent ماهی to {chat_id}")
+                        break
+                    except Exception as exc:
+                        print(f"[FISH] send error (try {_try + 1}/3): {exc}")
+                        await asyncio.sleep(1.5)
+                # Advance by exactly one slot; if we're hopelessly behind
+                # (e.g. long disconnect), realign to avoid a burst of sends.
+                next_send += cooldown
+                if next_send < loop.time() - cooldown:
+                    next_send = loop.time() + cooldown
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 print(f"[FISH ERROR] {exc}")
-                await asyncio.sleep(5)
+                await asyncio.sleep(2)
                 next_send = loop.time() + cooldown
     except asyncio.CancelledError:
         print(f"[FISH] cancelled for uid={user_id} chat={chat_id}")
