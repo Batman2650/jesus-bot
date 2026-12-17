@@ -389,7 +389,7 @@ def register(client) -> None:
     p = config.PREFIX
     ep = re.escape(p)
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}تنظیم زمان یخچال\s+(\d+:\d+)$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}تنظیم[\s\u200c]+زمان[\s\u200c]+یخچال[\s\u200c]+(\d+:\d+)[\s\u200c]*$"))
     async def set_fridge_time(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         interval = event.pattern_match.group(1).strip()
@@ -400,39 +400,45 @@ def register(client) -> None:
             f"✅ زمان یخچال روی **{interval}** (دقیقه:ثانیه) = هر **{total}** ثانیه تنظیم شد."
         )
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}یخچال روشن$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}یخچال(?:[\s\u200c]*میویی)?[\s\u200c]*(?:روشن|روشنش[\s\u200c]*کن)[\s\u200c]*$"))
     async def start_fridge(event: events.NewMessage.Event) -> None:
-        me = await client.get_me()
-        from bot.database import get_meow_target_db, get_fridge_interval, set_fridge_active
-        target = await get_meow_target_db(me.id)
-        interval = await get_fridge_interval(me.id)
-        if not target or not target.get("chat_id"):
-            await event.edit("⚠️ ابتدا چت مقصد را با `.تنظیم میویی` مشخص کنید.")
-            return
-        if not interval:
-            await event.edit("⚠️ ابتدا زمان را با `.تنظیم زمان یخچال 1:0` تنظیم کنید.")
-            return
-        chat_id = int(target["chat_id"])
-        key = _fridge_key(me.id, chat_id)
-        if key in FRIDGE_TASKS and not FRIDGE_TASKS[key].done():
-            await event.edit("⚠️ یخچال در این چت از قبل روشن است.")
-            return
-        for k in list(FRIDGE_TASKS.keys()):
-            if k[0] != int(me.id):
-                continue
-            t = FRIDGE_TASKS.pop(k, None)
-            if t and not t.done():
-                t.cancel()
-        await event.edit(
-            f"✅ یخچال روشن شد.\n📍 مقصد: **{target['chat_title']}**\n⏱ تایم: **{interval}**"
-        )
-        # Set the DB flag BEFORE spawning the loop (the loop checks it on tick 1).
-        await set_fridge_active(me.id, 1)
-        FRIDGE_TASKS[key] = asyncio.create_task(
-            fridge_loop_wrapper(client, chat_id, interval, me.id, immediate=True)
-        )
+        try:
+            me = await client.get_me()
+            from bot.database import get_meow_target_db, get_fridge_interval, set_fridge_active
+            target = await get_meow_target_db(me.id)
+            interval = await get_fridge_interval(me.id)
+            if not target or not target.get("chat_id"):
+                await event.edit("⚠️ ابتدا چت مقصد را با `.تنظیم میویی` مشخص کنید.")
+                return
+            if not interval:
+                await event.edit("⚠️ ابتدا زمان را با `.تنظیم زمان یخچال 1:0` تنظیم کنید.")
+                return
+            chat_id = int(target["chat_id"])
+            key = _fridge_key(me.id, chat_id)
+            if key in FRIDGE_TASKS and not FRIDGE_TASKS[key].done():
+                await event.edit("⚠️ یخچال در این چت از قبل روشن است.")
+                return
+            for k in list(FRIDGE_TASKS.keys()):
+                if k[0] != int(me.id):
+                    continue
+                t = FRIDGE_TASKS.pop(k, None)
+                if t and not t.done():
+                    t.cancel()
+            await event.edit(
+                f"✅ یخچال روشن شد.\n📍 مقصد: **{target['chat_title']}**\n⏱ تایم: **{interval}**"
+            )
+            await set_fridge_active(me.id, 1)
+            FRIDGE_TASKS[key] = asyncio.create_task(
+                fridge_loop_wrapper(client, chat_id, interval, me.id, immediate=True)
+            )
+        except Exception as exc:
+            print(f"[FRIDGE] start_fridge error: {type(exc).__name__}: {exc}")
+            try:
+                await event.edit(f"❌ خطا در روشن کردن یخچال: {type(exc).__name__}")
+            except Exception:
+                pass
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}یخچال خاموش$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}یخچال(?:[\s\u200c]*میویی)?[\s\u200c]*(?:خاموش|خاموشش[\s\u200c]*کن)[\s\u200c]*$"))
     async def stop_fridge(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         from bot.database import set_fridge_active

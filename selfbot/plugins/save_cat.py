@@ -293,7 +293,7 @@ def register(client) -> None:
     _ep = _re.escape(config.PREFIX)
     p = config.PREFIX
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}نجات پیشی\s*(روشن|خاموش)$"))  # noqa: F811
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}نجات[\s\u200c]*پیشی[\s\u200c]*(روشن|خاموش)[\s\u200c]*$"))  # noqa: F811
     async def toggle_save_cat(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         from bot.database import set_save_cat_active
@@ -310,7 +310,7 @@ def register(client) -> None:
             _sync_legacy(me.id)
             await event.edit("❌ **نجات پیشی خاموش شد.**")
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:اعلان|اعلام)\s+نجات(?:\s+پیشی)?\s*(روشن|خاموش)$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:اعلان|اعلام)[\s\u200c]+نجات(?:[\s\u200c]+پیشی)?[\s\u200c]*(روشن|خاموش)[\s\u200c]*$"))
     async def toggle_announce(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         from bot.database import set_save_cat_announce
@@ -324,7 +324,7 @@ def register(client) -> None:
         else:
             await event.edit("❌ **اعلام نجات خاموش شد.**")
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}نجات در تمامی چت ها$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}نجات[\s\u200c]+در[\s\u200c]+تمامی[\s\u200c]+چت[\s\u200c]*ها[\s\u200c]*$"))
     async def scan_all_chats(event: events.NewMessage.Event) -> None:
         global GLOBAL_SCAN_TASK
         me = await client.get_me()
@@ -346,7 +346,7 @@ def register(client) -> None:
         _GLOBAL_SCAN_TASKS[int(me.id)] = task
         GLOBAL_SCAN_TASK = task  # legacy alias
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}توقف نجات سراسری$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}توقف[\s\u200c]+نجات[\s\u200c]+سراسری[\s\u200c]*$"))
     async def stop_global_scan(event: events.NewMessage.Event) -> None:
         global GLOBAL_SCAN_TASK
         try:

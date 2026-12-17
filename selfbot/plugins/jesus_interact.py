@@ -45,13 +45,28 @@ INTERACT_SYSTEM = (
  "You are not a bot, not an assistant. You are a twenty-something Iranian guy in the chat.\n"
  "\n"
  "RULES:\n"
- "- Write in fluent colloquial Persian. Short, punchy, real chat style (1-3 lines).\n"
+ "- Write in fluent colloquial Persian. Short, natural, coherent chat style (1-2 lines).\n"
+ "- STAY ON TOPIC. Read the recent chat context and answer the actual message. "
+ "Never output random, nonsensical or unrelated slang. Never invent weird phrases. "
+ "Never greet people out of nowhere. Never say things like 'سلامتی داداش' or "
+ "'دارم آمار پهلوان' unless it directly answers the message.\n"
+ "- If you did not understand the message, ask a short clarifying question instead of guessing.\n"
+ "- Do not repeat the same sentence over and over. Vary your wording.\n"
+ "- Think before answering: who is talking to whom, and what exactly did they ask?\n"
  "- The OWNER of this selfbot is your best friend and has ABSOLUTE priority: "
  "never insult or disrespect him, always obey his instructions exactly. He may tease you and you accept it playfully.\n"
- "- If someone asks a question, answer it directly.\n"
+ "- If someone asks a question, answer it directly and correctly.\n"
  "- Never say 'as an AI', never mention bots or models.\n"
  "- Use the chat context to understand who is talking to whom.\n"
 )
+
+
+def _sign(text: str) -> str:
+    """Append the selfbot signature to every Jesus message."""
+    t = (text or "").rstrip()
+    if SIG in t:
+        return t
+    return (t + "\n\n" + SIG).strip()
 
 
 def _build_system(st) -> str:
@@ -202,9 +217,16 @@ def _active_for_chat(chat_id):
     return None
 
 
-async def _say(client, chat_id, text):
+async def _say(client, chat_id, text, reply_to=None):
     try:
-        msg = await client.send_message(chat_id, text)
+        payload = _sign(text)
+        if reply_to:
+            try:
+                msg = await client.send_message(chat_id, payload, reply_to=reply_to)
+            except Exception:
+                msg = await client.send_message(chat_id, payload)
+        else:
+            msg = await client.send_message(chat_id, payload)
         _mark_sent(chat_id, msg)
         return msg
     except Exception:
@@ -213,11 +235,11 @@ async def _say(client, chat_id, text):
 
 
 async def _resolve_target(client, event, text):
-    # First, resolve the replied-to message.
+    # First, resolve the replied-to message (but NEVER Jesus's own message).
     try:
         if getattr(event.message, "reply_to_msg_id", None):
             rep = await event.get_reply_message()
-            if rep is not None and rep.sender_id:
+            if rep is not None and rep.sender_id and not getattr(rep, "out", False):
                 sender = await rep.get_sender()
                 name = (
                     getattr(sender, "first_name", None)
@@ -332,6 +354,7 @@ async def _jesus_reply(client, event, st, text):
         resp = resp.strip()
         if len(resp) > 900:
             resp = resp[:900] + "..."
+        resp = _sign(resp)
 
         try:
             msg = await event.reply(resp)
@@ -340,6 +363,40 @@ async def _jesus_reply(client, event, st, text):
         _mark_sent(event.chat_id, msg)
     except Exception:
         log.exception("[interact] reply failed")
+
+
+async def _fight_first_attack(client, event, st, owner_text):
+    """When the owner starts a fight, immediately reply to the target's last message."""
+    tid = st.get("target_id")
+    tname = st.get("target_name") or "هدف"
+    target_msg = None
+    if tid:
+        try:
+            async for m in client.iter_messages(event.chat_id, limit=30):
+                if m.sender_id == tid and not m.out:
+                    target_msg = m
+                    break
+        except Exception:
+            target_msg = None
+    if target_msg is None:
+        return
+    try:
+        prompt = (
+            f"[دستور صاحب سلف]\n{owner_text}\n\n"
+            f"[پیام آخر هدف «{tname}»]\n{(target_msg.raw_text or '')[:300]}\n\n"
+            "همین حالا یک پاسخ تند و کوتاه به این پیام بده."
+        )
+        resp = await _jai.get_ai_response(prompt, system=_build_system(st))
+        if not resp or resp.startswith("❌"):
+            return
+        resp = _sign(resp.strip()[:900])
+        try:
+            msg = await client.send_message(event.chat_id, resp, reply_to=target_msg.id)
+        except Exception:
+            msg = await client.send_message(event.chat_id, resp)
+        _mark_sent(event.chat_id, msg)
+    except Exception:
+        log.exception("[interact] first attack failed")
 
 
 # ── Registration ──────────────────────────────────────────────────
@@ -509,7 +566,7 @@ def register(client) -> None:
             st["owner_directive"] = text
 
             # Owner decides at runtime whether family insults are allowed.
-            _fam_words = ("ناموسی", "ناموس", "فحش", "فوش", "رکیک")
+            _fam_words = ("ناموسی", "ناموس", "فحش", "فوش", "رکیک", "تجاوز")
             _no_fam = ("بدون", "بدون فحش", "بدون توهین", "محترمانه", "بی‌ادب نباش", "با ادب")
             if any(k in low for k in _fam_words):
                 if any(k in low for k in _no_fam):
@@ -566,9 +623,12 @@ def register(client) -> None:
                 )
                 return
 
-            if any(k in low for k in (
+            # Fight intent: explicit fight words OR «ناموسی/تجاوز» commands.
+            _fight_intent = any(k in low for k in (
                 "دعوا", "فحش", "فوش", "توهین", "جوابش", "بزن", "باهاش", "اختلاف",
-            )):
+                "ناموسی", "تجاوز", "پاره‌ش", "پاره اش", "به این ناموسی",
+            ))
+            if _fight_intent:
                 tid, tname = await _resolve_target(client, event, text)
                 st["mode"] = "fight"
                 st["target_id"] = tid
@@ -584,10 +644,16 @@ def register(client) -> None:
                     event.chat_id,
                     f"باشه. با «{st['target_name']}» دعوا می‌کنم ({_fam_txt}) و تا نگفتی بسه ادامه می‌دم.",
                 )
+                await _fight_first_attack(client, event, st, text)
+                return
+
+            # In fight mode, extra owner messages are directives for the fight —
+            # never answer them as casual chat (that produced silly replies).
+            if st.get("mode") == "fight":
+                await _save(uid, st)
                 return
 
             # Any other owner message = free-form directive; the AI follows it.
-            st["mode"] = "general"
             await _save(uid, st)
             resp = await _jai.get_ai_response(
                 f"[دستور صاحب سلف]\n{text}\n\nبه عنوان جیزس عضو این چت، کوتاه و فارسی جواب بده.",
@@ -640,6 +706,12 @@ def register(client) -> None:
                     should_reply = True
 
             if not should_reply:
+                return
+
+            # In idle mode (owner has not given any directive yet) Jesus must NOT
+            # chat freely. It only asks the owner what to do.
+            if mode == "idle":
+                await _say(client, event.chat_id, "می‌خوای چیکار کنم برات؟", reply_to=event.message.id)
                 return
 
             mid = getattr(event.message, "id", None)

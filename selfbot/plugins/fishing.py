@@ -245,7 +245,7 @@ def register(client) -> None:
     async def on_edited_meowie_catch(event: events.MessageEdited.Event) -> None:
         await _process_catch(event)
 
-    @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "تنظیم زمان ماهیگیری (\\d+:\\d+)$"))
+    @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "تنظیم[\\s\u200c]+زمان[\\s\u200c]+ماهی[\\s\u200c]*گیری[\\s\u200c]+(\\d+:\\d+)[\\s\u200c]*$"))
     async def set_fishing_time(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         interval = event.pattern_match.group(1).strip()
@@ -256,42 +256,41 @@ def register(client) -> None:
         await set_fishing_interval(me.id, interval)
         await event.edit(f"✅ زمان ماهیگیری شما روی **{interval}** (دقیقه:ثانیه) = هر **{total}** ثانیه تنظیم شد.")
 
-    @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "ماهیگیری روشن$"))
+    @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "ماهی[\\s\u200c]*گیری[\\s\u200c]*(?:روشن|روشنش[\\s\u200c]*کن)[\\s\u200c]*$"))
     async def start_fishing(event: events.NewMessage.Event) -> None:
-        me = await client.get_me()
-        from bot.database import get_meow_target_db, get_fishing_interval, set_fishing_active
-        
-        target = await get_meow_target_db(me.id)
-        interval = await get_fishing_interval(me.id)
-        if not target or not target.get('chat_id'):
-            await event.edit("⚠️ **خطا:** لطفاً ابتدا چت مقصد را با دستور `.تنظیم میویی` مشخص کنید.")
-            return
-        if not interval:
-            await event.edit("⚠️ **خطا:** لطفاً ابتدا زمان ماهیگیری خود را با دستور `.تنظیم زمان ماهیگیری 4:20` (دقیقه:ثانیه) تنظیم کنید.")
-            return
-            
-        chat_id = int(target['chat_id'])
-        key = _fish_key(me.id, chat_id)
-        # Check BEFORE cancelling
-        if key in FISHING_TASKS and not FISHING_TASKS[key].done():
-            await event.edit("⚠️ ماهیگیری در این چت از قبل روشن است.")
-            return
-        # Cancel only THIS user's tasks, not other users'
-        for k in list(FISHING_TASKS.keys()):
-            if k[0] != int(me.id):
-                continue
-            t = FISHING_TASKS.pop(k, None)
-            if t and not t.done():
-                t.cancel()
-            
-        await event.edit(f"✅ شروع ماهیگیری در چت **{target['chat_title']}** با تایم **{interval}**...")
-        # Set the DB flag BEFORE spawning the loop: the loop exits immediately if
-        # it sees fishing_active=0 on its first tick (the old race that made
-        # «.ماهیگیری روشن» do nothing).
-        await set_fishing_active(me.id, 1)
-        FISHING_TASKS[key] = asyncio.create_task(fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=True))
+        try:
+            me = await client.get_me()
+            from bot.database import get_meow_target_db, get_fishing_interval, set_fishing_active
+            target = await get_meow_target_db(me.id)
+            interval = await get_fishing_interval(me.id)
+            if not target or not target.get('chat_id'):
+                await event.edit("⚠️ **خطا:** لطفاً ابتدا چت مقصد را با دستور `.تنظیم میویی` مشخص کنید.")
+                return
+            if not interval:
+                await event.edit("⚠️ **خطا:** لطفاً ابتدا زمان ماهیگیری خود را با دستور `.تنظیم زمان ماهیگیری 4:20` (دقیقه:ثانیه) تنظیم کنید.")
+                return
+            chat_id = int(target['chat_id'])
+            key = _fish_key(me.id, chat_id)
+            if key in FISHING_TASKS and not FISHING_TASKS[key].done():
+                await event.edit("⚠️ ماهیگیری در این چت از قبل روشن است.")
+                return
+            for k in list(FISHING_TASKS.keys()):
+                if k[0] != int(me.id):
+                    continue
+                t = FISHING_TASKS.pop(k, None)
+                if t and not t.done():
+                    t.cancel()
+            await event.edit(f"✅ شروع ماهیگیری در چت **{target['chat_title']}** با تایم **{interval}**...")
+            await set_fishing_active(me.id, 1)
+            FISHING_TASKS[key] = asyncio.create_task(fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=True))
+        except Exception as exc:
+            print(f"[FISH] start_fishing error: {type(exc).__name__}: {exc}")
+            try:
+                await event.edit(f"❌ خطا در روشن کردن ماهیگیری: {type(exc).__name__}")
+            except Exception:
+                pass
 
-    @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "ماهیگیری خاموش$"))
+    @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "ماهی[\\s\u200c]*گیری[\\s\u200c]*(?:خاموش|خاموشش[\\s\u200c]*کن)[\\s\u200c]*$"))
     async def stop_fishing(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         from bot.database import set_fishing_active, get_meow_target_db

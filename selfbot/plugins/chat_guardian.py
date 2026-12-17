@@ -232,10 +232,32 @@ def register(client) -> None:
             return
         msg = event.message
         cached = _MSG_CACHE.get((event.chat_id, msg.id))
-        old_text = cached["text"] if cached else "(نامشخص)"
         new_text = msg.raw_text or ""
+        # If we never cached the original message (e.g. bot restarted after it
+        # was sent), we CANNOT know whether anything actually changed. Emitting
+        # an announcement here causes false-positive spam («Original: نامشخص»).
+        # Just cache the current text silently and wait for a real change.
+        if not cached:
+            try:
+                sender = await msg.get_sender()
+                name = getattr(sender, "first_name", None) or "نامشخص"
+            except Exception:
+                name = "نامشخص"
+            _cache_put(event.chat_id, msg.id, {
+                "text": new_text,
+                "sender_id": msg.sender_id,
+                "sender_name": name,
+                "date": msg.date,
+                "has_media": bool(msg.media),
+                "media_bytes": None,
+                "media_type": None,
+            })
+            return
+        old_text = cached.get("text") or ""
         # Skip false-positive edits: if text is unchanged, do nothing
-        if cached and (cached.get("text") or "") == new_text:
+        if old_text.strip() == new_text.strip():
+            cached["text"] = new_text
+            _MSG_CACHE[(event.chat_id, msg.id)] = cached
             return
         try:
             sender = await msg.get_sender()
