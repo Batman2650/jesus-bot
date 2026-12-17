@@ -14,6 +14,52 @@ _RESTORE_STARTED = set()       # uid guards against duplicate _restore
 _CLICKED = set()
 _INFLIGHT = set()
 
+# ── Hot-path caches (avoid awaits on every incoming message) ──
+_SELF_INFO = {}   # id(client) -> (uid, first_name, username, ts)
+_PEER_CACHE = {}  # (id(client), chat_id) -> InputPeer
+_BOT_IDS = set()  # sender ids already confirmed to be bots
+
+
+async def _self_info(client):
+    key = id(client)
+    now = time.monotonic()
+    cached = _SELF_INFO.get(key)
+    if cached and now - cached[3] < 300:
+        return cached
+    me = await client.get_me()
+    info = (
+        int(me.id),
+        getattr(me, "first_name", None) or "",
+        getattr(me, "username", None) or "",
+        now,
+    )
+    _SELF_INFO[key] = info
+    return info
+
+
+def _cached_uid(client):
+    cached = _SELF_INFO.get(id(client))
+    return cached[0] if cached else None
+
+
+def _is_owner_named(text, uid, first_name="", username=""):
+    """True only when the confirmation text actually names OUR account."""
+    norm = _normalize_rescue_text(text)
+    if not norm:
+        return False
+    if uid is not None and str(uid) in norm:
+        return True
+    if username:
+        u = _normalize_rescue_text(username)
+        if len(u) >= 3 and u in norm:
+            return True
+    if first_name:
+        fn = _normalize_rescue_text(first_name)
+        for token in fn.split():
+            if len(token) >= 3 and token in norm:
+                return True
+    return False
+
 # Backwards-compat shim: some admin panels read SAVE_CAT_STATUS["active"].
 # Keep a singleton view reflecting the FIRST-known account; new code uses
 # the per-user helpers below.
@@ -113,9 +159,15 @@ async def _announce_rescue_success(client, chat_id, uid=None, msg_id=None):
             + (f"🔗 <a href=\"{link}\">مشاهده پیام</a>\n" if link else "")
             + "\n🛡 Jesus Self"
         )
-        from bot.notify import notify
-        me = await client.get_me()
-        await notify(client, body, user_id=me.id, parse_mode="html")
+        # Always announce in Saved Messages ("me") — never in the panel chat or group.
+        try:
+            await client.send_message("me", body, parse_mode="html", link_preview=False)
+        except Exception:
+            try:
+                me = await client.get_me()
+                await client.send_message(me.id, body, parse_mode="html", link_preview=False)
+            except Exception:
+                pass
         print(f"[SAVE CAT] confirmed rescue announced for chat={chat_id}")
         return True
     except Exception as exc:
@@ -124,6 +176,9 @@ async def _announce_rescue_success(client, chat_id, uid=None, msg_id=None):
 
 
 async def _confirm_rescue_success(client, event, uid=None):
+    # Cheapest sync check first: most incoming messages are not confirmations.
+    if not _is_rescue_success(event.raw_text or ""):
+        return False
     if uid is None:
         try:
             m = await client.get_me()
@@ -131,8 +186,6 @@ async def _confirm_rescue_success(client, event, uid=None):
         except Exception:
             uid = None
     if uid is None or not _stat(uid).get("announce"):
-        return False
-    if not _is_rescue_success(event.raw_text or ""):
         return False
     try:
         sender = await event.get_sender()
@@ -164,6 +217,15 @@ async def _confirm_rescue_success(client, event, uid=None):
         return False
 
     _PENDING_RESCUES.pop(matched, None)
+    # Only announce when the confirmation text names OUR account (not a rival).
+    try:
+        info = await _self_info(client)
+        first_name, username = info[1], info[2]
+    except Exception:
+        first_name, username = "", ""
+    if not _is_owner_named(event.raw_text or "", uid, first_name, username):
+        print(f"[SAVE CAT] confirmation does not name owner uid={uid}; skipping announcement")
+        return False
     print(f"[SAVE CAT] verified successful rescue in chat={chat_id}, source_message={matched[1]}")
     await _announce_rescue_success(client, chat_id, uid=uid, msg_id=matched[1])
     return True
@@ -233,7 +295,11 @@ async def _try_rescue(client, chat_id, msg, uid=None):
             peer = None
             if callback_data is not None:
                 from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
-                peer = await client.get_input_entity(chat_id)
+                _pkey = (id(client), int(chat_id))
+                peer = _PEER_CACHE.get(_pkey)
+                if peer is None:
+                    peer = await client.get_input_entity(chat_id)
+                    _PEER_CACHE[_pkey] = peer
             answer = None
             _ok = False
             for _attempt in range(3):
@@ -243,12 +309,10 @@ async def _try_rescue(client, chat_id, msg, uid=None):
                     else:
                         answer = await target.click()
                     _ok = True
-                    _msg_txt = getattr(answer, "message", None) or ""
-                    if _msg_txt and _is_rescue_success(_msg_txt):
-                        break
+                    break
                 except Exception as _ce:
                     print(f"[SAVE CAT] rescue click attempt {_attempt + 1}/3 failed: {type(_ce).__name__}: {_ce}")
-                await asyncio.sleep(0.12)
+                    await asyncio.sleep(0.05)
             if not _ok:
                 raise RuntimeError("rescue click failed after 3 attempts")
             _CLICKED.add(key)
@@ -416,11 +480,20 @@ def register(client) -> None:
 
     async def _handle_cat_message(event):
         try:
-            try:
-                me = await client.get_me()
-                _uid = int(me.id)
-            except Exception:
-                _uid = None
+            # ── HOT PATH: cheapest checks first, no awaits until needed ──
+            _uid = _cached_uid(client)
+            if _uid is None:
+                try:
+                    me = await client.get_me()
+                    _uid = int(me.id)
+                    _SELF_INFO[id(client)] = (
+                        _uid,
+                        getattr(me, "first_name", None) or "",
+                        getattr(me, "username", None) or "",
+                        time.monotonic(),
+                    )
+                except Exception:
+                    _uid = None
             if _uid is None:
                 return
             if await _confirm_rescue_success(client, event, uid=_uid):
@@ -431,16 +504,53 @@ def register(client) -> None:
             msg = event.message
             if msg is None:
                 return
+            # No keyboard → can never be a rescue prompt. Bail before any await.
+            _mk = getattr(msg, "reply_markup", None)
+            if _mk is None:
+                return
 
-            # Never treat the management bot's own panel as a rescue prompt —
-            # its «🐈 نجات پیشی» button matched the rescue keyword and got
-            # clicked in a loop, spamming the panel.
+            # Never treat the management bot's own panel as a rescue prompt.
             try:
                 if int(event.chat_id) == int(_uid):
                     return  # Saved Messages
-                _snd = await event.get_sender()
             except Exception:
-                _snd = None
+                pass
+
+            # Skip any keyboard that belongs to the management panel (sync).
+            try:
+                from telethon.tl.types import ReplyInlineMarkup as _RIM
+                if isinstance(_mk, _RIM):
+                    for _row in _mk.rows:
+                        for _b in _row.buttons:
+                            _d = getattr(_b, "data", None)
+                            if _d:
+                                _ds = _d.decode("utf-8", "ignore")
+                                if _ds.startswith(("cat_", "tool_", "feat_", "pers_", "manage_", "sec_", "curse_", "enemy_", "toggle_", "tog_", "refresh_", "back_", "panel", "otp_")):
+                                    return
+            except Exception:
+                pass
+
+            # Decide if this is a rescue prompt using the markup only (sync).
+            has_rescue = _has_rescue(msg)
+            if not has_rescue:
+                try:
+                    buttons = [b for row in _mk.rows for b in row.buttons]
+                except Exception:
+                    buttons = []
+                if len(buttons) == 1:
+                    body = (getattr(msg, "raw_text", "") or "").casefold()
+                    if any(w in body for w in ("نجات", "گربه", "پیشی", "cat", "kitten")):
+                        has_rescue = True
+                        print(f"[SAVE CAT] single-button fallback for msg_id={msg.id} label={getattr(buttons[0], 'text', '')!r}")
+                if not has_rescue:
+                    return
+
+            # One get_sender call, reused for bot + username checks.
+            try:
+                sender = await event.get_sender()
+            except Exception as se:
+                print(f"[SAVE CAT] get_sender failed: {type(se).__name__}: {se}")
+                sender = None
             try:
                 import os as _os
                 _mgmt_bots = {
@@ -449,52 +559,9 @@ def register(client) -> None:
                 } - {""}
             except Exception:
                 _mgmt_bots = set()
-            _uname = (getattr(_snd, "username", None) or "").lower() if _snd else ""
+            _uname = (getattr(sender, "username", None) or "").lower() if sender else ""
             if _uname and _uname in _mgmt_bots:
                 return
-            # Also skip any keyboard that belongs to the management panel.
-            _mk = getattr(msg, "reply_markup", None)
-            if _mk is not None:
-                try:
-                    from telethon.tl.types import ReplyInlineMarkup as _RIM
-                    if isinstance(_mk, _RIM):
-                        for _row in _mk.rows:
-                            for _b in _row.buttons:
-                                _d = getattr(_b, "data", None)
-                                if _d:
-                                    _ds = _d.decode("utf-8", "ignore")
-                                    if _ds.startswith(("cat_", "tool_", "feat_", "pers_", "manage_", "sec_", "curse_", "enemy_", "toggle_", "tog_", "refresh_", "back_", "panel", "otp_")):
-                                        return
-                except Exception:
-                    pass
-
-            has_rescue = _has_rescue(msg)
-            if not has_rescue:
-                # Fallback: a SINGLE-button message whose body mentions a cat is
-                # very likely a rescue prompt (Meowie may label the button with
-                # an emoji or a different word).
-                markup = getattr(msg, "reply_markup", None)
-                if markup:
-                    try:
-                        buttons = [b for row in markup.rows for b in row.buttons]
-                    except Exception:
-                        buttons = []
-                    if len(buttons) == 1:
-                        body = (getattr(msg, "raw_text", "") or "").casefold()
-                        if any(w in body for w in ("نجات", "گربه", "پیشی", "cat", "kitten")):
-                            has_rescue = True
-                            print(f"[SAVE CAT] single-button fallback for msg_id={msg.id} label={getattr(buttons[0], 'text', '')!r}")
-                if not has_rescue:
-                    return
-
-            # Sender check: allow known bots AND cases where sender info is
-            # unavailable (channel messages, cache miss). Only block a positive
-            # non-bot sender if there are no cat keywords in the text.
-            try:
-                sender = await event.get_sender()
-            except Exception as se:
-                print(f"[SAVE CAT] get_sender failed: {type(se).__name__}: {se}")
-                sender = None
             if sender is not None and not getattr(sender, "bot", False):
                 body = (getattr(msg, "raw_text", "") or "").casefold()
                 if not any(w in body for w in ("نجات", "گربه", "پیشی", "cat", "kitten")):
