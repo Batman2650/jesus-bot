@@ -28,7 +28,11 @@ RARITY_MARKERS = (
 )
 
 COOK_KEYWORDS = ("بپز", "بپخ", "بپوخ", "بپوخش", "پخته کن", "پختن", "پخت", "بپزیش", "بپزین", "بپزه", "بپزد", "cook", "روشن کردن اجاق", "آشپزی")
-CONFIRM_KEYWORDS = ("تایید", "تأیید", "بله", "آره", "بلی", "confirm", "yes", "ok", "✅", "☑", "تیک", "green")
+CONFIRM_KEYWORDS = (
+    "تایید", "تأیید", "تايید", "بله", "آره", "اره", "بلی", "باشه",
+    "confirm", "yes", "ok", "accept", "proceed",
+    "✅", "☑", "✔", "✓", "🟢", "👍", "تیک", "green",
+)
 MODE_KEYWORDS = {
     "sell": ("فروش ماهی", "بفروش", "فروش", "فروختن", "sell", "money"),
     "cat": ("بده پیشی بخوره", "بده به پیشی", "پیشی", "گربه", "غذا", "cat", "feed"),
@@ -170,25 +174,56 @@ async def _find_fridge_msg(client, chat_id):
 
 
 async def _action_with_confirm(client, chat_id, msg, button, confirm=True):
-    """Click `button` on msg, then confirm if the bot asks."""
+    """Click `button` on msg, then confirm if the bot asks.
+
+    The bot replies with a confirmation prompt either as a NEW message or by
+    editing the SAME message. We poll for up to ~6 seconds (a single 1.2s
+    sleep was sometimes too early, so the «✅» green-check button was missed
+    and cooking never started).
+    """
     ok = await _click(client, chat_id, msg.id, button)
     if not ok:
         return False
-    await asyncio.sleep(1.2)
     if not confirm:
+        await asyncio.sleep(1.0)
         return True
-    try:
-        recent = await client.get_messages(chat_id, limit=5)
-    except Exception:
-        recent = []
-    for m in recent:
-        if not m.reply_markup:
-            continue
-        confirm_btn = find_button(flatten_buttons(m), CONFIRM_KEYWORDS)
-        if confirm_btn is not None:
-            await _click(client, chat_id, m.id, confirm_btn)
-            await asyncio.sleep(1.0)
+
+    confirm_clicked = False
+    for _try in range(12):  # up to ~6 seconds
+        await asyncio.sleep(0.5)
+        # 1) Same message edited in place?
+        try:
+            refreshed = await client.get_messages(chat_id, ids=msg.id)
+        except Exception:
+            refreshed = None
+        msgs = []
+        if refreshed is not None and getattr(refreshed, "reply_markup", None):
+            msgs.append(refreshed)
+        # 2) A brand-new confirmation message?
+        try:
+            recent = await client.get_messages(chat_id, limit=10)
+        except Exception:
+            recent = []
+        for m in recent or []:
+            if m is None or not getattr(m, "reply_markup", None):
+                continue
+            if not msgs or m.id != msgs[0].id:
+                msgs.append(m)
+
+        for m in msgs:
+            confirm_btn = find_button(flatten_buttons(m), CONFIRM_KEYWORDS)
+            if confirm_btn is not None:
+                clicked = await _click(client, chat_id, m.id, confirm_btn)
+                print(f"[FRIDGE] confirm clicked='{getattr(confirm_btn, 'text', '?')}' ok={clicked} msg={m.id}")
+                if clicked:
+                    confirm_clicked = True
+                await asyncio.sleep(0.8)
+                break
+        if confirm_clicked:
             break
+
+    if not confirm_clicked:
+        print("[FRIDGE] no confirmation prompt detected after action")
     return True
 
 
