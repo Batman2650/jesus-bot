@@ -1841,7 +1841,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         _premium_enabled = bool(_prem_token and _prem_user)
         _tools_rows = [
             [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data=_cb("tool_ai_info", callback.from_user.id))],
-            [InlineKeyboardButton(text="🤝 تعامل جیزس با دیگران", callback_data=_cb("tool_jesus_interact_info", callback.from_user.id), style="success", color="success")],
+            [InlineKeyboardButton(text="🤝 تعامل جیزس با دیگران", callback_data=_cb("tool_jesus_interact_info", callback.from_user.id), style="primary", color="primary")],
             [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🤖 منشی", callback_data=_cb("tool_secretary_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
@@ -2507,7 +2507,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<code>.جیزس روشن شو</code>\n"
             "<blockquote>در همان چت (گروه یا پیوی) بفرست. جیزس می‌گوید روشن شد و می‌پرسد چه کاری برات انجام دهد.</blockquote>\n\n"
             "🎯 <b>دادن مأموریت:</b>\n"
-            "• دعوا: <code>با فلان کس دعوام شده، جوابش رو بده</code>\n"
+            "• دعوا: <code>با فلان کس دعوام شده، جوابش رو بده</code> (برای فحش ناموسی: <code>با فحش ناموسی</code> اضافه کن)\n"
             "• تعامل: <code>با اعضای چت تعامل کن</code>\n"
             "• سؤال‌ها: هر کس «جیزس» بنویسد یا سؤال بپرسد، جواب می‌گیرد\n\n"
             "🛑 <b>توقف:</b>\n"
@@ -2515,8 +2515,10 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "📊 <b>وضعیت:</b> <code>.جیزس وضعیت</code>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "<b>قواعد:</b>\n"
-            "• صاحب سلف همیشه اولویت دارد؛ فقط خودش می‌تواند جیزس را خاموش کند.\n"
-            "• جیزس فحش ناموسی و کلمات رکیک نمی‌دهد؛ با طعنه و کنایه جواب می‌دهد.\n"
+            "• صاحب سلف همیشه اولویت دارد؛ فقط خودش می‌تواند جیزس را خاموش کند و رفتارش را تعیین کند.\n"
+            "• در حالت دعوا: جیزس روی هدف قفل می‌کند و تا وقتی صاحب سلف بگوید «بسه» یا خاموشش کند ادامه می‌دهد.\n"
+            "• فحش ناموسی فقط وقتی می‌دهد که صاحب سلف در لحظه اجازه بدهد (مثلاً بگوید «با فحش ناموسی»).\n"
+            "• هر دستور آزاد صاحب سلف (مثلاً «جواب بچه‌های گپ رو بده») توسط هوش مصنوعی اجرا می‌شود.\n"
             "• جواب‌ها کوتاه و فارسی است و از بافت همان چت استفاده می‌کند."
         )
         rows = []

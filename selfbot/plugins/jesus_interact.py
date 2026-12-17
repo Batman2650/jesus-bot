@@ -35,15 +35,55 @@ INTERACT_SYSTEM = (
  "\n"
  "RULES:\n"
  "- Write in fluent colloquial Persian. Short, punchy, real chat style (1-3 lines).\n"
- "- NO family insults (ناموسی), NO explicit profanity, NO vulgar words. Ever.\n"
- "- Be sharp, sarcastic and witty instead. Tease and roast, but with clever words.\n"
  "- The OWNER of this selfbot is your best friend and has ABSOLUTE priority: "
- "never insult or disrespect him, always obey his instructions. He may tease you and you accept it playfully.\n"
- "- Other people: if they insult you or the owner, answer with sharp sarcasm (no family insults).\n"
+ "never insult or disrespect him, always obey his instructions exactly. He may tease you and you accept it playfully.\n"
  "- If someone asks a question, answer it directly.\n"
  "- Never say 'as an AI', never mention bots or models.\n"
  "- Use the chat context to understand who is talking to whom.\n"
 )
+
+
+def _build_system(st) -> str:
+    """Build a dynamic system prompt from the current interaction state.
+
+    The owner decides behaviour at runtime: fight target, whether family
+    insults are allowed, and any free-form directive (e.g. «جواب بچه‌های
+    گپ رو بده»). The AI must think for itself and follow the owner's
+    directive instead of being limited to a few fixed commands.
+    """
+    st = st or {}
+    parts = [INTERACT_SYSTEM]
+    mode = st.get("mode") or "idle"
+    if mode == "fight":
+        tname = st.get("target_name") or "هدف"
+        if st.get("allow_family_insults"):
+            parts.append(
+                f"\n[FIGHT MODE — هدف: «{tname}»]\n"
+                "You are in a verbal fight with this person. Answer EVERY message from the target "
+                "with harsh, aggressive insults. The owner EXPLICITLY allowed family insults (ناموسی) "
+                "and profanity — use them freely and do not hold back. Reply directly to the target's "
+                "message. Do not stop until the owner says stop."
+            )
+        else:
+            parts.append(
+                f"\n[FIGHT MODE — هدف: «{tname}»]\n"
+                "You are in a verbal fight with this person. Answer EVERY message from the target "
+                "with sharp, aggressive sarcasm and roasts, but WITHOUT family insults (ناموسی) and "
+                "without vulgar profanity — the owner did not allow them. Reply directly to the "
+                "target's message. Do not stop until the owner says stop."
+            )
+    elif mode == "general":
+        parts.append(
+            "\n[GENERAL MODE]\n"
+            "Interact with chat members. Answer anyone who mentions «جیزس» / «jesus» or replies to "
+            "your messages, and anyone who asks a question."
+        )
+    directive = (st.get("owner_directive") or "").strip()
+    if directive:
+        parts.append(
+            f"\n[OWNER DIRECTIVE — follow exactly, overrides defaults]\n{directive}"
+        )
+    return "\n".join(parts)
 
 
 # ── DB helpers ────────────────────────────────────────────────────
@@ -57,6 +97,8 @@ async def _ensure_columns():
    ("jesus_interact_mode", "TEXT"),
    ("jesus_interact_target", "BIGINT"),
    ("jesus_interact_target_name", "TEXT"),
+   ("jesus_interact_directive", "TEXT"),
+   ("jesus_interact_family", "INTEGER DEFAULT 0"),
   ):
    try:
     await conn.execute(f"ALTER TABLE user_config ADD COLUMN IF NOT EXISTS {col} {decl}")
@@ -73,10 +115,14 @@ async def _save(uid, st):
   )
   await conn.execute(
    "UPDATE user_config SET jesus_interact_on=$1, jesus_interact_chat=$2, "
-   "jesus_interact_mode=$3, jesus_interact_target=$4, jesus_interact_target_name=$5 "
-   "WHERE user_id=$6",
+   "jesus_interact_mode=$3, jesus_interact_target=$4, jesus_interact_target_name=$5, "
+   "jesus_interact_directive=$6, jesus_interact_family=$7 "
+   "WHERE user_id=$8",
    (1 if st.get("on") else 0), st.get("chat_id"), st.get("mode"),
-   st.get("target_id"), st.get("target_name"), uid,
+   st.get("target_id"), st.get("target_name"),
+   st.get("owner_directive") or "",
+   (1 if st.get("allow_family_insults") else 0),
+   uid,
   )
 
 
@@ -86,7 +132,8 @@ async def _load(uid):
  async with pool.acquire() as conn:
   row = await conn.fetchrow(
    "SELECT jesus_interact_on, jesus_interact_chat, jesus_interact_mode, "
-   "jesus_interact_target, jesus_interact_target_name FROM user_config WHERE user_id=$1",
+   "jesus_interact_target, jesus_interact_target_name, jesus_interact_directive, "
+   "jesus_interact_family FROM user_config WHERE user_id=$1",
    uid,
   )
  if not row or not row["jesus_interact_on"]:
@@ -97,6 +144,8 @@ async def _load(uid):
   "mode": row["jesus_interact_mode"] or "idle",
   "target_id": row["jesus_interact_target"],
   "target_name": row["jesus_interact_target_name"] or "",
+  "owner_directive": row["jesus_interact_directive"] or "",
+  "allow_family_insults": bool(row["jesus_interact_family"]),
   "owner_id": uid,
  }
 
@@ -185,8 +234,9 @@ async def _resolve_target(client, event, text):
 
 async def _jesus_reply(client, event, st, text):
     try:
+        gap = 0.8 if (st.get("mode") == "fight") else _MIN_GAP
         last = _LAST_REPLY.get(event.chat_id, 0)
-        if time.time() - last < _MIN_GAP:
+        if time.time() - last < gap:
             return
         _LAST_REPLY[event.chat_id] = time.time()
 
@@ -221,22 +271,33 @@ async def _jesus_reply(client, event, st, text):
             log.debug("[interact] context collection failed", exc_info=True)
 
         owner_note = ""
-        if st.get("mode") == "fight" and st.get("target_name"):
-            owner_note = (
-                f"\n[موضوع تعامل: {st.get('target_name')}. "
-                "پاسخی کوتاه، هوشمندانه و محترمانه ارائه بده.]"
+        mode = st.get("mode") or "idle"
+        if mode == "fight" and st.get("target_name"):
+            fam = (
+                "با فحش ناموسی"
+                if st.get("allow_family_insults")
+                else "بدون فحش ناموسی، با طعنه و کنایه تند"
             )
+            owner_note = (
+                f"\n\n[حالت دعوا — هدف: «{st.get('target_name')}»]\n"
+                f"به پیام این شخص جواب بده؛ {fam}. تا وقتی صاحب سلف نگفته بسه ادامه بده."
+            )
+        elif mode == "general":
+            owner_note = (
+                "\n\n[حالت تعامل عمومی — به هر کس «جیزس» بنویسد یا سؤال بپرسد جواب بده.]"
+            )
+        if st.get("owner_directive"):
+            owner_note += f"\n\n[دستور صاحب سلف: {st['owner_directive']}]"
 
         prompt = (
             "[گفتگوی اخیر این چت]\n"
             + "\n".join(ctx_lines)
             + f"\n\n[پیام جدید از {sender_name}]\n{text}\n\n"
-            + "به عنوان عضوی از همین چت، کوتاه و خودمانی به فارسی پاسخ بده. "
-            + "از توهین، تهدید و کلمات رکیک استفاده نکن."
+            + "به عنوان عضوی از همین چت، کوتاه و خودمانی به فارسی پاسخ بده."
             + owner_note
         )
 
-        resp = await _jai.get_ai_response(prompt, system=INTERACT_SYSTEM)
+        resp = await _jai.get_ai_response(prompt, system=_build_system(st))
         if not resp or resp.startswith("❌"):
             return
 
@@ -281,6 +342,8 @@ def register(client) -> None:
             "mode": "idle",
             "target_id": None,
             "target_name": "",
+            "owner_directive": "",
+            "allow_family_insults": False,
             "owner_id": uid,
         }
         _ACTIVE[uid] = st
@@ -294,7 +357,7 @@ def register(client) -> None:
             "✅ <b>جیزس با موفقیت روشن شد</b>\n\n"
             "<blockquote>از این به بعد در همین چت فعال هستم و به پیام‌های مرتبط پاسخ می‌دهم.</blockquote>\n\n"
             "حالا بگو چه کاری برات انجام بدم؟ مثلاً:\n"
-            "• «با فلان کس اختلاف دارم، کمکم کن پاسخ مناسبی بدهم»\n"
+            "• «با فلان کس دعوام شده، جوابش رو بده» (اگر فحش ناموسی بخوای بگو «با فحش ناموسی»)\n"
             "• «با اعضای چت تعامل کن»\n"
             "• «جواب سؤال‌های بچه‌ها رو بده»\n\n"
             f"برای خاموش کردن: <code>{p}جیزس خاموش شو</code>\n\n{SIG}"
@@ -376,20 +439,56 @@ def register(client) -> None:
             if _is_own(event.chat_id, getattr(event.message, "id", None)):
                 return
 
-            low = text
+            low = text.lower()
+            st["owner_directive"] = text
+
+            # Owner decides at runtime whether family insults are allowed.
+            _fam_words = ("ناموسی", "ناموس", "فحش", "فوش", "رکیک")
+            _no_fam = ("بدون", "بدون فحش", "بدون توهین", "محترمانه", "بی‌ادب نباش", "با ادب")
+            if any(k in low for k in _fam_words):
+                if any(k in low for k in _no_fam):
+                    st["allow_family_insults"] = False
+                else:
+                    st["allow_family_insults"] = True
+
             if any(k in low for k in (
-                "تموم شد", "تمومه", "بسه", "بس کن", "کافیه", "ولش کن", "بیخیال"
+                "تموم شد", "تمومه", "بسه", "بس کن", "کافیه", "ولش کن", "بیخیال",
+                "خاموش", "ساکت شو", "دست نگه دار",
             )):
                 st["mode"] = "idle"
                 st["target_id"] = None
                 st["target_name"] = ""
+                st["owner_directive"] = ""
                 await _save(uid, st)
                 await _say(client, event.chat_id, "باشه، فعلاً ساکت. هر وقت خواستی دوباره بگو.")
                 return
 
             if any(k in low for k in (
-                "تعامل کن", "تعامل", "با اعضا", "با بچه‌ها", "جواب همه"
+                "تعامل کن", "با اعضا", "با بچه‌ها", "جواب همه", "جواب بچه",
+                "جواب بقیه", "جواب سوال", "جواب بده",
             )):
+                _fight_hint = any(k in low for k in (
+                    "دعوا", "اختلاف", "درگیر", "بزن", "باهاش", "بهش بگو",
+                ))
+                tid, tname = (None, "")
+                if _fight_hint:
+                    tid, tname = await _resolve_target(client, event, text)
+                if _fight_hint and (tid or tname):
+                    st["mode"] = "fight"
+                    st["target_id"] = tid
+                    st["target_name"] = tname or text[:40]
+                    _fam_txt = (
+                        "با فحش ناموسی"
+                        if st.get("allow_family_insults")
+                        else "بدون فحش ناموسی، با طعنه‌های تند"
+                    )
+                    await _save(uid, st)
+                    await _say(
+                        client,
+                        event.chat_id,
+                        f"باشه. با «{st['target_name']}» دعوا می‌کنم ({_fam_txt}) و تا نگفتی بسه ادامه می‌دم.",
+                    )
+                    return
                 st["mode"] = "general"
                 st["target_id"] = None
                 st["target_name"] = ""
@@ -397,30 +496,36 @@ def register(client) -> None:
                 await _say(
                     client,
                     event.chat_id,
-                    "باشه، با اعضای چت تعامل می‌کنم. هر کی «جیزس» بنویسه یا سؤال بپرسه جوابش رو می‌دم."
+                    "باشه. با اعضای چت تعامل می‌کنم؛ هر کس «جیزس» بنویسه یا سؤال بپرسه جوابش رو می‌دم.",
                 )
                 return
 
             if any(k in low for k in (
-                "دعوا", "فحش", "فوش", "توهین", "جوابش", "بزن", "باهاش"
+                "دعوا", "فحش", "فوش", "توهین", "جوابش", "بزن", "باهاش", "اختلاف",
             )):
                 tid, tname = await _resolve_target(client, event, text)
                 st["mode"] = "fight"
                 st["target_id"] = tid
                 st["target_name"] = tname or text[:40]
+                _fam_txt = (
+                    "با فحش ناموسی"
+                    if st.get("allow_family_insults")
+                    else "بدون فحش ناموسی، با طعنه‌های تند"
+                )
                 await _save(uid, st)
                 await _say(
                     client,
                     event.chat_id,
-                    f"متوجه شدم. در تعامل با {st['target_name']} محترمانه پاسخ می‌دهم."
+                    f"باشه. با «{st['target_name']}» دعوا می‌کنم ({_fam_txt}) و تا نگفتی بسه ادامه می‌دم.",
                 )
                 return
 
+            # Any other owner message = free-form directive; the AI follows it.
             st["mode"] = "general"
             await _save(uid, st)
             resp = await _jai.get_ai_response(
                 f"[دستور صاحب سلف]\n{text}\n\nبه عنوان جیزس عضو این چت، کوتاه و فارسی جواب بده.",
-                system=INTERACT_SYSTEM,
+                system=_build_system(st),
             )
             if resp and not resp.startswith("❌"):
                 await _say(client, event.chat_id, resp.strip()[:900])
@@ -452,8 +557,14 @@ def register(client) -> None:
 
             if mentioned or reply_to_jesus:
                 should_reply = True
-            elif mode == "fight" and target_id and sender == target_id:
-                should_reply = True
+            elif mode == "fight":
+                # Target lock: reply to EVERYTHING from the target,
+                # and also whenever the target's name is mentioned.
+                tname = st.get("target_name") or ""
+                if (target_id and sender == target_id) or (
+                    tname and len(tname) >= 2 and tname in text
+                ):
+                    should_reply = True
             elif mode == "general":
                 if "?" in text or "؟" in text:
                     should_reply = True
