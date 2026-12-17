@@ -285,8 +285,11 @@ def register(client) -> None:
                 t.cancel()
             
         await event.edit(f"✅ شروع ماهیگیری در چت **{target['chat_title']}** با تایم **{interval}**...")
-        FISHING_TASKS[key] = asyncio.create_task(fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=True))
+        # Set the DB flag BEFORE spawning the loop: the loop exits immediately if
+        # it sees fishing_active=0 on its first tick (the old race that made
+        # «.ماهیگیری روشن» do nothing).
         await set_fishing_active(me.id, 1)
+        FISHING_TASKS[key] = asyncio.create_task(fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=True))
 
     @client.on(events.NewMessage(outgoing=True, pattern="^" + re.escape(p) + "ماهیگیری خاموش$"))
     async def stop_fishing(event: events.NewMessage.Event) -> None:

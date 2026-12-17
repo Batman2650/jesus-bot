@@ -86,7 +86,7 @@ def _prune_pending_rescues():
         _PENDING_RESCUES.pop(oldest, None)
 
 
-async def _announce_rescue_success(client, chat_id, uid=None):
+async def _announce_rescue_success(client, chat_id, uid=None, msg_id=None):
     if uid is not None and not _stat(uid).get("announce"):
         return False
     if uid is None and not SAVE_CAT_STATUS.get("announce"):
@@ -94,10 +94,24 @@ async def _announce_rescue_success(client, chat_id, uid=None):
     try:
         entity = await client.get_entity(chat_id)
         title = getattr(entity, "title", None) or getattr(entity, "username", None) or str(chat_id)
+        link = ""
+        try:
+            s = str(int(chat_id))
+            if s.startswith("-100") and msg_id:
+                link = f"https://t.me/c/{s[4:]}/{int(msg_id)}"
+        except Exception:
+            link = ""
+        try:
+            from datetime import datetime as _dt
+            _when = _dt.now().strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            _when = ""
         body = (
             "🐈 <b>یه پیشی با موفقیت نجات پیدا کرد!</b> ✨\n\n"
-            f"📍 <b>گروه:</b> {html.escape(str(title))}\n\n"
-            "🛡 Jesus Self"
+            f"📍 <b>گروه:</b> {html.escape(str(title))}\n"
+            f"🕒 <b>زمان:</b> {_when}\n"
+            + (f"🔗 <a href=\"{link}\">مشاهده پیام</a>\n" if link else "")
+            + "\n🛡 Jesus Self"
         )
         from bot.notify import notify
         me = await client.get_me()
@@ -151,7 +165,7 @@ async def _confirm_rescue_success(client, event, uid=None):
 
     _PENDING_RESCUES.pop(matched, None)
     print(f"[SAVE CAT] verified successful rescue in chat={chat_id}, source_message={matched[1]}")
-    await _announce_rescue_success(client, chat_id, uid=uid)
+    await _announce_rescue_success(client, chat_id, uid=uid, msg_id=matched[1])
     return True
 
 
@@ -216,21 +230,36 @@ async def _try_rescue(client, chat_id, msg, uid=None):
 
         try:
             callback_data = getattr(target, "data", None)
+            peer = None
             if callback_data is not None:
                 from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
                 peer = await client.get_input_entity(chat_id)
-                answer = await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg.id, data=callback_data))
-            else:
-                answer = await target.click()
+            answer = None
+            _ok = False
+            for _attempt in range(3):
+                try:
+                    if callback_data is not None:
+                        answer = await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg.id, data=callback_data))
+                    else:
+                        answer = await target.click()
+                    _ok = True
+                    _msg_txt = getattr(answer, "message", None) or ""
+                    if _msg_txt and _is_rescue_success(_msg_txt):
+                        break
+                except Exception as _ce:
+                    print(f"[SAVE CAT] rescue click attempt {_attempt + 1}/3 failed: {type(_ce).__name__}: {_ce}")
+                await asyncio.sleep(0.12)
+            if not _ok:
+                raise RuntimeError("rescue click failed after 3 attempts")
             _CLICKED.add(key)
             if len(_CLICKED) > 2000:
                 _CLICKED.clear()
-            print(f"[SAVE CAT] rescue click submitted; awaiting success confirmation in chat={chat_id}, message={msg.id}")
+            print(f"[SAVE CAT] rescue click submitted (up to 3 tries); awaiting success confirmation in chat={chat_id}, message={msg.id}")
 
             callback_text = getattr(answer, "message", None) if answer is not None else None
             if pending_added and callback_text and _is_rescue_success(callback_text):
                 if _PENDING_RESCUES.pop(key, None) is not None:
-                    await _announce_rescue_success(client, chat_id, uid=uid)
+                    await _announce_rescue_success(client, chat_id, uid=uid, msg_id=key[1])
         except Exception as exc:
             if pending_added:
                 _PENDING_RESCUES.pop(key, None)
@@ -281,7 +310,7 @@ def register(client) -> None:
             _sync_legacy(me.id)
             await event.edit("❌ **نجات پیشی خاموش شد.**")
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:اعلان|اعلام) نجات پیشی\s*(روشن|خاموش)$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:اعلان|اعلام)\s+نجات(?:\s+پیشی)?\s*(روشن|خاموش)$"))
     async def toggle_announce(event: events.NewMessage.Event) -> None:
         me = await client.get_me()
         from bot.database import set_save_cat_announce

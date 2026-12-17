@@ -27,8 +27,8 @@ RARITY_MARKERS = (
     ("common", ("معمولی", "عادی", "معمول", "common")),
 )
 
-COOK_KEYWORDS = ("بپز", "بپخ", "پختن", "پخت", "بپزیش", "بپزین", "بپزه", "بپزد", "cook", "روشن کردن اجاق", "آشپزی")
-CONFIRM_KEYWORDS = ("تایید", "تأیید", "بله", "آره", "بلی", "confirm", "yes", "ok")
+COOK_KEYWORDS = ("بپز", "بپخ", "بپوخ", "بپوخش", "پخته کن", "پختن", "پخت", "بپزیش", "بپزین", "بپزه", "بپزد", "cook", "روشن کردن اجاق", "آشپزی")
+CONFIRM_KEYWORDS = ("تایید", "تأیید", "بله", "آره", "بلی", "confirm", "yes", "ok", "✅", "☑", "تیک", "green")
 MODE_KEYWORDS = {
     "sell": ("فروش ماهی", "بفروش", "فروش", "فروختن", "sell", "money"),
     "cat": ("بده پیشی بخوره", "بده به پیشی", "پیشی", "گربه", "غذا", "cat", "feed"),
@@ -235,7 +235,10 @@ async def process_fridge_page(client, chat_id, fridge_msg, owner_id):
         elif fish["cooked"] and cooked_idx is None:
             cooked_idx = i
 
-    target_idx = raw_idx if raw_idx is not None else cooked_idx
+    # Act on an already-cooked fish first (sell/feed); only cook when none is
+    # cooked. This alternates cook → act → cook → act across cycles and never
+    # gets stuck cooking every raw fish forever without acting on any.
+    target_idx = cooked_idx if cooked_idx is not None else raw_idx
     if target_idx is None:
         # Nothing to do on this page
         return
@@ -248,7 +251,25 @@ async def process_fridge_page(client, chat_id, fridge_msg, owner_id):
         return
     await asyncio.sleep(1.4)
 
-    detail = await _latest_bot_msg(client, chat_id, msg.id, keywords=())
+    # The bot may answer with a NEW message OR by editing the fridge message
+    # in place. Wait briefly and pick whichever shows the detail keyboard.
+    detail = None
+    for _try in range(4):
+        try:
+            refreshed = await client.get_messages(chat_id, ids=msg.id)
+        except Exception:
+            refreshed = None
+        if refreshed is not None and getattr(refreshed, "reply_markup", None):
+            rtext = getattr(refreshed, "raw_text", "") or ""
+            # Detail page is no longer the fish LIST (no «|»-per-line rows).
+            if not parse_fish_list(rtext):
+                detail = refreshed
+                break
+        cand = await _latest_bot_msg(client, chat_id, msg.id, keywords=())
+        if cand is not None:
+            detail = cand
+            break
+        await asyncio.sleep(0.6)
     if detail is None:
         return
 
@@ -405,10 +426,11 @@ def register(client) -> None:
         await event.edit(
             f"✅ یخچال روشن شد.\n📍 مقصد: **{target['chat_title']}**\n⏱ تایم: **{interval}**"
         )
+        # Set the DB flag BEFORE spawning the loop (the loop checks it on tick 1).
+        await set_fridge_active(me.id, 1)
         FRIDGE_TASKS[key] = asyncio.create_task(
             fridge_loop_wrapper(client, chat_id, interval, me.id, immediate=True)
         )
-        await set_fridge_active(me.id, 1)
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}یخچال خاموش$"))
     async def stop_fridge(event: events.NewMessage.Event) -> None:

@@ -125,8 +125,8 @@ def register(client) -> None:
             t = MEOW_TASKS.pop(cid, None)
             if t and not t.done():
                 t.cancel()
-        MEOW_TASKS[chat_id] = asyncio.create_task(meow_loop_wrapper(client, chat_id, interval))
         await set_meow_active(me.id, 1)
+        MEOW_TASKS[chat_id] = asyncio.create_task(meow_loop_wrapper(client, chat_id, interval))
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{p}میو خاموش$"))
     async def stop_meow(event: events.NewMessage.Event) -> None:

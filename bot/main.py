@@ -1594,7 +1594,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "بازی مورد نظر خود را انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🐱 میویی", callback_data=_cb("cat_meowie_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🐱 میویی", callback_data=_cb("cat_meowie_info", callback.from_user.id), style="primary")],
             [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id), style="primary")]
         ])
         try:
@@ -1614,11 +1614,11 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "قابلیت مورد نظر را انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🤖 میو خودکار", callback_data=_cb("cat_meow_auto", callback.from_user.id))],
-            [InlineKeyboardButton(text="🐈 نجات پیشی", callback_data=_cb("cat_save_cat", callback.from_user.id))],
-            [InlineKeyboardButton(text="🎣 ماهیگیری", callback_data=_cb("cat_fishing", callback.from_user.id))],
+            [InlineKeyboardButton(text="🤖 میو خودکار", callback_data=_cb("cat_meow_auto", callback.from_user.id), style="primary")],
+            [InlineKeyboardButton(text="🐈 نجات پیشی", callback_data=_cb("cat_save_cat", callback.from_user.id), style="primary")],
+            [InlineKeyboardButton(text="🎣 ماهیگیری", callback_data=_cb("cat_fishing", callback.from_user.id), style="primary")],
             [InlineKeyboardButton(text="❄️ یخچال", callback_data=_cb("cat_fridge", callback.from_user.id), style="primary")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_games", callback.from_user.id))]
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_games", callback.from_user.id), style="primary")]
         ])
         try:
             await _edit_panel(callback, meowie_text, kb)
@@ -2509,9 +2509,11 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "🎯 <b>دادن مأموریت:</b>\n"
             "• دعوا: <code>با فلان کس دعوام شده، جوابش رو بده</code> (برای فحش ناموسی: <code>با فحش ناموسی</code> اضافه کن)\n"
             "• تعامل: <code>با اعضای چت تعامل کن</code>\n"
-            "• سؤال‌ها: هر کس «جیزس» بنویسد یا سؤال بپرسد، جواب می‌گیرد\n\n"
+            "• دستور آزاد: هر چیزی بگی جیزس با هوش مصنوعی اجرا می‌کند — مثلاً <code>جواب بچه‌های گپ رو بده</code>\n\n"
             "🛑 <b>توقف:</b>\n"
             "<code>.جیزس خاموش شو</code> — یا در چت بگو «تموم شد / بسه»\n\n"
+            "⏳ <b>مدت ذخیره شخصیت:</b>\n"
+            "<code>.جیزس مدت 6</code> — مدت نگه‌داری تنظیمات در دیتابیس (پیش‌فرض ۲ ساعت، حداکثر ۲۴ ساعت)\n\n"
             "📊 <b>وضعیت:</b> <code>.جیزس وضعیت</code>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "<b>قواعد:</b>\n"
@@ -2519,6 +2521,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "• در حالت دعوا: جیزس روی هدف قفل می‌کند و تا وقتی صاحب سلف بگوید «بسه» یا خاموشش کند ادامه می‌دهد.\n"
             "• فحش ناموسی فقط وقتی می‌دهد که صاحب سلف در لحظه اجازه بدهد (مثلاً بگوید «با فحش ناموسی»).\n"
             "• هر دستور آزاد صاحب سلف (مثلاً «جواب بچه‌های گپ رو بده») توسط هوش مصنوعی اجرا می‌شود.\n"
+            "• تنظیمات تعامل به‌صورت پیش‌فرض ۲ ساعت در نئون می‌ماند و بعد از آن خودکار خاموش می‌شود (حداکثر ۲۴ ساعت قابل تنظیم).\n"
             "• جواب‌ها کوتاه و فارسی است و از بافت همان چت استفاده می‌کند."
         )
         rows = []
@@ -2529,6 +2532,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 [_cp(".جیزس روشن شو", "success")],
                 [_cp(".جیزس خاموش شو", "danger")],
                 [_cp(".جیزس وضعیت", "primary")],
+                [_cp(".جیزس مدت 6", "primary")],
             ]
         except Exception:
             pass

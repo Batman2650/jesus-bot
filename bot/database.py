@@ -223,7 +223,11 @@ async def init_db():
                     jesus_interact_chat BIGINT,
                     jesus_interact_mode TEXT,
                     jesus_interact_target BIGINT,
-                    jesus_interact_target_name TEXT
+                    jesus_interact_target_name TEXT,
+                    jesus_interact_directive TEXT,
+                    jesus_interact_family INTEGER DEFAULT 0,
+                    jesus_interact_expires DOUBLE PRECISION,
+                    jesus_interact_ttl DOUBLE PRECISION
                 )
             ''')
             await conn.execute('''

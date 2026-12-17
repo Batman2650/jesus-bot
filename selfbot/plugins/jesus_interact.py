@@ -29,6 +29,17 @@ _LAST_REPLY = {} # chat_id -> last reply ts
 _HANDLED = {} # chat_id -> set of handled message ids
 _MIN_GAP = 2.5
 
+_DEFAULT_TTL = 2 * 3600  # default: interaction settings live 2 hours in Neon
+_MAX_TTL = 24 * 3600     # maximum the owner may choose: 24 hours
+
+
+def _is_expired(st) -> bool:
+    exp = (st or {}).get("expires_at")
+    try:
+        return bool(exp and time.time() > float(exp))
+    except Exception:
+        return False
+
 INTERACT_SYSTEM = (
  "You are 'جیزس' (Jesus) — you are an active MEMBER of this Telegram chat. "
  "You are not a bot, not an assistant. You are a twenty-something Iranian guy in the chat.\n"
@@ -99,6 +110,8 @@ async def _ensure_columns():
    ("jesus_interact_target_name", "TEXT"),
    ("jesus_interact_directive", "TEXT"),
    ("jesus_interact_family", "INTEGER DEFAULT 0"),
+   ("jesus_interact_expires", "DOUBLE PRECISION"),
+   ("jesus_interact_ttl", "DOUBLE PRECISION"),
   ):
    try:
     await conn.execute(f"ALTER TABLE user_config ADD COLUMN IF NOT EXISTS {col} {decl}")
@@ -109,6 +122,13 @@ async def _ensure_columns():
 async def _save(uid, st):
  await _ensure_columns()
  from bot.database import pool
+ ttl = float(st.get("ttl_seconds") or _DEFAULT_TTL)
+ if ttl <= 0:
+  ttl = _DEFAULT_TTL
+ if ttl > _MAX_TTL:
+  ttl = _MAX_TTL
+ st["ttl_seconds"] = ttl
+ st["expires_at"] = time.time() + ttl
  async with pool.acquire() as conn:
   await conn.execute(
    "INSERT INTO user_config (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
@@ -116,12 +136,14 @@ async def _save(uid, st):
   await conn.execute(
    "UPDATE user_config SET jesus_interact_on=$1, jesus_interact_chat=$2, "
    "jesus_interact_mode=$3, jesus_interact_target=$4, jesus_interact_target_name=$5, "
-   "jesus_interact_directive=$6, jesus_interact_family=$7 "
-   "WHERE user_id=$8",
+   "jesus_interact_directive=$6, jesus_interact_family=$7, "
+   "jesus_interact_expires=$8, jesus_interact_ttl=$9 "
+   "WHERE user_id=$10",
    (1 if st.get("on") else 0), st.get("chat_id"), st.get("mode"),
    st.get("target_id"), st.get("target_name"),
    st.get("owner_directive") or "",
    (1 if st.get("allow_family_insults") else 0),
+   float(st["expires_at"]), ttl,
    uid,
   )
 
@@ -133,10 +155,14 @@ async def _load(uid):
   row = await conn.fetchrow(
    "SELECT jesus_interact_on, jesus_interact_chat, jesus_interact_mode, "
    "jesus_interact_target, jesus_interact_target_name, jesus_interact_directive, "
-   "jesus_interact_family FROM user_config WHERE user_id=$1",
+   "jesus_interact_family, jesus_interact_expires, jesus_interact_ttl "
+   "FROM user_config WHERE user_id=$1",
    uid,
   )
  if not row or not row["jesus_interact_on"]:
+  return None
+ exp = row["jesus_interact_expires"]
+ if exp and time.time() > float(exp):
   return None
  return {
   "on": True,
@@ -146,6 +172,8 @@ async def _load(uid):
   "target_name": row["jesus_interact_target_name"] or "",
   "owner_directive": row["jesus_interact_directive"] or "",
   "allow_family_insults": bool(row["jesus_interact_family"]),
+  "ttl_seconds": float(row["jesus_interact_ttl"] or _DEFAULT_TTL),
+  "expires_at": float(exp) if exp else (time.time() + _DEFAULT_TTL),
   "owner_id": uid,
  }
 
@@ -168,8 +196,8 @@ def _is_own(chat_id, mid):
 
 
 def _active_for_chat(chat_id):
-    for st in _ACTIVE.values():
-        if st.get("on") and st.get("chat_id") == chat_id:
+    for st in list(_ACTIVE.values()):
+        if st.get("on") and st.get("chat_id") == chat_id and not _is_expired(st):
             return st
     return None
 
@@ -344,6 +372,8 @@ def register(client) -> None:
             "target_name": "",
             "owner_directive": "",
             "allow_family_insults": False,
+            "ttl_seconds": _DEFAULT_TTL,
+            "expires_at": time.time() + _DEFAULT_TTL,
             "owner_id": uid,
         }
         _ACTIVE[uid] = st
@@ -407,11 +437,17 @@ def register(client) -> None:
                 "general": "تعامل عمومی",
             }.get(mode, mode)
             target = st.get("target_name") or "—"
+            rem = ""
+            exp = st.get("expires_at")
+            if exp:
+                left = max(0, int(float(exp) - time.time()))
+                rem = f"⏳ زمان باقیمانده: <b>{left // 3600} ساعت و {(left % 3600) // 60} دقیقه</b>\n"
             txt = (
                 "🟢 <b>جیزس روشن است</b>\n"
                 f"💬 چت: <code>{st.get('chat_id')}</code>\n"
                 f"🎯 حالت: <b>{mode_fa}</b>\n"
                 f"👤 هدف: <code>{target}</code>\n"
+                f"{rem}"
                 f"برای خاموش کردن: <code>{p}جیزس خاموش شو</code>"
             )
 
@@ -419,6 +455,27 @@ def register(client) -> None:
             await event.edit(txt, parse_mode="html")
         except Exception:
             pass
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}جیزس\s+مدت(?:\s+شخصیت)?\s+(\d+(?:\.\d+)?)\s*(?:ساعت)?$"))
+    async def cmd_ttl(event):
+        uid = await _own_id()
+        if uid is None:
+            return
+        hours = float(event.pattern_match.group(1))
+        if hours <= 0:
+            hours = 2.0
+        if hours > 24:
+            hours = 24.0
+        st = _ACTIVE.get(uid)
+        if not st or not st.get("on"):
+            await event.edit("⚠️ اول جیزس رو با <code>" + p + "جیزس روشن شو</code> روشن کن.", parse_mode="html")
+            return
+        st["ttl_seconds"] = hours * 3600
+        await _save(uid, st)
+        await event.edit(
+            f"✅ مدت ذخیره شخصیت روی <b>{hours:g} ساعت</b> تنظیم شد (حداکثر ۲۴ ساعت).",
+            parse_mode="html",
+        )
 
     @client.on(events.NewMessage(outgoing=True))
     async def _watch_outgoing(event):
@@ -433,6 +490,15 @@ def register(client) -> None:
 
             st = _ACTIVE.get(uid)
             if not st or not st.get("on"):
+                return
+            if _is_expired(st):
+                st["on"] = False
+                try:
+                    await _save(uid, st)
+                except Exception:
+                    pass
+                _ACTIVE.pop(uid, None)
+                log.info("[interact] interaction expired for uid=%s", uid)
                 return
             if event.chat_id != st.get("chat_id"):
                 return
