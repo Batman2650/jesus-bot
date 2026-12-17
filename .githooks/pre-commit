@@ -1,0 +1,4 @@
+#!/bin/sh
+# Block any commit that would introduce a Python syntax error or tab indentation.
+set -e
+python tools/check_syntax.py
