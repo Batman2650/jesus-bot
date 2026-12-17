@@ -31,8 +31,19 @@ def load_plugins(client) -> list[str]:
             log.warning("ROLE=manage: disabled plugins: %s", ", ".join(skipped))
     full_names = [f"{PLUGIN_PKG}.{n}" for n in names]
     import concurrent.futures as _cf
+
+    def _safe_import(full_name):
+        try:
+            importlib.import_module(full_name)
+            return None
+        except Exception as exc:  # noqa: BLE001
+            log.exception("Failed to import plugin %s: %s", full_name, exc)
+            return (full_name, exc)
+
     with _cf.ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(importlib.import_module, full_names))
+        _failed = [r for r in pool.map(_safe_import, full_names) if r]
+    for _fn, _exc in _failed:
+        log.error("Plugin skipped (import error): %s -> %s: %s", _fn, type(_exc).__name__, _exc)
     # Register sequentially (Telethon event registration is fast)
     for name in names:
         full_name = f"{PLUGIN_PKG}.{name}"
