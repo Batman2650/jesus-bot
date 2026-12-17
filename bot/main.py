@@ -2951,38 +2951,69 @@ async def cb_copy_stalk(callback: CallbackQuery):
 
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
-    if MAINTENANCE_MODE and message.from_user.id != ADMIN_ID:
-        await message.answer("⚠️ **ربات موقتاً خاموش است.**\n\nلطفاً بعداً تلاش کنید.")
+    user = message.from_user
+    if user is None:
+        logging.warning("[START] /start received without a sender")
         return
+
+    if MAINTENANCE_MODE and user.id != ADMIN_ID:
+        await message.answer(
+            "⚠️ ربات موقتاً خاموش است.\n\nلطفاً بعداً تلاش کنید."
+        )
+        return
+
     # Banned users are refused even at /start.
     try:
         from bot.database import is_user_banned as _isb
-        if await _isb(message.from_user.id):
+        if await _isb(user.id):
             await message.answer(
-                "🚫 **حساب شما مسدود شده است.**\n\n"
+                "🚫 حساب شما مسدود شده است.\n\n"
                 "دسترسی شما به ربات و سلف‌بات لغو شده است.\n"
-                "برای پیگیری با پشتیبانی تماس بگیرید.",
-                parse_mode="Markdown",
+                "برای پیگیری با پشتیبانی تماس بگیرید."
             )
             return
     except Exception:
-        pass
-    await add_user(message.from_user.id, message.from_user.username, message.from_user.first_name)
-    
+        logging.exception("[START] ban check failed for user_id=%s", user.id)
+
+    try:
+        await add_user(user.id, user.username, user.first_name)
+    except Exception:
+        # A temporary database issue must not prevent the welcome screen.
+        logging.exception("[START] add_user failed for user_id=%s", user.id)
+
+    # Never parse a user-controlled first name as Markdown/HTML.
+    first_name = " ".join(str(user.first_name or "دوست").split())[:64] or "دوست"
     caption = (
-        f"سلام **{message.from_user.first_name}** عزیز! 👋\n\n"
-        "به دنیای **𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭** خوش آمدی! 🚀\n\n"
+        f"سلام {first_name} عزیز! 👋\n\n"
+        "به دنیای JESUS SELF خوش آمدی! 🚀\n\n"
         "✨ اینجا می‌تونی سلف‌بات اختصاصی خودت رو بسازی و از تمام امکاناتش لذت ببری.\n\n"
         "👇 از منوی زیر انتخاب کن:"
     )
-    
-    # به جای لینک، می‌تونی آدرس عکسی که می‌خوای رو اینجا بذاری
+
     photo_url = "https://uploadkon.ir/uploads/d49214_26Heavenly-Jesus-Self-Promo-Banner.png"
-    
     try:
-        await message.answer_photo(photo=photo_url, caption=caption, reply_markup=MAIN_KEYBOARD, parse_mode="Markdown")
+        await message.answer_photo(
+            photo=photo_url,
+            caption=caption,
+            reply_markup=MAIN_KEYBOARD,
+        )
+        return
     except Exception:
-        await message.answer(caption, reply_markup=MAIN_KEYBOARD, parse_mode="Markdown")
+        logging.exception("[START] welcome photo failed for user_id=%s; falling back to text", user.id)
+
+    # Text-only fallback uses no parse mode, so names and punctuation cannot
+    # trigger Telegram entity parsing errors.
+    try:
+        await message.answer(caption, reply_markup=MAIN_KEYBOARD)
+        return
+    except Exception:
+        logging.exception("[START] welcome text with keyboard failed for user_id=%s", user.id)
+
+    # Last-resort response without a keyboard in case Telegram rejects markup.
+    try:
+        await message.answer(caption)
+    except Exception:
+        logging.exception("[START] all welcome response attempts failed for user_id=%s", user.id)
 
 @dp.message(Command("users"))
 async def cmd_users(message: Message):
