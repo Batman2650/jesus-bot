@@ -317,7 +317,8 @@ async def _try_rescue(client, chat_id, msg, uid=None):
                     _PEER_CACHE[_pkey] = peer
             answer = None
             _ok = False
-            for _attempt in range(3):
+            _last_exc = None
+            for _attempt in range(5):
                 try:
                     if callback_data is not None:
                         answer = await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg.id, data=callback_data))
@@ -326,10 +327,21 @@ async def _try_rescue(client, chat_id, msg, uid=None):
                     _ok = True
                     break
                 except Exception as _ce:
-                    print(f"[SAVE CAT] rescue click attempt {_attempt + 1}/3 failed: {type(_ce).__name__}: {_ce}")
-                    await asyncio.sleep(0.05)
+                    _last_exc = _ce
+                    _name = type(_ce).__name__
+                    print(f"[SAVE CAT] rescue click attempt {_attempt + 1}/5 failed: {_name}: {_ce}")
+                    # FloodWait: respect the server-requested delay, then retry
+                    _wait = getattr(_ce, "seconds", None)
+                    if _wait:
+                        try:
+                            _wait = min(float(_wait), 30.0)
+                        except Exception:
+                            _wait = 5.0
+                        await asyncio.sleep(_wait + 0.5)
+                    else:
+                        await asyncio.sleep(0.05)
             if not _ok:
-                raise RuntimeError("rescue click failed after 3 attempts")
+                raise RuntimeError(f"rescue click failed after 5 attempts: {_last_exc!r}")
             _CLICKED.add(key)
             if len(_CLICKED) > 2000:
                 _CLICKED.clear()
@@ -367,6 +379,9 @@ async def _collect_group_chat_ids(client):
 
 
 async def watch_loop(client, uid):
+    # Watcher disabled — see _ensure_watch_task. Event-driven handling is enough
+    # and does not trigger FloodWait.
+    return
     """Per-chat 25-minute rescue watcher.
 
     Meowie emits a «نجات پیشی خیابونی» prompt roughly every 25 min in each
@@ -564,12 +579,13 @@ def register(client) -> None:
         await event.edit("OK stopped global scan")
 
     def _ensure_watch_task(client, uid):
-        t = _WATCH_TASKS.get(uid)
-        if t and not t.done():
-            return t
-        t = asyncio.create_task(watch_loop(client, uid))
-        _WATCH_TASKS[uid] = t
-        return t
+        # DISABLED on purpose.
+        # The aggressive per-chat polling watcher caused Telegram FloodWait
+        # storms (hundreds of get_messages calls per minute), which blocked
+        # the client and broke BOTH rescue clicks and the fridge.
+        # Rescue prompts are caught instantly by the incoming-message handler,
+        # which is event-driven and costs nothing when nothing is happening.
+        return None
 
     async def _restore():
         for _ in range(90):
@@ -687,16 +703,7 @@ def register(client) -> None:
                     return
 
             print(f"[SAVE CAT] proceeding to rescue: chat={event.chat_id} msg_id={msg.id}")
-            # Learn this chat's cadence: next rescue prompt ≈ this ts + 25min.
-            try:
-                from bot.database import touch_save_cat_watch
-                import time as _t
-                _ts = getattr(msg, "date", None)
-                _ts = float(_ts.timestamp()) if _ts is not None else _t.time()
-                await touch_save_cat_watch(_uid, int(event.chat_id), _ts, _WATCH_INTERVAL)
-                _SEEN_RESCUE_TS[(_uid, int(event.chat_id))] = _ts
-            except Exception:
-                pass
+            # No DB write here: every extra await before the click costs speed.
             await _try_rescue(client, event.chat_id, msg, uid=_uid)
         except Exception as exc:
             print(f"[SAVE CAT] handler error: {type(exc).__name__}: {exc}")

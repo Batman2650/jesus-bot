@@ -150,25 +150,36 @@ def _pick_confirm_by_body(buttons, body_text):
 
 
 async def _click(client, chat_id, msg_id, button):
+    """Click an inline button, retrying on FloodWait."""
     if button is None:
         return False
-    if hasattr(button, "click") and callable(button.click):
+    data = getattr(button, "data", None)
+    _last_exc = None
+    for _attempt in range(5):
         try:
-            await button.click()
+            if hasattr(button, "click") and callable(button.click):
+                await button.click()
+                return True
+            if data is None:
+                return False
+            from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
+            peer = await client.get_input_entity(chat_id)
+            await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg_id, data=data))
             return True
         except Exception as e:
-            print(f"[FRIDGE] button.click failed: {type(e).__name__}: {e}")
-    data = getattr(button, "data", None)
-    if data is None:
-        return False
-    try:
-        from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
-        peer = await client.get_input_entity(chat_id)
-        await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg_id, data=data))
-        return True
-    except Exception as e:
-        print(f"[FRIDGE] callback failed: {type(e).__name__}: {e}")
-        return False
+            _last_exc = e
+            print(f"[FRIDGE] click attempt {_attempt + 1}/5 failed: {type(e).__name__}: {e}")
+            _wait = getattr(e, "seconds", None)
+            if _wait:
+                try:
+                    _wait = min(float(_wait), 30.0)
+                except Exception:
+                    _wait = 5.0
+                await asyncio.sleep(_wait + 0.5)
+            else:
+                await asyncio.sleep(0.1)
+    print(f"[FRIDGE] click failed after 5 attempts: {_last_exc!r}")
+    return False
 
 
 async def _latest_bot_msg(client, chat_id, since_id, keywords=("یخچال",)):
@@ -216,8 +227,8 @@ async def _action_with_confirm(client, chat_id, msg, button, confirm=True):
         return True
 
     confirm_clicked = False
-    for _try in range(12):  # up to ~6 seconds
-        await asyncio.sleep(0.5)
+    for _try in range(8):  # up to ~12 seconds, light polling (no flood)
+        await asyncio.sleep(1.5)
         # 1) Same message edited in place?
         try:
             refreshed = await client.get_messages(chat_id, ids=msg.id)
@@ -228,7 +239,7 @@ async def _action_with_confirm(client, chat_id, msg, button, confirm=True):
             msgs.append(refreshed)
         # 2) A brand-new confirmation message?
         try:
-            recent = await client.get_messages(chat_id, limit=10)
+            recent = await client.get_messages(chat_id, limit=4)
         except Exception:
             recent = []
         for m in recent or []:
