@@ -188,6 +188,7 @@ async def init_db():
                     meow_chat_title TEXT,
                     fishing_active INTEGER DEFAULT 0,
                     fishing_interval TEXT,
+                    fishing_next_ts DOUBLE PRECISION,
                     fish_mode_legendary TEXT,
                     fish_mode_epic TEXT,
                     fish_mode_rare TEXT,
@@ -652,6 +653,42 @@ async def get_fishing_interval(user_id):
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT fishing_interval FROM user_config WHERE user_id = $1', user_id)
         return row['fishing_interval'] if row and row['fishing_interval'] else None
+
+
+async def set_fishing_next_ts(user_id, ts):
+    """Persist the next scheduled fishing send (wall-clock epoch seconds)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await _ensure_cfg(conn, user_id)
+        try:
+            await conn.execute(
+                'UPDATE user_config SET fishing_next_ts = $1 WHERE user_id = $2',
+                float(ts), user_id,
+            )
+        except Exception:
+            try:
+                await conn.execute(
+                    'ALTER TABLE user_config ADD COLUMN IF NOT EXISTS fishing_next_ts DOUBLE PRECISION'
+                )
+                await conn.execute(
+                    'UPDATE user_config SET fishing_next_ts = $1 WHERE user_id = $2',
+                    float(ts), user_id,
+                )
+            except Exception:
+                pass
+
+
+async def get_fishing_next_ts(user_id):
+    """Return the persisted next scheduled fishing send (0.0 if unknown)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(
+                'SELECT fishing_next_ts FROM user_config WHERE user_id = $1', user_id
+            )
+            return float(row['fishing_next_ts']) if row and row['fishing_next_ts'] else 0.0
+        except Exception:
+            return 0.0
 
 
 # ── Fridge (یخچال) auto-pilot settings ──────────────────────────

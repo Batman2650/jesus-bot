@@ -1,6 +1,7 @@
 """Fishing plugin: Automatically sends 'ماهی' in the target chat."""
 import asyncio
 import re
+import time
 from telethon import events
 from selfbot.config import config
 
@@ -11,35 +12,55 @@ def _fish_key(uid, chat_id):
     return (int(uid), int(chat_id))
 
 
-async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, immediate=False):
-    if not interval_str:
-        return
+def _parse_cooldown(interval_str):
     try:
-        parts = interval_str.strip().split(':')
+        parts = str(interval_str or "").strip().split(':')
         if len(parts) == 2:
-            cooldown = (int(parts[0]) * 60) + int(parts[1])
+            c = (int(parts[0]) * 60) + int(parts[1])
         elif len(parts) == 1:
-            cooldown = int(parts[0])
+            c = int(parts[0])
         else:
-            raise ValueError(f"bad format {interval_str!r}")
-        if cooldown <= 0:
-            raise ValueError()
+            return None
+        return c if c > 0 else None
     except Exception:
+        return None
+
+
+async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, immediate=False):
+    cooldown = _parse_cooldown(interval_str)
+    if not cooldown:
         return
-    loop = asyncio.get_event_loop()
-    # Fixed cadence: each slot is exactly `cooldown` after the previous slot,
-    # not after the send completes. This removes drift so the user's interval
-    # is honoured precisely even if a send is slow.
-    next_send = loop.time() if immediate else loop.time() + cooldown
+    owner_id = user_id
+    if owner_id is None:
+        try:
+            me = await client.get_me()
+            owner_id = me.id
+        except Exception:
+            owner_id = None
+
+    # ── Restore the persisted WALL-CLOCK schedule ──
+    # The next send time lives in DB so that a restart / task recreation never
+    # pushes the schedule forward by another full interval (the bug that made
+    # fishing «never» fire after the first run).
+    next_ts = time.time() + cooldown
+    try:
+        from bot.database import get_fishing_next_ts
+        persisted = await get_fishing_next_ts(owner_id)
+        if persisted and persisted > 0:
+            # Accept the persisted time if it is within a sane window; if it is
+            # far in the past (bot was off for hours) fire immediately.
+            next_ts = persisted
+    except Exception:
+        pass
+    if immediate:
+        next_ts = time.time()
     _off_streak = 0
     try:
         while True:
             try:
-                if user_id is None:
+                if owner_id is None:
                     me = await client.get_me()
                     owner_id = me.id
-                else:
-                    owner_id = user_id
                 # ── Active check inside the loop: if the user toggled off
                 # externally (via DB), stop. Only exit after 3 consecutive
                 # False reads so a transient DB hiccup never kills the loop.
@@ -58,51 +79,130 @@ async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, imme
                 try:
                     from bot.database import get_fishing_interval as _gfi
                     _iv = await _gfi(owner_id)
-                    if _iv:
-                        _parts = str(_iv).strip().split(":")
-                        _cool = (int(_parts[0]) * 60 + int(_parts[1])) if len(_parts) == 2 else int(_parts[0])
-                        if _cool > 0 and _cool != cooldown:
-                            print(f"[FISH] interval changed {cooldown}s -> {_cool}s")
-                            cooldown = _cool
-                            next_send = loop.time() + cooldown
+                    _cool = _parse_cooldown(_iv)
+                    if _cool and _cool != cooldown:
+                        print(f"[FISH] interval changed {cooldown}s -> {_cool}s")
+                        cooldown = _cool
+                        next_ts = time.time() + cooldown
+                        try:
+                            from bot.database import set_fishing_next_ts
+                            await set_fishing_next_ts(owner_id, next_ts)
+                        except Exception:
+                            pass
                 except Exception:
                     pass
-                delay = next_send - loop.time()
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                # Wait for connection (bounded: give up after 60s of disconnection)
+                # ── Wait until the scheduled wall-clock time.
+                # Sleep in SHORT chunks (max 10s) and re-check the DB on every
+                # chunk. A single long sleep was fragile: if the interval was
+                # changed or the task was recreated mid-sleep, the timer could
+                # be lost and fishing would never fire again.
+                _abort = False
+                while True:
+                    delay = next_ts - time.time()
+                    if delay <= 0:
+                        break
+                    await asyncio.sleep(min(delay, 10.0))
+                    # Re-check active flag + interval so live changes apply at once.
+                    try:
+                        from bot.database import get_fishing_active as _gfa
+                        if not await _gfa(owner_id):
+                            _abort = True
+                            break
+                    except Exception:
+                        pass
+                    try:
+                        from bot.database import get_fishing_interval as _gfi2
+                        _cool2 = _parse_cooldown(await _gfi2(owner_id))
+                        if _cool2 and _cool2 != cooldown:
+                            cooldown = _cool2
+                            next_ts = time.time() + cooldown
+                            try:
+                                from bot.database import set_fishing_next_ts as _sfn
+                                await _sfn(owner_id, next_ts)
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                if _abort:
+                    print(f"[FISH] stopped mid-wait (inactive) uid={owner_id}")
+                    return
+                # Wait for connection (bounded). We do NOT move the schedule:
+                # if we reconnect late we simply send immediately.
                 _wait = 0
                 while not client.is_connected() and _wait < 60:
                     await asyncio.sleep(2)
                     _wait += 2
                 if not client.is_connected():
-                    await asyncio.sleep(30)
-                    next_send = loop.time() + cooldown
+                    await asyncio.sleep(10)
                     continue
-                _send_ok = False
                 for _try in range(3):
                     try:
                         await client.send_message(chat_id, "ماهی")
-                        _send_ok = True
                         print(f"[FISH] sent ماهی to {chat_id}")
                         break
                     except Exception as exc:
                         print(f"[FISH] send error (try {_try + 1}/3): {exc}")
                         await asyncio.sleep(1.5)
-                # Advance by exactly one slot; if we're hopelessly behind
-                # (e.g. long disconnect), realign to avoid a burst of sends.
-                next_send += cooldown
-                if next_send < loop.time() - cooldown:
-                    next_send = loop.time() + cooldown
+                # ── Advance by exactly one interval, then persist it.
+                next_ts += cooldown
+                if next_ts <= time.time():
+                    # We were late (long disconnect, slow send, ...): realign
+                    # to avoid a burst of back-to-back sends.
+                    next_ts = time.time() + cooldown
+                try:
+                    from bot.database import set_fishing_next_ts
+                    await set_fishing_next_ts(owner_id, next_ts)
+                except Exception:
+                    pass
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 print(f"[FISH ERROR] {exc}")
                 await asyncio.sleep(2)
-                next_send = loop.time() + cooldown
+                next_ts = time.time() + cooldown
     except asyncio.CancelledError:
         print(f"[FISH] cancelled for uid={user_id} chat={chat_id}")
         raise
+
+async def _fishing_watchdog(client):
+    """DB-driven safety net.
+
+    Every 20s it looks at every user with `fishing_active=1` and makes sure a
+    LIVE fishing task exists for them. If the task was cancelled (client
+    reconnect, manager cleanup, exception) it is re-created here — and because
+    the schedule lives in DB (`fishing_next_ts`), an overdue send fires at once
+    instead of waiting another full interval.
+    """
+    try:
+        me = await client.get_me()
+        uid = int(me.id)
+    except Exception:
+        uid = None
+    if uid is None:
+        return
+    while True:
+        try:
+            if client.is_connected():
+                from bot.database import (
+                    get_fishing_active, get_fishing_interval,
+                    get_meow_target_db,
+                )
+                if await get_fishing_active(uid):
+                    interval = await get_fishing_interval(uid)
+                    target = await get_meow_target_db(uid)
+                    if interval and target and target.get("chat_id"):
+                        chat_id = int(target["chat_id"])
+                        key = _fish_key(uid, chat_id)
+                        t = FISHING_TASKS.get(key)
+                        if t is None or t.done():
+                            print(f"[FISH] watchdog: (re)creating task for uid={uid} chat={chat_id}")
+                            FISHING_TASKS[key] = asyncio.create_task(
+                                fishing_loop_wrapper(client, chat_id, interval, uid, immediate=False)
+                            )
+        except Exception as exc:
+            print(f"[FISH] watchdog error: {type(exc).__name__}: {exc}")
+        await asyncio.sleep(20)
+
 
 def register(client) -> None:
     p = config.PREFIX
@@ -305,6 +405,13 @@ def register(client) -> None:
                     t.cancel()
             await event.edit(f"✅ شروع ماهیگیری در چت **{target['chat_title']}** با تایم **{interval}**...")
             await set_fishing_active(me.id, 1)
+            # Persist the schedule so it survives restarts / task recreation.
+            _cool_now = _parse_cooldown(interval) or 60
+            try:
+                from bot.database import set_fishing_next_ts
+                await set_fishing_next_ts(me.id, time.time() + _cool_now)
+            except Exception:
+                pass
             FISHING_TASKS[key] = asyncio.create_task(fishing_loop_wrapper(client, chat_id, interval, me.id, immediate=True))
         except Exception as exc:
             print(f"[FISH] start_fishing error: {type(exc).__name__}: {exc}")
@@ -379,3 +486,7 @@ def register(client) -> None:
             print(f"[FISH] resume failed: {type(exc).__name__}: {exc}")
 
     asyncio.create_task(_resume_fishing())
+    try:
+        asyncio.create_task(_fishing_watchdog(client))
+    except Exception:
+        print("[FISH] could not start watchdog")
