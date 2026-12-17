@@ -57,7 +57,7 @@ def _norm(text):
     if not text:
         return ""
     value = str(text).lower().replace("ي", "ی").replace("ك", "ک")
-    for ch in ("\u200c", "\u200d", "\u200e", "\u200f", "\ufeff", "ـ"):
+    for ch in ("\u200c", "\u200d", "\u200e", "\u200f", "\ufeff", "ـ", "\ufe0f", "\ufe0e"):
         value = value.replace(ch, " ")
     value = re.sub(r"[\u064b-\u065f\u0670]", "", value)
     return re.sub(r"\s+", " ", value).strip()
@@ -120,6 +120,33 @@ def find_button(buttons, keywords):
             if _norm(kw) in label:
                 return b
     return None
+
+
+_CANCEL_MARKERS = ("لغو", "انصراف", "بیخیال", "cancel", "no", "❌", "✖", "×", "✗")
+_CONFIRM_BODY_MARKERS = (
+    "با تایید", "با تایید", "تایید", "تأیید", "شروع به پختن",
+    "شروع به پخت", "شروع پختن", "پختن این ماهی", "پخت ماهی",
+)
+
+
+def _is_cancel_button(b):
+    label = _norm(getattr(b, "text", ""))
+    return any(_norm(m) in label for m in _CANCEL_MARKERS)
+
+
+def _pick_confirm_by_body(buttons, body_text):
+    """Fallback: the bot's confirm prompt («❗️ با تایید …») has two buttons
+    (green check left, red cross right). If labels are emojis/custom emojis
+    that don't match keywords, pick the leftmost non-cancel button."""
+    body = _norm(body_text or "")
+    if not any(_norm(m) in body for m in _CONFIRM_BODY_MARKERS):
+        return None
+    if not buttons:
+        return None
+    for b in buttons:
+        if not _is_cancel_button(b):
+            return b
+    return buttons[0]
 
 
 async def _click(client, chat_id, msg_id, button):
@@ -211,7 +238,10 @@ async def _action_with_confirm(client, chat_id, msg, button, confirm=True):
                 msgs.append(m)
 
         for m in msgs:
-            confirm_btn = find_button(flatten_buttons(m), CONFIRM_KEYWORDS)
+            btns = flatten_buttons(m)
+            confirm_btn = find_button(btns, CONFIRM_KEYWORDS)
+            if confirm_btn is None:
+                confirm_btn = _pick_confirm_by_body(btns, getattr(m, "raw_text", "") or "")
             if confirm_btn is not None:
                 clicked = await _click(client, chat_id, m.id, confirm_btn)
                 print(f"[FRIDGE] confirm clicked='{getattr(confirm_btn, 'text', '?')}' ok={clicked} msg={m.id}")
