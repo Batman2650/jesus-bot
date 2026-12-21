@@ -1,0 +1,34 @@
+name: InstaBox Keepalive
+
+# Runs the keeper OUTSIDE the InstaBox machine (a paused machine cannot run
+# anything inside itself). Every 10 minutes it: resumes the machine if it was
+# paused, nudges it with a tiny exec so the 30-minute idle timer never fires,
+# and does a suspend->resume rotation a few minutes before the 8-hour max-run
+# stop.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: instabox-keepalive
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Keep InstaBox machine online
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+          RUN_ONCE: "1"
+          ROTATE_AFTER_MIN: "465"
+          STATE_FILE: instabox_keepalive_state.json
+        run: python tools/instabox_keepalive.py
