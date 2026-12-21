@@ -43,8 +43,12 @@ class Config:
     TG_USE_IPV6 = os.getenv("TG_USE_IPV6", "").strip().lower()
 
     def proxy_tuple(self):
-        """Return (scheme, host, port, rdns, username, password) for Telethon, or None."""
-        p = self.TG_PROXY
+        """Return (scheme, host, port, rdns, username, password) for Telethon, or None.
+
+        Read TG_PROXY at call time so auto_proxy.ensure_proxy_env() can set it
+        after this module was imported.
+        """
+        p = (os.getenv("TG_PROXY", "") or self.TG_PROXY or "").strip() or None
         if not p:
             return None
         try:

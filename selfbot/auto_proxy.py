@@ -47,11 +47,29 @@ def _tcp_reachable(host: str, port: int, timeout: float = 6.0) -> bool:
 
 
 async def _http_proxy_works(proxy_url: str, timeout: float = 8.0) -> bool:
+    """Check a proxy by fetching api.telegram.org through it.
+
+    aiohttp only speaks HTTP proxies natively; SOCKS needs aiohttp_socks.
+    """
     try:
+        if proxy_url.startswith(("socks5://", "socks4://")):
+            try:
+                from aiohttp_socks import ProxyConnector
+            except ImportError:
+                log.warning("[auto_proxy] aiohttp_socks not installed; cannot test %s", proxy_url)
+                return False
+            connector = ProxyConnector.from_url(proxy_url)
+            async with aiohttp.ClientSession(
+                connector=connector,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as s:
+                async with s.get(f"https://{TG_HOST}/", ssl=False) as resp:
+                    return resp.status < 600
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
             async with s.get(f"https://{TG_HOST}/", proxy=proxy_url, ssl=False) as resp:
                 return resp.status < 600
-    except Exception:
+    except Exception as e:
+        log.debug("[auto_proxy] proxy %s failed: %s", proxy_url, e)
         return False
 
 
