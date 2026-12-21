@@ -25,6 +25,8 @@ def _is_valid_proxy_url(url: str) -> bool:
 
 CANDIDATE_PROXIES = [
     os.getenv("TG_PROXY", "").strip(),
+    "socks5://127.0.0.1:8086",   # warp-plus (Cloudflare WARP) default
+    "socks5://127.0.0.1:40000",  # cloudflare-warp proxy mode default
     "http://127.0.0.1:10809",
     "http://127.0.0.1:12334",
     "http://127.0.0.1:2334",
@@ -80,14 +82,8 @@ async def _direct_telegram_works(use_ipv6: bool, timeout: float = 8.0) -> bool:
 
 
 async def detect_best_proxy() -> str | None:
-    # Prefer IPv6: many cloud IPv4 ranges are reset by Telegram.
-    for use_ipv6 in (True, False):
-        if await _direct_telegram_works(use_ipv6):
-            os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
-            os.environ.pop("TG_PROXY", None)
-            log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
-            return None
-    log.warning("[auto_proxy] Direct Telegram blocked/reset on both IPv4 and IPv6. Probing local proxies...")
+    # Prefer a working local proxy (WARP/SOCKS) over direct: cloud IPv4 ranges
+    # often connect to Telegram but are reset immediately during MTProto.
     for proxy in CANDIDATE_PROXIES:
         try:
             ok = await _http_proxy_works(proxy)
@@ -96,9 +92,15 @@ async def detect_best_proxy() -> str | None:
         if ok:
             log.info(f"[auto_proxy] Working proxy found: {proxy}")
             return proxy
+    log.warning("[auto_proxy] No local proxy worked. Testing direct Telegram (IPv6 then IPv4)...")
+    for use_ipv6 in (True, False):
+        if await _direct_telegram_works(use_ipv6):
+            os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
+            log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
+            return None
     log.error(
         "[auto_proxy] No working proxy found and direct Telegram blocked. "
-        "Start a local VPN/proxy or set TG_PROXY in env."
+        "Install WARP (instabox_install_warp.sh) or set TG_PROXY in env."
     )
     return None
 
@@ -121,17 +123,12 @@ async def proxy_refresh_loop(interval_seconds: int = 600):
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            # If direct works again, drop stale proxy and remember the IP family.
-            for use_ipv6 in (True, False):
-                if await _direct_telegram_works(use_ipv6):
-                    os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
-                    if os.getenv("TG_PROXY"):
-                        log.info("[auto_proxy] Direct Telegram works again; clearing TG_PROXY")
-                        os.environ.pop("TG_PROXY", None)
-                    break
-            else:
-                log.warning("[auto_proxy] Direct Telegram unreachable - re-detecting proxy.")
-                await detect_best_proxy()
+            # Re-evaluate: keep using a local proxy if one is available.
+            if os.getenv("TG_PROXY"):
+                continue
+            found = await detect_best_proxy()
+            if found:
+                os.environ["TG_PROXY"] = found
         except asyncio.CancelledError:
             raise
         except Exception as e:
