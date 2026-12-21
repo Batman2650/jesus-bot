@@ -6,7 +6,7 @@ Usage:
 import asyncio
 import logging
 
-from selfbot.client import build_client
+from selfbot.client import build_client, authorize_client
 from selfbot.config import config
 from selfbot.loader import load_plugins
 
@@ -22,7 +22,7 @@ async def run() -> None:
 
     client = build_client()
     try:
-        await client.start()
+        await authorize_client(client)
     except Exception as e:
         log.error(f"Selfbot failed to start: {e}", exc_info=True)
         return

@@ -53,6 +53,50 @@ def _connection_class():
     return None
 
 
+class SessionNotAuthorized(RuntimeError):
+    """Raised when a stored session string is no longer authorized."""
+
+
+async def authorize_client(client: TelegramClient):
+    """Connect and verify the session WITHOUT any interactive prompt.
+
+    Telethon's ``client.start()`` asks for a phone number on stdin when the
+    session is missing/revoked. Under systemd there is no stdin, so it raises
+    EOFError (and prints 'Please enter your phone'). We never want an automated
+    host to attempt an interactive login: only an already-authorized session is
+    acceptable here.
+    """
+    from telethon.errors import (
+        AuthKeyDuplicatedError,
+        AuthKeyUnregisteredError,
+        SessionRevokedError,
+        UnauthorizedError,
+    )
+
+    await client.connect()
+    try:
+        me = await client.get_me()
+    except (AuthKeyDuplicatedError, AuthKeyUnregisteredError, SessionRevokedError) as exc:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        raise SessionNotAuthorized(f"session revoked: {type(exc).__name__}") from exc
+    except UnauthorizedError as exc:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        raise SessionNotAuthorized("session not authorized") from exc
+    if me is None:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        raise SessionNotAuthorized("session returned no user")
+    return me
+
+
 def build_client(session_string=None) -> TelegramClient:
     if not config.API_ID or not config.API_HASH:
         raise SystemExit(

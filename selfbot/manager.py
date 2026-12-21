@@ -323,10 +323,11 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
             return
     except Exception as _ce:
         log.warning(f"claim_selfbot failed for {user_id}: {_ce}")
+    from selfbot.client import authorize_client as _authorize
     me = None
     start_exc = None
     try:
-        me = await client.start()
+        me = await _authorize(client)
     except EOFError as _eof:
         # Retry 3x with a FRESH session fetch from DB. This handles three cases:
         #   1) transient decrypt hiccup that returned a slightly stale string
@@ -348,7 +349,7 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
                 except Exception:
                     pass
                 _new_client = build_client(_fresh)
-                me = await _new_client.start()
+                me = await _authorize(_new_client)
                 if me is not None:
                     client = _new_client
                     log.info(f"[START] retry {_try+1}/3 succeeded for {user_id}")
