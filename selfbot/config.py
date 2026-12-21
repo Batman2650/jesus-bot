@@ -36,6 +36,11 @@ class Config:
     # Optional proxy for Telegram (needed in Iran). Format:
     #   socks5://user:pass@host:port  or  http://host:port  or  MTProxy
     TG_PROXY = os.getenv("TG_PROXY", "").strip() or None
+    # Telethon transport: "obfuscated" (default) survives datacenter resets better
+    # than plain TcpFull. Set TG_CONNECTION=full to force the old transport.
+    TG_CONNECTION = (os.getenv("TG_CONNECTION", "obfuscated") or "obfuscated").strip().lower()
+    # "1"/"true" = force IPv6, "0"/"false" = force IPv4, empty = auto.
+    TG_USE_IPV6 = os.getenv("TG_USE_IPV6", "").strip().lower()
 
     def proxy_tuple(self):
         """Return (scheme, host, port, rdns, username, password) for Telethon, or None."""

@@ -53,11 +53,41 @@ async def _http_proxy_works(proxy_url: str, timeout: float = 8.0) -> bool:
         return False
 
 
+async def _direct_telegram_works(use_ipv6: bool, timeout: float = 8.0) -> bool:
+    """End-to-end HTTPS check over a specific IP family.
+
+    A plain TCP connect is not enough: some cloud IPv4 ranges connect to
+    Telegram and are immediately reset (Connection reset by peer).
+    """
+    import socket as _socket
+    family = _socket.AF_INET6 if use_ipv6 else _socket.AF_INET
+    connector = aiohttp.TCPConnector(family=family, ssl=False)
+    try:
+        async with aiohttp.ClientSession(
+            connector=connector,
+            timeout=aiohttp.ClientTimeout(total=timeout),
+        ) as s:
+            async with s.get(f"https://{TG_HOST}/", ssl=False) as resp:
+                return resp.status < 600
+    except Exception as e:
+        log.debug("[auto_proxy] direct %s failed: %s", "IPv6" if use_ipv6 else "IPv4", e)
+        return False
+    finally:
+        try:
+            await connector.close()
+        except Exception:
+            pass
+
+
 async def detect_best_proxy() -> str | None:
-    if _tcp_reachable(TG_HOST, TG_PORT):
-        log.info("[auto_proxy] Direct Telegram reachable - no proxy needed.")
-        return None
-    log.warning("[auto_proxy] Direct Telegram blocked. Probing local proxies...")
+    # Prefer IPv6: many cloud IPv4 ranges are reset by Telegram.
+    for use_ipv6 in (True, False):
+        if await _direct_telegram_works(use_ipv6):
+            os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
+            os.environ.pop("TG_PROXY", None)
+            log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
+            return None
+    log.warning("[auto_proxy] Direct Telegram blocked/reset on both IPv4 and IPv6. Probing local proxies...")
     for proxy in CANDIDATE_PROXIES:
         try:
             ok = await _http_proxy_works(proxy)
@@ -78,6 +108,7 @@ async def ensure_proxy_env(force: bool = False) -> str | None:
     if current and not _is_valid_proxy_url(current):
         log.warning("[auto_proxy] TG_PROXY is not a valid HTTP/SOCKS proxy (MTProxy is unsupported). Ignoring.")
         current = ""
+        os.environ.pop("TG_PROXY", None)
     if current and not force:
         return current or None
     best = await detect_best_proxy()
@@ -90,10 +121,17 @@ async def proxy_refresh_loop(interval_seconds: int = 600):
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            if _tcp_reachable(TG_HOST, TG_PORT):
-                continue
-            log.warning("[auto_proxy] Telegram became unreachable - re-detecting proxy.")
-            await detect_best_proxy()
+            # If direct works again, drop stale proxy and remember the IP family.
+            for use_ipv6 in (True, False):
+                if await _direct_telegram_works(use_ipv6):
+                    os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
+                    if os.getenv("TG_PROXY"):
+                        log.info("[auto_proxy] Direct Telegram works again; clearing TG_PROXY")
+                        os.environ.pop("TG_PROXY", None)
+                    break
+            else:
+                log.warning("[auto_proxy] Direct Telegram unreachable - re-detecting proxy.")
+                await detect_best_proxy()
         except asyncio.CancelledError:
             raise
         except Exception as e:
