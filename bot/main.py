@@ -20,13 +20,11 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQu
 from aiogram import F
 from bot.database import add_user, get_user, set_user_phone, save_session, get_yaqoot, add_yaqoot, get_all_active_users, deduct_yaqoot, deactivate_user, set_user_active
 
-# ── aiogram compatibility: `style=` (glass button colors, Bot API 9.4+) ──
-# Older aiogram (e.g. 3.13.x, which requirements.txt allows) has NO `style`
-# field on InlineKeyboardButton. Pydantic stores it as an extra field, the
-# payload is then rejected by Telegram with «field style is not supported»
-# and the ENTIRE keyboard is dropped — which is why `.پنل` returned an empty
-# panel and buttons did nothing. Shadow the class in this module so `style=`
-# is silently dropped when the installed aiogram doesn't support it.
+# ── aiogram compatibility: `style=` (button colors, Bot API 9.4+) ──
+# aiogram's TelegramObject uses pydantic `extra="allow"`, so even an older
+# aiogram without a `style` field keeps it as an extra field and serializes it
+# into the JSON payload — Telegram then renders the color anyway.
+# NEVER strip `style`: the old strip-shim turned every panel button gray.
 try:
     from aiogram.types import InlineKeyboardButton as _OrigInlineKeyboardButton
     _STYLE_SUPPORTED = (
@@ -39,9 +37,15 @@ except Exception:
 
 
 def InlineKeyboardButton(*args, **kwargs):  # type: ignore[misc]
-    """Factory wrapper: accepts `style=` even on aiogram versions without it."""
-    if not _STYLE_SUPPORTED:
-        kwargs.pop("style", None)
+    """Factory wrapper: keep `style=` on every aiogram version."""
+    # Emergency kill-switch only (e.g. if a Bot API server rejects the field):
+    # set BUTTON_STYLES=0 in the environment to send plain gray buttons.
+    if kwargs.get("style") is not None:
+        try:
+            if _os.getenv("BUTTON_STYLES", "1").strip().lower() in ("0", "false", "off", "no"):
+                kwargs.pop("style", None)
+        except Exception:
+            pass
     return _OrigInlineKeyboardButton(*args, **kwargs)
 from bot.login import send_code, verify_code, verify_password
 
@@ -3762,6 +3766,16 @@ async def _do_send_code(message: Message, phone: str):
             return
     except Exception:
         pass
+    # Drop any half-open client from a previous attempt so we never mix two
+    # phone_code_hashes (that causes PhoneCodeInvalidError on the first try).
+    _old = CLIENTS.pop(message.from_user.id, None)
+    if _old and _old.get("client"):
+        try:
+            await _old["client"].disconnect()
+        except Exception:
+            pass
+    TEMP_CODES.pop(message.from_user.id, None)
+    TEMP_CODES.pop(f"msg_{message.from_user.id}", None)
     await message.answer("⏳ در حال ارسال کد...")
     client, code_hash, error = await send_code(phone)
     if error:
@@ -3834,7 +3848,6 @@ async def show_otp_keypad(chat_id, user_id):
         [InlineKeyboardButton(text="4", callback_data="otp_4"), InlineKeyboardButton(text="5", callback_data="otp_5"), InlineKeyboardButton(text="6", callback_data="otp_6")],
         [InlineKeyboardButton(text="7", callback_data="otp_7"), InlineKeyboardButton(text="8", callback_data="otp_8"), InlineKeyboardButton(text="9", callback_data="otp_9")],
         [InlineKeyboardButton(text="⌫ پاک کردن", callback_data="otp_del"), InlineKeyboardButton(text="0", callback_data="otp_0"), InlineKeyboardButton(text="✅ تایید", callback_data="otp_ok")],
-        [InlineKeyboardButton(text="📩 کد نیامد؟ ارسال مجدد (SMS)", callback_data="resend_sms_code")],
     ])
     # Note: Telegram inline keyboards render LTR by default for numbers, 
     # but if the text is Persian, it might flip. The layout here ensures numbers are LTR.
@@ -3850,7 +3863,13 @@ async def show_otp_keypad(chat_id, user_id):
         try:
             await bot.edit_message_text(text=text, chat_id=chat_id, message_id=existing, reply_markup=keyboard, parse_mode="Markdown")
             return
-        except Exception:
+        except Exception as _e:
+            # Telegram raises this when the text/keyboard are identical. It is
+            # NOT an error — resending here created a new keypad message on
+            # every redundant tap, which looked like the bot spamming
+            # «enter the code».
+            if "message is not modified" in str(_e).lower():
+                return
             pass
     msg = await bot.send_message(chat_id=chat_id, text=text, reply_markup=keyboard, parse_mode="Markdown")
     TEMP_CODES[f"msg_{user_id}"] = msg.message_id
@@ -3865,6 +3884,7 @@ async def process_otp_click(callback: CallbackQuery):
         return
         
     code = TEMP_CODES.get(user_id, "")
+    old_code = code
     
     if action == "del":
         code = code[:-1]
@@ -3885,12 +3905,31 @@ async def process_otp_click(callback: CallbackQuery):
         if len(code) < 5:
             code += action
             
+    # Nothing changed (empty backspace / digit pressed after 5 digits) →
+    # don't re-render the keypad, otherwise Telegram's 'message is not
+    # modified' error produced a new keypad message on every tap.
+    if code == old_code:
+        await callback.answer()
+        return
     TEMP_CODES[user_id] = code
     await callback.answer()
-    await show_otp_keypad(callback.message.chat.id, user_id)
+    try:
+        await show_otp_keypad(callback.message.chat.id, user_id)
+    except Exception:
+        pass
 
 async def process_code_input(message: Message, code: str, user_id_override=None):
     user_id = user_id_override or (message.from_user.id if getattr(message, "from_user", None) else message.chat.id)
+    # Remove the OTP keypad message now that a code is being processed. Leaving
+    # it behind meant the chat kept showing «enter the code» after the code was
+    # typed, and on later failures a second keypad could appear.
+    _kp = TEMP_CODES.pop(f"msg_{user_id}", None)
+    if _kp:
+        try:
+            _chat_id = getattr(getattr(message, "chat", None), "id", None) or user_id
+            await bot.delete_message(_chat_id, _kp)
+        except Exception:
+            pass
     # Final gate: banned users cannot complete login even with a valid code.
     try:
         from bot.database import is_user_banned as _isb
@@ -4045,6 +4084,14 @@ async def _resend_login_code(callback: CallbackQuery, force_sms: bool = True):
     data = CLIENTS.get(user_id)
     if not data:
         await callback.answer("زمان این مرحله گذشته است. دوباره از منوی «ساخت سلف» شروع کنید.", show_alert=True)
+        return
+    # Cooldown: a second code request invalidates the first one. Ignore rapid
+    # taps so a user entering the code they just received does not lose it.
+    if time.time() - float(data.get("sent_at") or 0) < 30:
+        try:
+            await callback.answer("کد همین چند لحظه پیش ارسال شد. کمی صبر کن و کد را وارد کن.", show_alert=True)
+        except Exception:
+            pass
         return
     try:
         from bot.login import request_new_code
