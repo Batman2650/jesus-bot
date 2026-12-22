@@ -224,9 +224,14 @@ async def start_web_server():
             return web.Response(text=_json.dumps(payload), content_type="application/json")
 
     async def handle_update(request):
+        # On hosts managed by the systemd deployment timer, the legacy HTTP
+        # update endpoint is disabled to prevent competing update processes.
+        auto_update = (os.getenv('AUTO_UPDATE', '1') or '1').strip().lower()
+        if auto_update in ('0', 'false', 'no', 'off'):
+            return web.Response(status=410, text='updates are managed by the host deployment service')
         tok = (request.query.get('token') or '').strip()
         want = (os.getenv('UPDATE_TOKEN') or '').strip()
-        if want and tok != want:
+        if not want or tok != want:
             return web.Response(status=403, text='forbidden')
         branch = os.getenv('AUTO_UPDATE_BRANCH', 'main')
         try:
@@ -268,17 +273,35 @@ BUILD_TAG = "v4-autoupdate"
 
 
 def _git_pull_sync(branch):
-    '''Fetch origin and hard-reset to origin/<branch>. Returns (changed, before, after).'''
+    '''Fetch and fast-forward only when the checkout is clean. Never discard local changes.'''
     try:
-        before = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True, timeout=30).stdout.strip()
-        subprocess.run(['git', 'fetch', 'origin', branch], capture_output=True, text=True, timeout=60, check=True)
-        after = subprocess.run(['git', 'rev-parse', f'origin/{branch}'], capture_output=True, text=True, timeout=30).stdout.strip()
+        status = subprocess.run(
+            ['git', 'status', '--porcelain'], capture_output=True, text=True,
+            timeout=30, check=True,
+        ).stdout
+        if status.strip():
+            raise RuntimeError('Working tree has local changes; refusing automatic update.')
+        before = subprocess.run(
+            ['git', 'rev-parse', 'HEAD'], capture_output=True, text=True,
+            timeout=30, check=True,
+        ).stdout.strip()
+        subprocess.run(
+            ['git', 'fetch', 'origin', branch], capture_output=True, text=True,
+            timeout=60, check=True,
+        )
+        after = subprocess.run(
+            ['git', 'rev-parse', f'origin/{branch}'], capture_output=True,
+            text=True, timeout=30, check=True,
+        ).stdout.strip()
         if not after or not before or after == before:
             return False, before, after
-        subprocess.run(['git', 'reset', '--hard', f'origin/{branch}'], capture_output=True, text=True, timeout=60, check=True)
+        subprocess.run(
+            ['git', 'merge', '--ff-only', after], capture_output=True, text=True,
+            timeout=60, check=True,
+        )
         return True, before, after
     except Exception as _e:
-        log.debug(f'[AUTO-UPDATE] git error: {type(_e).__name__}: {_e}')
+        log.warning(f'[AUTO-UPDATE] safe Git update refused/failed: {type(_e).__name__}: {_e}')
         return False, '', ''
 
 
