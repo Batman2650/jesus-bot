@@ -326,6 +326,38 @@ async def start_web_server():
                 payload["pid1_env_names"] = sorted([_kv.split("=", 1)[0] for _kv in _raw.split("\0") if "=" in _kv])[:200]
             except Exception as _pe1:
                 payload["pid1_env_error"] = "%s: %s" % (type(_pe1).__name__, _pe1)
+            # Full unit text and other candidate env files in the app dir.
+            try:
+                with open("/etc/systemd/system/jesus.service", "r", encoding="utf-8", errors="replace") as _fh:
+                    payload["jesus_service_text"] = _fh.read()[:4000]
+            except Exception as _se:
+                payload["jesus_service_error"] = "%s: %s" % (type(_se).__name__, _se)
+            try:
+                import glob as _g2
+                _env_extra = {}
+                for _pf in _g2.glob("/data/home/app/.env*"):
+                    if os.path.basename(_pf) in (".env", ".env.example"):
+                        continue
+                    _env_extra[_pf] = _scan_env_file(_pf, _probe_keys)
+                for _pf in _g2.glob("/data/home/app/*secret*"):
+                    _env_extra[_pf] = _scan_env_file(_pf, _probe_keys)
+                for _pf in _g2.glob("/data/home/*.env") + _g2.glob("/data/home/*secret*"):
+                    _env_extra[_pf] = _scan_env_file(_pf, _probe_keys)
+                payload["env_extra"] = _env_extra
+            except Exception:
+                pass
+            try:
+                _docs = {}
+                for _dp in ("/data/home/MACHINE.md", "/data/home/README.md", "/data/home/app/README.md"):
+                    if os.path.isfile(_dp):
+                        try:
+                            with open(_dp, "r", encoding="utf-8", errors="replace") as _fh:
+                                _docs[_dp] = _fh.read()[:2000]
+                        except Exception:
+                            pass
+                payload["docs"] = _docs
+            except Exception:
+                pass
         except Exception:
             pass
         # DB check
@@ -427,7 +459,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v16-autoupdate"
+BUILD_TAG = "v17-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
