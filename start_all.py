@@ -42,8 +42,12 @@ except Exception as _e:
     bot = None
     _mgmt_bot = None
     HAS_MGMT = False
+    import traceback as _tb
+    _MGMT_IMPORT_ERROR = f"{type(_e).__name__}: {_e}\n" + _tb.format_exc(limit=8)
     import logging as _lg
-    _lg.getLogger("start_all").warning(f"Management bot unavailable (selfonly mode ok): {_e}")
+    _lg.getLogger("start_all").warning(f"Management bot unavailable (selfonly mode ok): {_MGMT_IMPORT_ERROR}")
+else:
+    _MGMT_IMPORT_ERROR = None
 
 import datetime
 
@@ -213,6 +217,8 @@ async def start_web_server():
             from bot.database import pool as _pool, get_db_size_report, _fmt_bytes
             if _pool is None:
                 payload["checks"]["db"] = {"ok": False, "reason": "pool_not_initialised"}
+                if _DB_INIT_ERROR:
+                    payload["checks"]["db"]["error"] = _DB_INIT_ERROR
             else:
                 # Cheap query to confirm connection
                 async with _pool.acquire() as _c:
@@ -241,6 +247,7 @@ async def start_web_server():
         try:
             payload["checks"]["mgmt_bot"] = {"ok": bool(HAS_MGMT)}
             if not HAS_MGMT:
+                payload["checks"]["mgmt_bot"]["error"] = _MGMT_IMPORT_ERROR
                 payload["status"] = "degraded"
         except Exception:
             pass
@@ -296,7 +303,10 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v9-autoupdate"
+BUILD_TAG = "v10-autoupdate"
+
+_MGMT_IMPORT_ERROR = None
+_DB_INIT_ERROR = None
 
 
 def _runtime_commit():
@@ -483,6 +493,8 @@ async def run_all():
     log.info("Connecting to database...")
     # Non-fatal, bounded init: try for up to ~2 minutes, then continue so the
     # rest of the app (web server, polling) still comes up and retries later.
+    global _DB_INIT_ERROR
+    _DB_INIT_ERROR = None
     _db_ready = False
     for _attempt in range(1, 7):
         try:
@@ -491,7 +503,8 @@ async def run_all():
             log.info(f"Database connected (attempt {_attempt})")
             break
         except Exception as _dbe:
-            log.warning(f"DB init failed (attempt {_attempt}/6): {type(_dbe).__name__}: {_dbe}")
+            _DB_INIT_ERROR = f"{type(_dbe).__name__}: {_dbe}"
+            log.warning(f"DB init failed (attempt {_attempt}/6): {_DB_INIT_ERROR}")
             if _attempt < 6:
                 await asyncio.sleep(20)
     if not _db_ready:

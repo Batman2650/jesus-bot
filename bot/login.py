@@ -27,7 +27,12 @@ _api_id_raw = (os.getenv("API_ID") or "").strip()
 API_ID = int(_api_id_raw) if _api_id_raw.isdigit() else 0
 API_HASH = os.getenv("API_HASH", "")
 if not API_ID or not API_HASH:
-    raise RuntimeError("API_ID / API_HASH missing. Fill them in .env")
+    # Do NOT raise at import time: bot.main imports this module, and a missing
+    # API_ID/API_HASH would otherwise kill the whole management bot import
+    # (mgmt_bot.ok=false) even when the selfbot could still run. The functions
+    # below already check these values and return a clear error message.
+    import logging as _lg
+    _lg.getLogger("login").error("API_ID / API_HASH missing. Fill them in .env")
 
 # Default for forcing SMS delivery of login codes. Cloud/datacenter IPs (Render,
 # Heroku, ...) are often silently ignored by Telegram when requesting a code;
