@@ -251,6 +251,45 @@ async def start_web_server():
                 payload["secret_files"] = {p: os.path.isfile(p) for p in _cands}
             except Exception:
                 pass
+            # Parse env files directly (lengths only, NEVER values) to see where
+            # the panel actually wrote the user's secrets.
+            try:
+                def _scan_env_file(path, keys):
+                    out = {"_exists": os.path.isfile(path)}
+                    if not out["_exists"]:
+                        return out
+                    try:
+                        with open(path, "r", encoding="utf-8", errors="replace") as _fh:
+                            _lines = _fh.read().splitlines()
+                        _mapping = {}
+                        for _line in _lines:
+                            _s = _line.strip()
+                            if not _s or _s.startswith("#"):
+                                continue
+                            if "=" in _s:
+                                _k, _v = _s.split("=", 1)
+                                _k = _k.strip()
+                                _v = _v.strip()
+                                if (_v.startswith('"') and _v.endswith('"')) or (_v.startswith("'") and _v.endswith("'")):
+                                    _v = _v[1:-1]
+                                _mapping[_k] = _v
+                        for _k in keys:
+                            if _k not in _mapping:
+                                out[_k] = "missing"
+                            elif _mapping[_k] == "":
+                                out[_k] = "empty"
+                            else:
+                                out[_k] = "set(len=%d)" % len(_mapping[_k])
+                        out["_total_keys"] = len(_mapping)
+                    except Exception as _fe2:
+                        out["_scan_error"] = "%s: %s" % (type(_fe2).__name__, _fe2)
+                    return out
+                payload["env_file_probe"] = {
+                    "/data/home/app/.env": _scan_env_file("/data/home/app/.env", _probe_keys),
+                    "/etc/environment": _scan_env_file("/etc/environment", _probe_keys),
+                }
+            except Exception:
+                pass
         except Exception:
             pass
         # DB check
@@ -352,7 +391,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v14-autoupdate"
+BUILD_TAG = "v15-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
