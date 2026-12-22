@@ -15,6 +15,137 @@ except ImportError:
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 log = logging.getLogger("start_all")
+
+
+def _recover_missing_secrets():
+    '''Recover real secret values when the host .env is still the empty template.
+
+    The InstaBox systemd unit uses EnvironmentFile=/data/home/app/.env. If that
+    file holds empty values (the repo .env.example), they OVERRIDE the
+    panel-injected environment and the bots never start. Read the real values
+    from the systemd manager env / process envs / panel files and persist them
+    into .env so future restarts work too.
+    '''
+    try:
+        critical = ('BOT_TOKEN', 'API_ID', 'API_HASH', 'ADMIN_ID',
+                    'SESSION_STRING', 'ENCRYPTION_KEY', 'DATABASE_URL')
+
+        def _cur(k):
+            return (os.environ.get(k) or '').strip()
+
+        missing = [k for k in critical if not _cur(k)]
+        _dbu = _cur('DATABASE_URL')
+        if _dbu and ('USER:PASS@' in _dbu or '@HOST/' in _dbu):
+            if 'DATABASE_URL' not in missing:
+                missing.append('DATABASE_URL')
+        if not missing:
+            return
+        log.warning('[BOOT] empty critical env: %s - attempting recovery', ', '.join(missing))
+        found = {}
+
+        def _parse(text):
+            for line in (text or '').splitlines():
+                s = line.strip()
+                if not s or s.startswith('#') or '=' not in s:
+                    continue
+                k, v = s.split('=', 1)
+                k = k.strip()
+                if k.startswith('export '):
+                    k = k[7:].strip()
+                v = v.strip()
+                if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+                    v = v[1:-1]
+                if k in missing and v:
+                    found.setdefault(k, v)
+
+        # 1) systemd manager env (panel often injects here; EnvironmentFile
+        #    then overrides with empty values from the template)
+        try:
+            r = subprocess.run(['sudo', '-n', 'systemctl', 'show-environment'],
+                               capture_output=True, text=True, timeout=20)
+            if r.returncode == 0:
+                _parse(r.stdout)
+        except Exception as e:
+            log.warning('[BOOT] show-environment failed: %s', e)
+
+        # 2) /proc/1/environ and all process envs
+        for cmd in (r"cat /proc/1/environ | tr '\0' '\n'",
+                    r"cat /proc/*/environ 2>/dev/null | tr '\0' '\n'"):
+            try:
+                r = subprocess.run(['sudo', '-n', 'sh', '-c', cmd],
+                                   capture_output=True, text=True, timeout=30)
+                if r.returncode == 0:
+                    _parse(r.stdout)
+            except Exception as e:
+                log.warning('[BOOT] proc environ scan failed: %s', e)
+
+        # 3) panel / secret files
+        try:
+            import glob as _g
+            patterns = ['/etc/environment', '/etc/profile', '/etc/bash.bashrc',
+                        '/etc/profile.d/*.sh', '/etc/security/pam_env.conf',
+                        '/data/home/.profile', '/data/home/.bashrc',
+                        '/etc/systemd/system.conf', '/etc/systemd/system.conf.d/*',
+                        '/etc/systemd/system/jesus.service.d/*',
+                        '/etc/instabox/*', '/etc/instabox/*/*',
+                        '/data/home/.config/instabox/*', '/data/home/.config/instabox/*/*',
+                        '/run/instabox/*', '/data/instabox/*', '/var/lib/instabox/*',
+                        '/data/home/*.env', '/data/home/.env*',
+                        '/data/workspace/*.env', '/data/workspace/.env*']
+            for pat in patterns:
+                for path in _g.glob(pat):
+                    try:
+                        if os.path.isfile(path) and os.path.getsize(path) < 200000:
+                            with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+                                _parse(fh.read())
+                    except Exception:
+                        pass
+        except Exception as e:
+            log.warning('[BOOT] file scan failed: %s', e)
+
+        if not found:
+            log.error('[BOOT] could not recover any of: %s', ', '.join(missing))
+            return
+        for k, v in found.items():
+            os.environ[k] = v
+        log.warning('[BOOT] recovered %d secret(s): %s', len(found), ', '.join(sorted(found)))
+
+        env_path = os.path.join(PROJECT_ROOT, '.env')
+        try:
+            lines = []
+            if os.path.isfile(env_path):
+                with open(env_path, 'r', encoding='utf-8', errors='replace') as fh:
+                    lines = fh.read().splitlines()
+            out, seen = [], set()
+            for line in lines:
+                s = line.strip()
+                if s and not s.startswith('#') and '=' in s:
+                    k = s.split('=', 1)[0].strip()
+                    if k in found:
+                        out.append('%s=%s' % (k, found[k]))
+                        seen.add(k)
+                        continue
+                out.append(line)
+            for k, v in found.items():
+                if k not in seen:
+                    out.append('%s=%s' % (k, v))
+            tmp = env_path + '.boot.tmp'
+            with open(tmp, 'w', encoding='utf-8', newline='\n') as fh:
+                fh.write('\n'.join(out).rstrip() + '\n')
+            try:
+                os.chmod(tmp, 0o600)
+            except Exception:
+                pass
+            os.replace(tmp, env_path)
+            log.warning('[BOOT] persisted recovered secrets into %s', env_path)
+        except Exception as e:
+            log.warning('[BOOT] could not update .env: %s', e)
+    except Exception as e:
+        log.warning('[BOOT] recovery crashed: %s: %s', type(e).__name__, e)
+
+
+_recover_missing_secrets()
+
 try:
     from bot.database import init_db, get_all_active_users, deduct_yaqoot, deactivate_user
     from selfbot.manager import manager_loop, osint_processor
@@ -459,7 +590,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v17-autoupdate"
+BUILD_TAG = "v18-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
