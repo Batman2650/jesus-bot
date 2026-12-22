@@ -481,6 +481,26 @@ async def start_web_server():
         if _BOT_IMPORT_ERROR:
             payload["import_error"] = _BOT_IMPORT_ERROR
             payload["status"] = "degraded"
+        # Selfbot diagnostics: which clients are alive and why the last start failed.
+        try:
+            import selfbot.manager as _sm
+            _clients = {}
+            for _uid, _c in list(getattr(_sm, 'ACTIVE_CLIENTS', {}).items()):
+                try:
+                    _conn = bool(_c.is_connected())
+                except Exception:
+                    _conn = None
+                _clients[str(_uid)] = {"connected": _conn}
+            _errs = {}
+            for _uid, _err in list(getattr(_sm, 'LAST_START_ERRORS', {}).items()):
+                _errs[str(_uid)] = str(_err)[:300]
+            payload["selfbot"] = {
+                "active_clients": _clients,
+                "last_start_errors": _errs,
+                "admin_id": getattr(_sm, 'ADMIN_ID', None),
+            }
+        except Exception as _se:
+            payload["selfbot"] = {"error": "%s: %s" % (type(_se).__name__, _se)}
         # Env probe: which keys does THIS process see, and are they non-empty?
         # Never expose values — only presence/emptiness. Tells us whether the
         # panel variables actually reached the running process.
@@ -731,7 +751,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v25-autoupdate"
+BUILD_TAG = "v26-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
