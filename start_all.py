@@ -83,10 +83,9 @@ async def _seed_legacy_users():
         if _sp is None:
             return
         async with _sp.acquire() as _sc:
-            _cnt = await _sc.fetchval('SELECT COUNT(*) FROM users')
-            if _cnt and int(_cnt) > 0:
-                log.info('[SEED] users table already has %s row(s); skipping seed', _cnt)
-                return
+            # Insert any missing legacy users (idempotent: ON CONFLICT DO NOTHING).
+            # Previously this skipped the whole seed when the table already had
+            # the admin row, so the 25 legacy users never appeared in the panel.
             with open(seed_path, 'r', encoding='utf-8') as _fh:
                 _rows = _json2.load(_fh) or []
             _admin = (os.getenv('ADMIN_ID') or '').strip()
@@ -109,7 +108,10 @@ async def _seed_legacy_users():
                     _n += 1
                 except Exception as _re:
                     log.warning('[SEED] insert failed for %s: %s', _uid, _re)
-            log.warning('[SEED] inserted %d legacy user(s) from seed_users.json', _n)
+            if _n:
+                log.warning('[SEED] inserted %d legacy user(s) from seed_users.json', _n)
+            else:
+                log.info('[SEED] all legacy users already present; nothing to insert')
     except Exception as _se:
         log.warning('[SEED] failed: %s: %s', type(_se).__name__, _se)
 
@@ -729,7 +731,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v23-autoupdate"
+BUILD_TAG = "v24-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
