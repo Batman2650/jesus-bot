@@ -227,12 +227,28 @@ async def start_web_server():
                 _v = os.getenv(_k)
                 _probe[_k] = ("missing" if _v is None else ("empty" if not _v.strip() else "set"))
             payload["env_probe"] = _probe
+            # Names only (never values): shows exactly what the panel injected.
+            try:
+                payload["env_keys"] = sorted(os.environ.keys())
+            except Exception:
+                pass
             try:
                 _ef = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
                 payload["env_file"] = {
                     "exists": os.path.isfile(_ef),
                     "nonempty_lines": sum(1 for _l in open(_ef, "r", encoding="utf-8", errors="replace") if _l.strip() and not _l.lstrip().startswith("#")) if os.path.isfile(_ef) else 0,
                 }
+            except Exception:
+                pass
+            # Where might the panel keep its secrets? Check common paths.
+            try:
+                _home = os.path.expanduser("~")
+                _cands = [
+                    "/data/home/.env", "/data/home/secrets.env", "/data/home/app/.env",
+                    os.path.join(_home, ".env"), os.path.join(_home, "secrets.env"),
+                    "/data/home/.secrets", "/etc/environment",
+                ]
+                payload["secret_files"] = {p: os.path.isfile(p) for p in _cands}
             except Exception:
                 pass
         except Exception:
@@ -336,7 +352,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v13-autoupdate"
+BUILD_TAG = "v14-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
