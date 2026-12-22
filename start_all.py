@@ -15,8 +15,22 @@ except ImportError:
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 log = logging.getLogger("start_all")
-from bot.database import init_db, get_all_active_users, deduct_yaqoot, deactivate_user
-from selfbot.manager import manager_loop, osint_processor
+try:
+    from bot.database import init_db, get_all_active_users, deduct_yaqoot, deactivate_user
+    from selfbot.manager import manager_loop, osint_processor
+    _BOT_IMPORT_ERROR = None
+except Exception as _bot_import_err:
+    _BOT_IMPORT_ERROR = f"{type(_bot_import_err).__name__}: {_bot_import_err}"
+    log.critical("Bot modules failed to import: %s", _BOT_IMPORT_ERROR, exc_info=True)
+    # Safe stubs so the web server still binds and /health can report the
+    # real error. Without this, any import failure silently kills the whole
+    # process before the HTTP server is ever started.
+    async def init_db(): raise RuntimeError(f"bot import failed: {_BOT_IMPORT_ERROR}")
+    async def get_all_active_users(): return []
+    async def deduct_yaqoot(*args, **kwargs): return None
+    async def deactivate_user(*args, **kwargs): return None
+    async def manager_loop(): raise RuntimeError(f"bot import failed: {_BOT_IMPORT_ERROR}")
+    async def osint_processor(): raise RuntimeError(f"bot import failed: {_BOT_IMPORT_ERROR}")
 
 # Management bot is optional: selfonly hosts (2nd shard) run without BOT_TOKEN.
 try:
@@ -186,10 +200,14 @@ async def start_web_server():
         payload = {
             "status": "ok",
             "build": BUILD_TAG,
+            "bot_import_error": _BOT_IMPORT_ERROR,
             "commit": _runtime_commit(),
             "time": int(_t.time()),
             "checks": {},
         }
+        if _BOT_IMPORT_ERROR:
+            payload["import_error"] = _BOT_IMPORT_ERROR
+            payload["status"] = "degraded"
         # DB check
         try:
             from bot.database import pool as _pool, get_db_size_report, _fmt_bytes
@@ -278,7 +296,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v7-autoupdate"
+BUILD_TAG = "v8-autoupdate"
 
 
 def _runtime_commit():
