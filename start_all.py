@@ -18,6 +18,55 @@ log = logging.getLogger("start_all")
 _RECOVERY_NOTES = []
 
 
+def _heal_db_dns():
+    '''If the DB host does not resolve, ask Google DoH for its IP and write
+    it into /etc/hosts. Some panel hosts have a stale or blocked resolver, so
+    the DB hostname fails with gaierror even though the DB is reachable.
+    Fetching via DoH avoids depending on the local resolver.
+    '''
+    try:
+        import socket as _sock
+        import json as _json
+        import urllib.request
+        from urllib.parse import urlparse as _urlparse
+        dbu = (os.getenv('DATABASE_URL') or '').strip()
+        if not dbu:
+            return
+        host = _urlparse(dbu).hostname
+        if not host:
+            return
+        # Already resolves? Nothing to do.
+        try:
+            _sock.getaddrinfo(host, None)
+            return
+        except Exception:
+            pass
+        log.warning('[DNS-HEAL] %s does not resolve; querying DoH...', host)
+        req = urllib.request.Request(
+            'https://dns.google/resolve?name=%s&type=A' % host,
+            headers={'Accept': 'application/dns-json'},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = _json.loads(resp.read().decode('utf-8'))
+        answers = [a.get('data') for a in (data.get('Answer') or []) if a.get('type') == 1]
+        if not answers:
+            log.warning('[DNS-HEAL] DoH returned no A record for %s', host)
+            return
+        ip = answers[0]
+        cmd = (
+            'sed -i "/ %s$/d" /etc/hosts && '
+            'echo "%s %s" >> /etc/hosts'
+        ) % (host, ip, host)
+        r = subprocess.run(['sudo', '-n', 'sh', '-c', cmd],
+                           capture_output=True, text=True, timeout=15)
+        if r.returncode == 0:
+            log.warning('[DNS-HEAL] updated /etc/hosts: %s -> %s', host, ip)
+        else:
+            log.warning('[DNS-HEAL] could not update /etc/hosts: %s', (r.stderr or '')[:200])
+    except Exception as e:
+        log.warning('[DNS-HEAL] failed: %s: %s', type(e).__name__, e)
+
+
 def _recover_missing_secrets():
     '''Recover real secret values when the host .env is still the empty template.
 
@@ -633,7 +682,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v19-autoupdate"
+BUILD_TAG = "v20-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
@@ -823,6 +872,8 @@ async def run_all():
     await asyncio.sleep(0.3)
 
     log.info("Connecting to database...")
+    # Self-heal a broken DNS entry for the DB host before trying to connect.
+    _heal_db_dns()
     # Non-fatal, bounded init: try for up to ~2 minutes, then continue so the
     # rest of the app (web server, polling) still comes up and retries later.
     global _DB_INIT_ERROR
