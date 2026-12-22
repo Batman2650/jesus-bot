@@ -340,6 +340,16 @@ def _normalize_code(raw: str) -> str:
     s = "".join(ch for ch in s if ch.isdigit())
     return s
 
+def _is_otp_code(message: Message) -> bool:
+    try:
+        if USER_STATES.get(message.from_user.id) != "WAITING_CODE":
+            return False
+        code = _normalize_code(message.text or "")
+        return len(code) in (5, 6)
+    except Exception:
+        return False
+
+
 def _btn(label, data, user_id, style="normal", color=None, plain=False):
     """Build an inline button with Telegram native button colors (Bot API 9.4+)."""
     styles = {
@@ -3826,7 +3836,7 @@ async def _do_send_code(message: Message, phone: str):
     # Switch keyboard so contact share button disappears
     try:
         await message.answer(
-            "📨 کد در تلگرام شما ارسال شد. لطفاً کد ۵ یا ۶ رقمی را وارد کنید.",
+            "📨 کد در تلگرام شما ارسال شد. لطفاً کد ۶ رقمی را وارد کنید.",
             reply_markup=CANCEL_KEYBOARD,
         )
     except Exception:
@@ -3884,7 +3894,7 @@ async def show_otp_keypad(chat_id, user_id):
     text = (
         "✅ کد تایید به تلگرام شما ارسال شد.\n\n"
         f"🔒 کد وارد شده: `{display}`\n\n"
-        "⌨️ یا کد را با پیام معمولی بفرست (مثلاً `12345` یا `123456`).\n"
+        "⌨️ یا کد را با پیام معمولی بفرست (مثلاً `123456`).\n"
         "🔢 یا از دکمه‌های زیر استفاده کن:"
     )
     existing = TEMP_CODES.get(f"msg_{user_id}")
@@ -3919,7 +3929,7 @@ async def process_otp_click(callback: CallbackQuery):
         code = code[:-1]
     elif action == "ok":
         if len(code) not in (5, 6):
-            await callback.answer("⚠️ لطفاً کد ۵ یا ۶ رقمی را کامل کنید.", show_alert=True)
+            await callback.answer("⚠️ لطفاً کد ۶ رقمی را کامل کنید.", show_alert=True)
             return
         await callback.answer("⏳ در حال بررسی...")
         try:
@@ -3990,7 +4000,7 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
     code = _normalize_code(code)
     if len(code) not in (5, 6) or not code.isdigit():
         try:
-            await message.answer("⚠️ کد باید ۵ یا ۶ رقم باشد. دوباره وارد کن.", reply_markup=CANCEL_KEYBOARD)
+            await message.answer("⚠️ کد باید ۶ رقم باشد. دوباره وارد کن.", reply_markup=CANCEL_KEYBOARD)
         except Exception:
             pass
         return
@@ -4174,7 +4184,7 @@ async def cancel_login_callback(callback: CallbackQuery):
     except Exception:
         pass
 
-@dp.message(F.text.regexp(r"^[0-9۰-۹٠-٩]{5,6}$"))
+@dp.message(F.text, _is_otp_code)
 async def process_otp_text(message: Message):
     user_id = message.from_user.id
     if USER_STATES.get(user_id) != "WAITING_CODE":
