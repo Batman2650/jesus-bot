@@ -81,9 +81,19 @@ async def send_code(phone, force_sms=None):
             )
             logging.info(f"[LOGIN] Code requested successfully (force_sms={force_sms}).")
         except Exception as _fse:
-            if force_sms:
+            # Retrying unconditionally here sent TWO codes: Telegram invalidates
+            # the first one, so the user's app code produced PhoneCodeInvalidError.
+            # Only fall back when Telegram explicitly says SMS is unavailable.
+            _ename = type(_fse).__name__.lower()
+            _emsg = str(_fse).lower()
+            _sms_unavailable = (
+                "sms" in _ename or "sms" in _emsg
+                or "sendcodeunavailable" in _ename
+                or "smscodecreationfailure" in _ename
+            )
+            if force_sms and _sms_unavailable and not isinstance(_fse, asyncio.TimeoutError):
                 logging.warning(
-                    f"[LOGIN] force_sms request failed ({type(_fse).__name__}: {_fse}); retrying without force_sms"
+                    f"[LOGIN] force_sms unsupported ({type(_fse).__name__}: {_fse}); retrying without force_sms"
                 )
                 sent_code = await asyncio.wait_for(
                     client.send_code_request(phone, force_sms=False), timeout=25.0
@@ -140,9 +150,16 @@ async def request_new_code(client, phone, force_sms=True, timeout=25.0):
                 client.send_code_request(phone, force_sms=bool(force_sms)), timeout=timeout
             )
         except Exception as _fse:
-            if force_sms:
+            _ename = type(_fse).__name__.lower()
+            _emsg = str(_fse).lower()
+            _sms_unavailable = (
+                "sms" in _ename or "sms" in _emsg
+                or "sendcodeunavailable" in _ename
+                or "smscodecreationfailure" in _ename
+            )
+            if force_sms and _sms_unavailable and not isinstance(_fse, asyncio.TimeoutError):
                 logging.warning(
-                    f"[LOGIN] resend force_sms failed ({type(_fse).__name__}: {_fse}); retrying without force_sms"
+                    f"[LOGIN] resend force_sms unsupported ({type(_fse).__name__}: {_fse}); retrying without force_sms"
                 )
                 sent = await asyncio.wait_for(
                     client.send_code_request(phone, force_sms=False), timeout=timeout

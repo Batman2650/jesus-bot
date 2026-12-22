@@ -217,7 +217,7 @@ def _rotate(state):
         log("resume failed; next tick will retry")
         return
     _wait_operation(op2, 120)
-    _save_state(dict(state, run_started_at=_now_iso(), last_action="rotate"))
+    _save_state(dict(state, run_started_at=_now_iso(), last_rotate_at=_now_iso(), last_action="rotate"))
 
 
 def _nudge(machine):
@@ -273,6 +273,10 @@ def tick():
     if started is None:
         started = _parse_time(state.get("run_started_at"))
     if started is None:
+        started = _parse_time(state.get("last_rotate_at"))
+    if started is None:
+        # No way to learn the uptime (API field missing on this version and no
+        # persisted state). Rotate once, then the saved state drives the rest.
         log("run start time unknown -> one baseline rotation")
         _rotate(state)
         return

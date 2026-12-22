@@ -444,6 +444,8 @@ async def get_user(user_id):
         _USER_CACHE[user_id] = (merged, now)
         return merged
 
+_DECRYPT_WARNED = set()
+
 async def get_decrypted_session(user_id):
     await init_db()
     async with pool.acquire() as conn:
@@ -452,24 +454,17 @@ async def get_decrypted_session(user_id):
             try:
                 return cipher_suite.decrypt(row['session_string'].encode()).decode()
             except Exception as dec_exc:
-                # Most common cause: ENCRYPTION_KEY changed (e.g. DATABASE_URL
-                # changed after DB migration → derived seed changed silently).
-                # The session can never be decrypted again — flag it so manager
-                # stops retrying and panel tells user to re-login.
-                print(f"[DB] session decrypt failed for {user_id} ({type(dec_exc).__name__}); flagging for re-login")
-                try:
-                    await mark_session_invalid(user_id, f"decrypt_failed:{type(dec_exc).__name__}")
-                except Exception:
-                    pass
-                try:
-                    async with pool.acquire() as c2:
-                        await c2.execute(
-                            'UPDATE users SET is_active = 0, session_string = NULL WHERE user_id = $1',
-                            user_id,
-                        )
-                except Exception:
-                    pass
-                _invalidate_cache(user_id)
+                # Almost always: ENCRYPTION_KEY on this host differs from the one
+                # used when the session was saved. NEVER wipe the stored session:
+                # it is unrecoverable if we delete it. Just skip starting the
+                # client and log once, so fixing ENCRYPTION_KEY restores everyone.
+                if user_id not in _DECRYPT_WARNED:
+                    _DECRYPT_WARNED.add(user_id)
+                    print(
+                        f"[DB] session decrypt failed for {user_id} "
+                        f"({type(dec_exc).__name__}) — check ENCRYPTION_KEY matches the "
+                        f"host that saved it; keeping session intact"
+                    )
                 return None
         return None
 

@@ -3797,7 +3797,7 @@ async def _do_send_code(message: Message, phone: str):
     # Switch keyboard so contact share button disappears
     try:
         await message.answer(
-            "📨 کد در تلگرام شما ارسال شد. لطفاً کد ۵ رقمی را وارد کنید.",
+            "📨 کد در تلگرام شما ارسال شد. لطفاً کد ۵ یا ۶ رقمی را وارد کنید.",
             reply_markup=CANCEL_KEYBOARD,
         )
     except Exception:
@@ -3841,7 +3841,7 @@ async def process_contact_phone(message: Message):
 
 async def show_otp_keypad(chat_id, user_id):
     code = TEMP_CODES.get(user_id, "")
-    display = code.ljust(5, "-")
+    display = code.ljust(6, "-")
     
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="1", callback_data="otp_1"), InlineKeyboardButton(text="2", callback_data="otp_2"), InlineKeyboardButton(text="3", callback_data="otp_3")],
@@ -3855,7 +3855,7 @@ async def show_otp_keypad(chat_id, user_id):
     text = (
         "✅ کد تایید به تلگرام شما ارسال شد.\n\n"
         f"🔒 کد وارد شده: `{display}`\n\n"
-        "⌨️ یا کد را با پیام معمولی بفرست (مثلاً `12345`).\n"
+        "⌨️ یا کد را با پیام معمولی بفرست (مثلاً `12345` یا `123456`).\n"
         "🔢 یا از دکمه‌های زیر استفاده کن:"
     )
     existing = TEMP_CODES.get(f"msg_{user_id}")
@@ -3889,8 +3889,8 @@ async def process_otp_click(callback: CallbackQuery):
     if action == "del":
         code = code[:-1]
     elif action == "ok":
-        if len(code) != 5:
-            await callback.answer("⚠️ لطفاً کد ۵ رقمی را کامل کنید.", show_alert=True)
+        if len(code) not in (5, 6):
+            await callback.answer("⚠️ لطفاً کد ۵ یا ۶ رقمی را کامل کنید.", show_alert=True)
             return
         await callback.answer("⏳ در حال بررسی...")
         try:
@@ -3902,7 +3902,7 @@ async def process_otp_click(callback: CallbackQuery):
         await process_code_input(callback.message, code, user_id_override=user_id)
         return
     else:
-        if len(code) < 5:
+        if len(code) < 6:
             code += action
             
     # Nothing changed (empty backspace / digit pressed after 5 digits) →
@@ -3959,9 +3959,9 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
         return
 
     code = _normalize_code(code)
-    if len(code) != 5 or not code.isdigit():
+    if len(code) not in (5, 6) or not code.isdigit():
         try:
-            await message.answer("⚠️ کد باید ۵ رقم باشد. دوباره وارد کن.", reply_markup=CANCEL_KEYBOARD)
+            await message.answer("⚠️ کد باید ۵ یا ۶ رقم باشد. دوباره وارد کن.", reply_markup=CANCEL_KEYBOARD)
         except Exception:
             pass
         return
@@ -4145,13 +4145,13 @@ async def cancel_login_callback(callback: CallbackQuery):
     except Exception:
         pass
 
-@dp.message(F.text.regexp(r"^[0-9۰-۹٠-٩]{5}$"))
+@dp.message(F.text.regexp(r"^[0-9۰-۹٠-٩]{5,6}$"))
 async def process_otp_text(message: Message):
     user_id = message.from_user.id
     if USER_STATES.get(user_id) != "WAITING_CODE":
         return
     code = _normalize_code(message.text or "")
-    if len(code) != 5:
+    if len(code) not in (5, 6):
         return
     try:
         await message.delete()

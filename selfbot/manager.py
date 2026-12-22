@@ -291,7 +291,9 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
     # wasted Telegram auth calls every manager_loop cycle.
     try:
         from bot.database import is_session_invalid as _isi
-        if await _isi(user_id):
+        # The admin selfbot uses SESSION_STRING from env, not the DB row, so a
+        # stale 'invalid' flag on the admin row must never block it.
+        if user_id != ADMIN_ID and await _isi(user_id):
             LAST_START_ERRORS[user_id] = "سشن باطل — از منوی «✨ ساخت سلف» دوباره لاگین کن"
             log.info(f"Skip starting selfbot for user {user_id}: session flagged invalid")
             return
