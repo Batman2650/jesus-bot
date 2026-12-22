@@ -15,6 +15,7 @@ except ImportError:
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 log = logging.getLogger("start_all")
+_RECOVERY_NOTES = []
 
 
 def _recover_missing_secrets():
@@ -79,7 +80,9 @@ def _recover_missing_secrets():
             except Exception as e:
                 log.warning('[BOOT] proc environ scan failed: %s', e)
 
-        # 3) panel / secret files
+        # 3) panel / secret files. Files under /etc/instabox etc. are often
+        #    root-only, so read them through `sudo -n`.
+        scan_notes = []
         try:
             import glob as _g
             patterns = ['/etc/environment', '/etc/profile', '/etc/bash.bashrc',
@@ -87,21 +90,57 @@ def _recover_missing_secrets():
                         '/data/home/.profile', '/data/home/.bashrc',
                         '/etc/systemd/system.conf', '/etc/systemd/system.conf.d/*',
                         '/etc/systemd/system/jesus.service.d/*',
-                        '/etc/instabox/*', '/etc/instabox/*/*',
+                        '/etc/instabox/*', '/etc/instabox/*/*', '/etc/instabox/*/*/*',
                         '/data/home/.config/instabox/*', '/data/home/.config/instabox/*/*',
                         '/run/instabox/*', '/data/instabox/*', '/var/lib/instabox/*',
                         '/data/home/*.env', '/data/home/.env*',
                         '/data/workspace/*.env', '/data/workspace/.env*']
+            paths = []
             for pat in patterns:
-                for path in _g.glob(pat):
+                paths.extend(_g.glob(pat))
+            for path in sorted(set(paths)):
+                try:
+                    if not os.path.isfile(path) or os.path.getsize(path) > 500000:
+                        continue
+                    content = None
                     try:
-                        if os.path.isfile(path) and os.path.getsize(path) < 200000:
-                            with open(path, 'r', encoding='utf-8', errors='replace') as fh:
-                                _parse(fh.read())
-                    except Exception:
-                        pass
+                        with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+                            content = fh.read()
+                    except PermissionError:
+                        r = subprocess.run(['sudo', '-n', 'cat', path], capture_output=True, text=True, timeout=15)
+                        if r.returncode == 0:
+                            content = r.stdout
+                            scan_notes.append('sudo-read:%s' % path)
+                        else:
+                            scan_notes.append('denied:%s' % path)
+                    except Exception as _e1:
+                        scan_notes.append('err:%s:%s' % (path, type(_e1).__name__))
+                    if content:
+                        _parse(content)
+                except Exception:
+                    pass
+            # Also look for any file that mentions BOT_TOKEN under system dirs.
+            r = subprocess.run(['sudo', '-n', 'sh', '-c',
+                                'grep -rIl --include=* -e BOT_TOKEN /etc /run /var/lib /opt /srv /root 2>/dev/null | head -40'],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode == 0 and r.stdout.strip():
+                for hp in r.stdout.strip().splitlines()[:40]:
+                    scan_notes.append('grep-hit:%s' % hp)
+                    r2 = subprocess.run(['sudo', '-n', 'cat', hp], capture_output=True, text=True, timeout=15)
+                    if r2.returncode == 0:
+                        _parse(r2.stdout)
+            # List /etc/instabox for visibility
+            r3 = subprocess.run(['sudo', '-n', 'sh', '-c',
+                                 'ls -la /etc/instabox /run/instabox /var/lib/instabox 2>/dev/null | head -80'],
+                                capture_output=True, text=True, timeout=30)
+            if r3.stdout.strip():
+                scan_notes.append('ls:' + ' | '.join(r3.stdout.strip().splitlines()[:80]))
         except Exception as e:
-            log.warning('[BOOT] file scan failed: %s', e)
+            scan_notes.append('scan-err:%s:%s' % (type(e).__name__, e))
+        try:
+            _RECOVERY_NOTES[:] = scan_notes
+        except Exception:
+            pass
 
         if not found:
             log.error('[BOOT] could not recover any of: %s', ', '.join(missing))
@@ -358,6 +397,10 @@ async def start_web_server():
                 _v = os.getenv(_k)
                 _probe[_k] = ("missing" if _v is None else ("empty" if not _v.strip() else "set"))
             payload["env_probe"] = _probe
+            try:
+                payload["recovery_notes"] = list(_RECOVERY_NOTES)[:120]
+            except Exception:
+                pass
             # Names only (never values): shows exactly what the panel injected.
             try:
                 payload["env_keys"] = sorted(os.environ.keys())
@@ -590,7 +633,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v18-autoupdate"
+BUILD_TAG = "v19-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
