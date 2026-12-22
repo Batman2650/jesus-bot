@@ -213,6 +213,30 @@ async def start_web_server():
         if _BOT_IMPORT_ERROR:
             payload["import_error"] = _BOT_IMPORT_ERROR
             payload["status"] = "degraded"
+        # Env probe: which keys does THIS process see, and are they non-empty?
+        # Never expose values — only presence/emptiness. Tells us whether the
+        # panel variables actually reached the running process.
+        try:
+            _probe_keys = (
+                "DATABASE_URL", "BOT_TOKEN", "API_ID", "API_HASH",
+                "ADMIN_ID", "SESSION_STRING", "ENCRYPTION_KEY", "SESSION_NAME",
+                "ROLE", "PORT", "AUTO_UPDATE",
+            )
+            _probe = {}
+            for _k in _probe_keys:
+                _v = os.getenv(_k)
+                _probe[_k] = ("missing" if _v is None else ("empty" if not _v.strip() else "set"))
+            payload["env_probe"] = _probe
+            try:
+                _ef = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+                payload["env_file"] = {
+                    "exists": os.path.isfile(_ef),
+                    "nonempty_lines": sum(1 for _l in open(_ef, "r", encoding="utf-8", errors="replace") if _l.strip() and not _l.lstrip().startswith("#")) if os.path.isfile(_ef) else 0,
+                }
+            except Exception:
+                pass
+        except Exception:
+            pass
         # DB check
         try:
             from bot.database import pool as _pool, get_db_size_report, _fmt_bytes
@@ -312,7 +336,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v12-autoupdate"
+BUILD_TAG = "v13-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
