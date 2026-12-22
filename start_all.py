@@ -303,7 +303,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v10-autoupdate"
+BUILD_TAG = "v11-autoupdate"
 
 _MGMT_IMPORT_ERROR = None
 _DB_INIT_ERROR = None
@@ -529,13 +529,19 @@ async def run_all():
     log.info("Starting Management Bot and Selfbot...")
     if ROLE in ("all", "manage"):
         if not HAS_MGMT:
-            log.error("ROLE=%s requires BOT_TOKEN; refusing to start polling. Set BOT_TOKEN or use ROLE=selfonly.", ROLE)
-            return
-        try:
-            await bot.delete_webhook(drop_pending_updates=True)
-            log.info("Webhook cleared, pending updates dropped")
-        except Exception as exc:
-            log.warning(f"Could not clear webhook: {exc}")
+            # The management bot is optional for the selfbot: if its import
+            # failed (missing BOT_TOKEN, aiogram issue, ...) we must still bring
+            # up the selfbot instead of returning and leaving the host dark.
+            log.error(
+                "Management bot unavailable; continuing with selfbot only. Role=%s. Error=%s",
+                ROLE, _MGMT_IMPORT_ERROR,
+            )
+        else:
+            try:
+                await bot.delete_webhook(drop_pending_updates=True)
+                log.info("Webhook cleared, pending updates dropped")
+            except Exception as exc:
+                log.warning(f"Could not clear webhook: {exc}")
     else:
         log.info("selfonly role: skipping aiogram webhook clear / polling / billing")
     
@@ -625,7 +631,7 @@ async def run_all():
                     log.warning(f"DB still unavailable: {type(_e).__name__}: {_e}")
                     await asyncio.sleep(60)
         tasks.append(safe_loop(_db_retry_loop, "db_retry_loop"))
-    if ROLE in ("all", "manage"):
+    if ROLE in ("all", "manage") and HAS_MGMT:
         tasks.append(polling_forever())
         tasks.append(safe_loop(billing_loop, "billing_loop"))
         tasks.append(safe_loop(db_maintenance_loop, "db_maintenance_loop"))
