@@ -296,7 +296,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v8-autoupdate"
+BUILD_TAG = "v9-autoupdate"
 
 
 def _runtime_commit():

@@ -13,7 +13,8 @@ log = logging.getLogger("selfbot.manager")
 
 # Read ADMIN_ID from env directly so this module is usable on selfonly hosts
 # where bot.main cannot import (BOT_TOKEN may not be set there).
-ADMIN_ID = int(_os.getenv("ADMIN_ID", "0"))
+_admin_id_raw = (_os.getenv("ADMIN_ID") or "").strip()
+ADMIN_ID = int(_admin_id_raw) if _admin_id_raw.isdigit() else 0
 
 # Unique id for THIS process/host. Two replicas must never run the same
 # user's Telethon session simultaneously — Telegram revokes the auth key
