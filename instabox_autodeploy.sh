@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Safe InstaBox auto-deploy: GitHub -> host, then restart the bot service.
 set -Eeuo pipefail
-APP_DIR="${APP_DIR:-/data/home/app}"
-VENV_DIR="${VENV_DIR:-/data/home/venv}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="${APP_DIR:-$SCRIPT_DIR}"
+VENV_DIR="${VENV_DIR:-${VIRTUAL_ENV:-/data/home/venv}}"
 SERVICE_NAME="${SERVICE_NAME:-jesus.service}"
 REPO="${REPO:-Batman2650/jesus-bot}"
 BRANCH="${BRANCH:-main}"
@@ -94,6 +95,58 @@ run_update() {
   fi
   log "Deployment successful: $(git rev-parse --short HEAD); $SERVICE_NAME is active."
 }
+install_user_mode() {
+  local run_user app_owner
+  [[ "$(id -u)" -ne 0 ]] || die "Run this command as the normal app user, without sudo."
+  run_user="$(id -un)"
+  [[ -d "$APP_DIR/.git" ]] || die "Git checkout not found at $APP_DIR"
+  [[ -x "$VENV_DIR/bin/python" ]] || die "Python environment not found at $VENV_DIR. Activate the app virtualenv or set VENV_DIR."
+  [[ -f "$APP_DIR/.env" && -w "$APP_DIR/.env" ]] || die "$APP_DIR/.env is missing or not writable by $run_user."
+  app_owner="$(stat -c '%U' "$APP_DIR")"
+  [[ "$app_owner" == "$run_user" ]] || die "App directory owner is '$app_owner', but current user is '$run_user'."
+
+  "$VENV_DIR/bin/python" - "$APP_DIR/.env" "$BRANCH" <<'PY'
+import os, stat, sys, tempfile
+path, branch = sys.argv[1:3]
+settings = {
+    'AUTO_UPDATE': '1',
+    'AUTO_UPDATE_INTERVAL': '120',
+    'AUTO_UPDATE_BRANCH': branch,
+}
+with open(path, 'r', encoding='utf-8') as f:
+    lines = f.read().splitlines()
+seen = set()
+result = []
+for line in lines:
+    key = line.split('=', 1)[0].strip() if '=' in line else ''
+    if key in settings:
+        if key not in seen:
+            result.append(f'{key}={settings[key]}')
+            seen.add(key)
+    else:
+        result.append(line)
+for key, value in settings.items():
+    if key not in seen:
+        result.append(f'{key}={value}')
+mode = stat.S_IMODE(os.stat(path).st_mode)
+fd, tmp = tempfile.mkstemp(prefix='.env.autoupdate.', dir=os.path.dirname(path), text=True)
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(result).rstrip() + '\n')
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+print('AUTO_UPDATE enabled; interval=120 seconds; branch=' + branch)
+PY
+  log "No-sudo mode configured successfully. No system files or service permissions were changed."
+  log "Restart the app once using the Restart control in the InstaBox dashboard. Do not use sudo."
+}
+
 install_auto_update() {
   local run_user ctl sudoers_tmp app_owner
   [[ "$(id -u)" -ne 0 ]] || die "Run as the normal InstaBox app user, without sudo."
@@ -165,19 +218,29 @@ UNIT
   log "Installation complete. GitHub is checked every 2 minutes; AUTO_UPDATE in the bot process is disabled to prevent competing Git resets."
   sudo "$ctl" list-timers "$TIMER_UNIT" --no-pager || true
 }
+show_user_status() {
+  log "Application directory: $APP_DIR"
+  log "Python environment: $VENV_DIR"
+  if [[ -f "$APP_DIR/.env" ]]; then
+    grep -E '^(AUTO_UPDATE|AUTO_UPDATE_INTERVAL|AUTO_UPDATE_BRANCH)=' "$APP_DIR/.env" || true
+  else
+    log "No .env file found."
+  fi
+  if [[ -d "$APP_DIR/.git" ]]; then
+    log "Local revision: $(git -C "$APP_DIR" rev-parse --short HEAD)"
+    log "Remote revision: $(git -C "$APP_DIR" rev-parse --short "origin/$BRANCH" 2>/dev/null || echo not-fetched)"
+  fi
+  log "The running process must be restarted from the InstaBox dashboard once after enabling AUTO_UPDATE."
+}
+
 show_status() {
-  local ctl
-  ctl="$(systemctl_bin)"
-  sudo "$ctl" status "$SERVICE_NAME" --no-pager || true
-  printf '\n--- auto-update timer ---\n'
-  sudo "$ctl" list-timers "$TIMER_UNIT" --no-pager || true
-  printf '\n--- updater log ---\n'
-  sudo journalctl -u "$UPDATE_UNIT" -n 40 --no-pager -l || true
+  show_user_status
 }
 case "${1:-}" in
-  install) install_auto_update ;;
-  update) run_update ;;
-  now) sudo "$(systemctl_bin)" start "$UPDATE_UNIT" ;;
+  install) install_user_mode ;;
+  install-systemd) install_auto_update ;;
+  update-systemd) run_update ;;
+  now) log "No-sudo updater checks GitHub every 120 seconds. Use the InstaBox dashboard Restart control for an immediate restart." ;;
   status) show_status ;;
-  *) echo "Usage: bash instabox_autodeploy.sh <install|update|now|status>" >&2; exit 2 ;;
+  *) echo "Usage: bash instabox_autodeploy.sh <install|status|now|install-systemd|update-systemd>" >&2; exit 2 ;;
 esac

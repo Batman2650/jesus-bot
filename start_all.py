@@ -4,6 +4,15 @@ import logging
 from aiohttp import web
 import os, sys, subprocess
 
+# Always resolve runtime configuration and relative files from the project root.
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+os.chdir(PROJECT_ROOT)
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(PROJECT_ROOT, '.env'))
+except ImportError:
+    pass
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 log = logging.getLogger("start_all")
 from bot.database import init_db, get_all_active_users, deduct_yaqoot, deactivate_user
@@ -224,11 +233,11 @@ async def start_web_server():
             return web.Response(text=_json.dumps(payload), content_type="application/json")
 
     async def handle_update(request):
-        # On hosts managed by the systemd deployment timer, the legacy HTTP
-        # update endpoint is disabled to prevent competing update processes.
+        # The in-process updater is the sole update mechanism on InstaBox.
+        # Disable the legacy HTTP trigger to prevent concurrent Git operations.
         auto_update = (os.getenv('AUTO_UPDATE', '1') or '1').strip().lower()
-        if auto_update in ('0', 'false', 'no', 'off'):
-            return web.Response(status=410, text='updates are managed by the host deployment service')
+        if auto_update not in ('0', 'false', 'no', 'off'):
+            return web.Response(status=410, text='updates are managed by the in-process updater')
         tok = (request.query.get('token') or '').strip()
         want = (os.getenv('UPDATE_TOKEN') or '').strip()
         if not want or tok != want:
@@ -242,7 +251,7 @@ async def start_web_server():
         async def _reexec_later():
             await asyncio.sleep(1)
             try:
-                os.execv(sys.executable, [sys.executable] + sys.argv)
+                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
             except Exception as _ee:
                 log.error(f're-exec failed: {_ee}')
         asyncio.create_task(_reexec_later())
@@ -269,35 +278,50 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v4-autoupdate"
+BUILD_TAG = "v5-autoupdate"
 
 
 def _git_pull_sync(branch):
-    '''Fetch and fast-forward only when the checkout is clean. Never discard local changes.'''
+    '''Sync to origin/<branch> when there are no local TRACKED modifications.
+
+    Untracked junk (logs, downloads, session files, state files) must NOT
+    block auto-deploy, otherwise a single stray file freezes the host on an
+    old revision forever. Tracked local edits are still protected: if any
+    exist, the update is refused instead of discarding them.
+    '''
+    project_root = os.path.dirname(os.path.abspath(__file__))
     try:
         status = subprocess.run(
-            ['git', 'status', '--porcelain'], capture_output=True, text=True,
-            timeout=30, check=True,
+            ['git', 'status', '--porcelain', '--untracked-files=no'],
+            capture_output=True, text=True, timeout=30, check=True, cwd=project_root,
         ).stdout
         if status.strip():
-            raise RuntimeError('Working tree has local changes; refusing automatic update.')
+            raise RuntimeError('Tracked files have local changes; refusing automatic update.')
         before = subprocess.run(
             ['git', 'rev-parse', 'HEAD'], capture_output=True, text=True,
-            timeout=30, check=True,
+            timeout=30, check=True, cwd=project_root,
         ).stdout.strip()
         subprocess.run(
-            ['git', 'fetch', 'origin', branch], capture_output=True, text=True,
-            timeout=60, check=True,
+            ['git', 'fetch', '--prune', 'origin', branch], capture_output=True,
+            text=True, timeout=90, check=True, cwd=project_root,
         )
         after = subprocess.run(
-            ['git', 'rev-parse', f'origin/{branch}'], capture_output=True,
-            text=True, timeout=30, check=True,
+            ['git', 'rev-parse', f'origin/{branch}^{{commit}}'], capture_output=True,
+            text=True, timeout=30, check=True, cwd=project_root,
         ).stdout.strip()
         if not after or not before or after == before:
             return False, before, after
+        # Only move forward in history. A forced reset to an unrelated commit
+        # is never attempted.
+        ancestor = subprocess.run(
+            ['git', 'merge-base', '--is-ancestor', before, after],
+            capture_output=True, text=True, timeout=30, cwd=project_root,
+        )
+        if ancestor.returncode != 0:
+            raise RuntimeError('origin/%s is not a fast-forward of HEAD; manual intervention required.' % branch)
         subprocess.run(
-            ['git', 'merge', '--ff-only', after], capture_output=True, text=True,
-            timeout=60, check=True,
+            ['git', 'reset', '--hard', after], capture_output=True, text=True,
+            timeout=60, check=True, cwd=project_root,
         )
         return True, before, after
     except Exception as _e:
@@ -306,47 +330,87 @@ def _git_pull_sync(branch):
 
 
 async def _auto_update_loop():
-    '''Every AUTO_UPDATE_INTERVAL seconds pull origin/main and re-exec if a new
-    commit appears. Lets panel hosts (InstaBox/Enzonic/...) deploy git pushes
-    without a terminal.'''
-    if (os.getenv('AUTO_UPDATE', '1').strip().lower() not in ('1', 'true', 'yes', 'on')):
-        log.info('[AUTO-UPDATE] disabled by AUTO_UPDATE env')
+    '''No-sudo updater: safely fetch, validate, install dependencies and re-exec this process.'''
+    if (os.getenv('AUTO_UPDATE', '1') or '1').strip().lower() in ('0', 'false', 'no', 'off'):
+        log.warning('[AUTO-UPDATE] disabled by AUTO_UPDATE=0; remove it or set AUTO_UPDATE=1 to re-enable GitHub auto-deploy.')
         return
-    if not os.path.isdir('.git'):
-        log.info('[AUTO-UPDATE] no .git dir here — disabled')
+
+    project_root = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isdir(os.path.join(project_root, '.git')):
+        log.info('[AUTO-UPDATE] no Git checkout found at %s; disabled', project_root)
         return
+
     try:
-        interval = max(60, int(os.getenv('AUTO_UPDATE_INTERVAL', '300')))
-    except Exception:
-        interval = 300
-    branch = os.getenv('AUTO_UPDATE_BRANCH', 'main')
-    log.info(f'[AUTO-UPDATE] watching origin/{branch} every {interval}s')
-    await asyncio.sleep(30)
+        interval = max(60, int(os.getenv('AUTO_UPDATE_INTERVAL', '120')))
+    except (TypeError, ValueError):
+        interval = 120
+    branch = (os.getenv('AUTO_UPDATE_BRANCH', 'main') or 'main').strip()
+    log.info(
+        '[AUTO-UPDATE] no-sudo mode enabled: watching origin/%s every %ss from %s',
+        branch, interval, project_root,
+    )
+    await asyncio.sleep(20)
+
+    async def rollback_revision(previous_head):
+        result = await asyncio.to_thread(
+            subprocess.run,
+            ['git', 'reset', '--hard', previous_head],
+            capture_output=True, text=True, timeout=60, cwd=project_root,
+        )
+        if result.returncode != 0:
+            log.critical('[AUTO-UPDATE] rollback failed: %s', (result.stderr or '')[-500:])
+            return False
+        old_requirements = os.path.join(project_root, 'requirements.txt')
+        if os.path.isfile(old_requirements):
+            restore = await asyncio.to_thread(
+                subprocess.run,
+                [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-q', '-r', old_requirements],
+                capture_output=True, text=True, timeout=600, cwd=project_root,
+            )
+            if restore.returncode != 0:
+                log.error('[AUTO-UPDATE] dependency restoration failed: %s', (restore.stderr or '')[-500:])
+        log.warning('[AUTO-UPDATE] restored previous revision %s', previous_head[:9])
+        return True
+
     while True:
         try:
             changed, before, after = await asyncio.to_thread(_git_pull_sync, branch)
             if changed:
-                log.warning(f'[AUTO-UPDATE] new commit {after[:9]} (was {before[:9]}) — applying')
-                try:
-                    r = await asyncio.to_thread(subprocess.run, [sys.executable, '-m', 'py_compile', 'start_all.py'], capture_output=True, text=True, timeout=60)
-                    if r.returncode != 0:
-                        log.error(f'[AUTO-UPDATE] py_compile failed: {r.stderr[-200:]}; reverting')
-                        await asyncio.to_thread(subprocess.run, ['git', 'reset', '--hard', before], capture_output=True, text=True, timeout=60)
+                log.warning('[AUTO-UPDATE] new commit %s (previous %s); validating all Python files', after[:9], before[:9])
+                checker = os.path.join(project_root, 'tools', 'check_syntax.py')
+                if os.path.isfile(checker):
+                    syntax_command = [sys.executable, checker]
+                else:
+                    syntax_command = [sys.executable, '-m', 'compileall', '-q', project_root]
+                syntax = await asyncio.to_thread(
+                    subprocess.run, syntax_command, capture_output=True, text=True,
+                    timeout=240, cwd=project_root,
+                )
+                if syntax.returncode != 0:
+                    log.error('[AUTO-UPDATE] Python validation failed: %s', (syntax.stderr or syntax.stdout or '')[-1000:])
+                    await rollback_revision(before)
+                    await asyncio.sleep(interval)
+                    continue
+
+                requirements = os.path.join(project_root, 'requirements.txt')
+                if os.path.isfile(requirements):
+                    install = await asyncio.to_thread(
+                        subprocess.run,
+                        [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-q', '--no-cache-dir', '-r', requirements],
+                        capture_output=True, text=True, timeout=900, cwd=project_root,
+                    )
+                    if install.returncode != 0:
+                        log.error('[AUTO-UPDATE] dependency installation failed: %s', (install.stderr or install.stdout or '')[-1000:])
+                        await rollback_revision(before)
                         await asyncio.sleep(interval)
                         continue
-                except Exception as _ce:
-                    log.warning(f'[AUTO-UPDATE] compile check error: {_ce}')
-                try:
-                    await asyncio.to_thread(subprocess.run, [sys.executable, '-m', 'pip', 'install', '-q', '--no-cache-dir', '-r', 'requirements.txt'], capture_output=True, text=True, timeout=600)
-                except Exception as _pe:
-                    log.warning(f'[AUTO-UPDATE] pip install error: {_pe}')
-                log.warning('[AUTO-UPDATE] re-exec python to load new code')
-                try:
-                    os.execv(sys.executable, [sys.executable] + sys.argv)
-                except Exception as _ee:
-                    log.error(f'[AUTO-UPDATE] execv failed: {_ee}')
+
+                log.warning('[AUTO-UPDATE] validation and dependencies succeeded; re-executing the bot without sudo or systemd.')
+                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
+        except asyncio.CancelledError:
+            raise
         except Exception as _e:
-            log.debug(f'[AUTO-UPDATE] cycle error: {type(_e).__name__}: {_e}')
+            log.warning('[AUTO-UPDATE] cycle failed: %s: %s', type(_e).__name__, _e, exc_info=True)
         await asyncio.sleep(interval)
 
 
