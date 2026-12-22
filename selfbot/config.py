@@ -12,7 +12,8 @@ except ImportError:
 
 
 class Config:
-    API_ID = int(os.getenv("API_ID", "0"))
+    _api_id_raw = (os.getenv("API_ID") or "").strip()
+    API_ID = int(_api_id_raw) if _api_id_raw.isdigit() else 0
     API_HASH = os.getenv("API_HASH", "")
     SESSION_NAME = os.getenv("SESSION_NAME", "selfbot_session")
     SESSION_STRING = os.getenv("SESSION_STRING", None)

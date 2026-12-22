@@ -23,7 +23,8 @@ def _get_proxy():
         return None
 
 # Read API credentials from environment (never hardcode secrets)
-API_ID = int(os.getenv("API_ID", "0"))
+_api_id_raw = (os.getenv("API_ID") or "").strip()
+API_ID = int(_api_id_raw) if _api_id_raw.isdigit() else 0
 API_HASH = os.getenv("API_HASH", "")
 if not API_ID or not API_HASH:
     raise RuntimeError("API_ID / API_HASH missing. Fill them in .env")

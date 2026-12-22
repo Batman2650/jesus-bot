@@ -102,8 +102,18 @@ async def init_db():
     async with _init_lock:
         if pool is not None:
             return
-        _pmin = int(os.getenv("DB_POOL_MIN", "0"))
-        _pmax = int(os.getenv("DB_POOL_MAX", "2"))  # Lowered for Neon free tier
+        def _int_env(name, default):
+            # A key present but EMPTY in .env (e.g. "DB_POOL_MIN=") must fall
+            # back to the default instead of crashing the whole bot with
+            # ValueError: invalid literal for int() with base 10: ''.
+            _raw = (os.getenv(name) or "").strip()
+            try:
+                return int(_raw) if _raw else default
+            except ValueError:
+                print(f"[DB] ignoring non-numeric {name}={_raw!r}; using {default}")
+                return default
+        _pmin = _int_env("DB_POOL_MIN", 0)
+        _pmax = _int_env("DB_POOL_MAX", 2)  # Lowered for Neon free tier
         _candidates = [("primary", DB_URL)]
         if DB_FALLBACK_URL:
             _candidates.append(("fallback", DB_FALLBACK_URL))
