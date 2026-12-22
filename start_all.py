@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from aiohttp import web
+import os, sys, subprocess
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 log = logging.getLogger("start_all")
@@ -222,9 +223,30 @@ async def start_web_server():
             import json as _json
             return web.Response(text=_json.dumps(payload), content_type="application/json")
 
+    async def handle_update(request):
+        tok = (request.query.get('token') or '').strip()
+        want = (os.getenv('UPDATE_TOKEN') or '').strip()
+        if want and tok != want:
+            return web.Response(status=403, text='forbidden')
+        branch = os.getenv('AUTO_UPDATE_BRANCH', 'main')
+        try:
+            changed, before, after = await asyncio.to_thread(_git_pull_sync, branch)
+            payload = {'changed': bool(changed), 'before': before[:9], 'after': after[:9]}
+        except Exception as _e:
+            payload = {'changed': False, 'error': f'{type(_e).__name__}: {_e}'}
+        async def _reexec_later():
+            await asyncio.sleep(1)
+            try:
+                os.execv(sys.executable, [sys.executable] + sys.argv)
+            except Exception as _ee:
+                log.error(f're-exec failed: {_ee}')
+        asyncio.create_task(_reexec_later())
+        return web.json_response(payload)
+
     app = web.Application()
     app.router.add_get('/', handle)
     app.router.add_get('/health', handle_health)
+    app.router.add_get('/update', handle_update)
     runner = web.AppRunner(app)
     await runner.setup()
     import os
@@ -242,7 +264,68 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v3-session-fix-922fada"
+BUILD_TAG = "v4-autoupdate"
+
+
+def _git_pull_sync(branch):
+    '''Fetch origin and hard-reset to origin/<branch>. Returns (changed, before, after).'''
+    try:
+        before = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True, timeout=30).stdout.strip()
+        subprocess.run(['git', 'fetch', 'origin', branch], capture_output=True, text=True, timeout=60, check=True)
+        after = subprocess.run(['git', 'rev-parse', f'origin/{branch}'], capture_output=True, text=True, timeout=30).stdout.strip()
+        if not after or not before or after == before:
+            return False, before, after
+        subprocess.run(['git', 'reset', '--hard', f'origin/{branch}'], capture_output=True, text=True, timeout=60, check=True)
+        return True, before, after
+    except Exception as _e:
+        log.debug(f'[AUTO-UPDATE] git error: {type(_e).__name__}: {_e}')
+        return False, '', ''
+
+
+async def _auto_update_loop():
+    '''Every AUTO_UPDATE_INTERVAL seconds pull origin/main and re-exec if a new
+    commit appears. Lets panel hosts (InstaBox/Enzonic/...) deploy git pushes
+    without a terminal.'''
+    if (os.getenv('AUTO_UPDATE', '1').strip().lower() not in ('1', 'true', 'yes', 'on')):
+        log.info('[AUTO-UPDATE] disabled by AUTO_UPDATE env')
+        return
+    if not os.path.isdir('.git'):
+        log.info('[AUTO-UPDATE] no .git dir here — disabled')
+        return
+    try:
+        interval = max(60, int(os.getenv('AUTO_UPDATE_INTERVAL', '300')))
+    except Exception:
+        interval = 300
+    branch = os.getenv('AUTO_UPDATE_BRANCH', 'main')
+    log.info(f'[AUTO-UPDATE] watching origin/{branch} every {interval}s')
+    await asyncio.sleep(30)
+    while True:
+        try:
+            changed, before, after = await asyncio.to_thread(_git_pull_sync, branch)
+            if changed:
+                log.warning(f'[AUTO-UPDATE] new commit {after[:9]} (was {before[:9]}) — applying')
+                try:
+                    r = await asyncio.to_thread(subprocess.run, [sys.executable, '-m', 'py_compile', 'start_all.py'], capture_output=True, text=True, timeout=60)
+                    if r.returncode != 0:
+                        log.error(f'[AUTO-UPDATE] py_compile failed: {r.stderr[-200:]}; reverting')
+                        await asyncio.to_thread(subprocess.run, ['git', 'reset', '--hard', before], capture_output=True, text=True, timeout=60)
+                        await asyncio.sleep(interval)
+                        continue
+                except Exception as _ce:
+                    log.warning(f'[AUTO-UPDATE] compile check error: {_ce}')
+                try:
+                    await asyncio.to_thread(subprocess.run, [sys.executable, '-m', 'pip', 'install', '-q', '--no-cache-dir', '-r', 'requirements.txt'], capture_output=True, text=True, timeout=600)
+                except Exception as _pe:
+                    log.warning(f'[AUTO-UPDATE] pip install error: {_pe}')
+                log.warning('[AUTO-UPDATE] re-exec python to load new code')
+                try:
+                    os.execv(sys.executable, [sys.executable] + sys.argv)
+                except Exception as _ee:
+                    log.error(f'[AUTO-UPDATE] execv failed: {_ee}')
+        except Exception as _e:
+            log.debug(f'[AUTO-UPDATE] cycle error: {type(_e).__name__}: {_e}')
+        await asyncio.sleep(interval)
+
 
 async def run_all():
     import os as _os
@@ -377,6 +460,7 @@ async def run_all():
 
     tasks = [
         _web_task,
+        safe_loop(_auto_update_loop, 'auto_update_loop'),
     ]
     if _db_ready:
         tasks.append(safe_loop(manager_loop, "manager_loop"))

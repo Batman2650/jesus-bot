@@ -16,6 +16,13 @@ if [ ! -d "$APP_DIR" ]; then
     echo "[STARTUP] ERROR: git not found. Please clone manually or upload files."
     exit 1
   fi
+else
+  # Already cloned: pull latest origin/main so a git push deploys on restart.
+  if command -v git >/dev/null 2>&1; then
+    echo "[STARTUP] Updating repository to origin/main..."
+    (cd "$APP_DIR" && git fetch origin main --quiet && git reset --hard origin/main --quiet) \
+      || echo "[STARTUP] WARNING: git update failed; using existing code."
+  fi
 fi
 
 if [ ! -d "$APP_DIR" ]; then
