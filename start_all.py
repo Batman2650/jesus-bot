@@ -186,7 +186,7 @@ async def start_web_server():
         payload = {
             "status": "ok",
             "build": BUILD_TAG,
-            "commit": (os.getenv("RENDER_GIT_COMMIT") or "")[:9],
+            "commit": _runtime_commit(),
             "time": int(_t.time()),
             "checks": {},
         }
@@ -279,6 +279,27 @@ async def start_web_server_guarded():
         await asyncio.sleep(3600)
 
 BUILD_TAG = "v5-autoupdate"
+
+
+def _runtime_commit():
+    '''Return the git revision that is actually running.
+
+    RENDER_GIT_COMMIT only exists on Render. On panel hosts (InstaBox) it is
+    empty, which made /health unable to prove that a git push had really been
+    applied. Ask git directly in that case.
+    '''
+    env_commit = (os.getenv("RENDER_GIT_COMMIT") or "").strip()
+    if env_commit:
+        return env_commit[:9]
+    try:
+        out = subprocess.run(
+            ['git', 'rev-parse', '--short=9', 'HEAD'],
+            capture_output=True, text=True, timeout=10, check=True,
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+        ).stdout.strip()
+        return out or "(local)"
+    except Exception:
+        return "(local)"
 
 
 def _git_pull_sync(branch):
@@ -416,7 +437,7 @@ async def _auto_update_loop():
 
 async def run_all():
     import os as _os
-    _commit = (_os.getenv("RENDER_GIT_COMMIT") or "")[:9] or "(local)"
+    _commit = _runtime_commit()
     log.warning("=" * 60)
     log.warning(f"Jesus Self BUILD: {BUILD_TAG} | commit: {_commit}")
     log.warning("If you still see the OLD 'سشن نامعتبر' message, this build is NOT live yet.")
