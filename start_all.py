@@ -278,7 +278,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v5-autoupdate"
+BUILD_TAG = "v6-autoupdate"
 
 
 def _runtime_commit():
@@ -353,8 +353,11 @@ def _git_pull_sync(branch):
 async def _auto_update_loop():
     '''No-sudo updater: safely fetch, validate, install dependencies and re-exec this process.'''
     if (os.getenv('AUTO_UPDATE', '1') or '1').strip().lower() in ('0', 'false', 'no', 'off'):
-        log.warning('[AUTO-UPDATE] disabled by AUTO_UPDATE=0; remove it or set AUTO_UPDATE=1 to re-enable GitHub auto-deploy.')
-        return
+        # Panel hosts have no systemd timer, so the in-process updater is the
+        # only deploy path. A leftover AUTO_UPDATE=0 from the old systemd
+        # installer must NOT silently freeze the host on an old revision.
+        log.warning('[AUTO-UPDATE] AUTO_UPDATE=0 found in env, but the in-process GitHub updater is required on panel hosts; ignoring it.')
+        # continue (do NOT return)
 
     project_root = os.path.dirname(os.path.abspath(__file__))
     if not os.path.isdir(os.path.join(project_root, '.git')):
@@ -513,6 +516,12 @@ async def run_all():
                 break
             except Exception as e:
                 log.error(f"Error in {name}: {e}", exc_info=True)
+                await asyncio.sleep(5)
+            else:
+                # loop_func returned instead of running forever. Yield to the
+                # event loop before retrying; otherwise a normal return (e.g.
+                # updater disabled / no .git) becomes a tight synchronous loop
+                # that starves every other task and freezes the whole bot.
                 await asyncio.sleep(5)
                 
     async def polling_forever():
