@@ -2,7 +2,7 @@
 import asyncio
 import logging
 from aiohttp import web
-import os, sys, subprocess
+import os, sys, subprocess, time
 
 # Always resolve runtime configuration and relative files from the project root.
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -278,7 +278,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v6-autoupdate"
+BUILD_TAG = "v7-autoupdate"
 
 
 def _runtime_commit():
@@ -625,7 +625,22 @@ async def run_all():
         await asyncio.sleep(3600)
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(run_all())
-    except KeyboardInterrupt:
-        log.info("Stopped.")
+    # Top-level supervisor: if run_all() dies from an unexpected exception,
+    # restart it instead of leaving the host completely dark. The panel only
+    # starts this process once; without this, a single unhandled error keeps
+    # both the management bot and the selfbot offline until a manual restart.
+    while True:
+        try:
+            asyncio.run(run_all())
+        except KeyboardInterrupt:
+            log.info("Stopped.")
+            break
+        except Exception as _fatal:
+            log.critical(
+                "Fatal error in run_all: %s: %s; restarting in 10s",
+                type(_fatal).__name__, _fatal, exc_info=True,
+            )
+            time.sleep(10)
+        else:
+            log.warning("run_all returned unexpectedly; restarting in 10s")
+            time.sleep(10)
