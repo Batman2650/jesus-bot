@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os as _os
+import time as _time
 from telethon import events
 
 # Global Queue for OSINT requests
@@ -23,6 +24,17 @@ HOST_ID = (_os.getenv("INSTANCE_ID") or _os.getenv("RENDER_INSTANCE_ID")
            or _os.getenv("HOSTNAME") or "host-unknown")[:64]
 
 ACTIVE_CLIENTS = {}
+
+# Diagnostics exposed in /health: is the manager loop actually cycling, and
+# where did it last fail? (Empty ACTIVE_CLIENTS + empty LAST_START_ERRORS
+# previously gave no hint whether the loop was dead or hung mid-connect.)
+LOOP_STATS = {
+    "cycles": 0,
+    "last_cycle_at": None,
+    "last_error": None,
+    "last_error_at": None,
+    "started_at": _time.time(),
+}
 
 
 async def _notify_session_revoked(user_id):
@@ -556,6 +568,8 @@ async def manager_loop():
         return (abs(int(uid)) % SHARD_TOTAL) == SHARD
 
     while True:
+        LOOP_STATS["cycles"] = int(LOOP_STATS.get("cycles") or 0) + 1
+        LOOP_STATS["last_cycle_at"] = _time.time()
         try:
             # 1. Always ensure admin client is connected (only on the management host)
             role = (_os.getenv("ROLE", "all") or "all").strip().lower()
@@ -591,7 +605,25 @@ async def manager_loop():
                     # in place — do NOT spawn a second connection.
                     if admin_client is None:
                         log.info("Starting admin client...")
-                        await start_user_client(ADMIN_ID, config.SESSION_STRING)
+                        # Bound the connect attempt: a blocked Telegram network
+                        # (Iran without TG_PROXY) used to hang this loop forever,
+                        # leaving ACTIVE_CLIENTS and LAST_START_ERRORS empty.
+                        try:
+                            await asyncio.wait_for(
+                                start_user_client(ADMIN_ID, config.SESSION_STRING),
+                                timeout=90,
+                            )
+                        except asyncio.TimeoutError:
+                            LAST_START_ERRORS[ADMIN_ID] = (
+                                "اتصال به تلگرام بیش از ۹۰ ثانیه طول کشید — احتمالاً "
+                                "TG_PROXY تنظیم نشده یا شبکه هاست به تلگرام دسترسی ندارد."
+                            )
+                            log.error("[ADMIN] start_user_client timed out after 90s")
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as _adm_e:
+                            LAST_START_ERRORS[ADMIN_ID] = f"{type(_adm_e).__name__}: {str(_adm_e)[:140]}"
+                            log.error(f"[ADMIN] start failed: {type(_adm_e).__name__}: {_adm_e}")
                     
             # 2. Only selfonly/all hosts may launch customer selfbots.
             # The manage host keeps the admin client but never starts user sessions.
@@ -804,5 +836,7 @@ async def manager_loop():
             raise
         except Exception as e:
             log.error(f"Manager loop error: {type(e).__name__} - {e}", exc_info=True)
-            
+            LOOP_STATS["last_error"] = f"{type(e).__name__}: {e}"
+            LOOP_STATS["last_error_at"] = _time.time()
+
         await asyncio.sleep(15) # Optimized: check every 15 seconds to reduce DB load

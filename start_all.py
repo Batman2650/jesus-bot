@@ -498,6 +498,8 @@ async def start_web_server():
                 "active_clients": _clients,
                 "last_start_errors": _errs,
                 "admin_id": getattr(_sm, 'ADMIN_ID', None),
+                "loop": getattr(_sm, 'LOOP_STATS', {}),
+                "tg_proxy_set": bool((os.getenv('TG_PROXY') or '').strip()),
             }
         except Exception as _se:
             payload["selfbot"] = {"error": "%s: %s" % (type(_se).__name__, _se)}
@@ -751,7 +753,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v26-autoupdate"
+BUILD_TAG = "v27-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
