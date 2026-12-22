@@ -205,6 +205,7 @@ async def start_web_server():
             "status": "ok",
             "build": BUILD_TAG,
             "bot_import_error": _BOT_IMPORT_ERROR,
+            "mgmt_import_error": _MGMT_IMPORT_ERROR,
             "commit": _runtime_commit(),
             "time": int(_t.time()),
             "checks": {},
@@ -219,6 +220,14 @@ async def start_web_server():
                 payload["checks"]["db"] = {"ok": False, "reason": "pool_not_initialised"}
                 if _DB_INIT_ERROR:
                     payload["checks"]["db"]["error"] = _DB_INIT_ERROR
+                try:
+                    from urllib.parse import urlparse as _urlparse
+                    _dbu = os.getenv("DATABASE_URL", "") or ""
+                    _p = _urlparse(_dbu)
+                    payload["checks"]["db"]["host"] = _p.hostname or "(none)"
+                    payload["checks"]["db"]["db_url_set"] = bool(_dbu.strip())
+                except Exception:
+                    pass
             else:
                 # Cheap query to confirm connection
                 async with _pool.acquire() as _c:
@@ -303,9 +312,11 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v11-autoupdate"
+BUILD_TAG = "v12-autoupdate"
 
-_MGMT_IMPORT_ERROR = None
+# _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
+# here: doing so hid the real management-bot import error in /health
+# (mgmt_bot.ok=false with error=null).
 _DB_INIT_ERROR = None
 
 
