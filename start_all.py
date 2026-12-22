@@ -682,7 +682,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v20-autoupdate"
+BUILD_TAG = "v21-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health

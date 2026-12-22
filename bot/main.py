@@ -3214,6 +3214,35 @@ async def cmd_broadcast(message: Message):
     if ADMIN_ID:
         ids.add(ADMIN_ID)
 
+    # Fallback: if the DB has no users (e.g. after moving to a fresh database),
+    # read legacy recipient IDs from a text file so an announcement can still be
+    # sent to people who haven't re-registered yet.
+    # File format: one user_id per line, or comma/space separated.
+    if len(ids) <= 1:
+        try:
+            import os as _os2
+            _ids_file = _os2.path.normpath(
+                _os2.path.join(_os2.path.dirname(_os2.path.abspath(__file__)), "..", "broadcast_ids.txt")
+            )
+            if _os2.path.isfile(_ids_file):
+                with open(_ids_file, "r", encoding="utf-8") as _fh:
+                    _raw = _fh.read()
+                for _tok in _raw.replace(",", " ").split():
+                    _tok = _tok.strip()
+                    if _tok.lstrip("-").isdigit():
+                        ids.add(int(_tok))
+        except Exception:
+            pass
+        if len(ids) <= 1:
+            await status.edit_text(
+                "⚠️ <b>هیچ کاربری در دیتابیس نیست.</b>\n\n"
+                "دیتابیس جدید خالی است. برای ارسال به کاربران قبلی یکی از این راه‌ها:\n"
+                "• پس از ریست سهمیه‌ی Neon، اسکریپت <code>migrate_db.py</code> را اجرا کن تا کاربران منتقل شوند.\n"
+                "• یا فایل <code>/data/home/app/broadcast_ids.txt</code> را با آیدی کاربران (هر خط یک عدد) بساز و دوباره <code>/broadcast</code> بزن.",
+                parse_mode="HTML",
+            )
+            return
+
     # Auto-detect formatting: Telegram bold (<b>/<strong>) or HTML tag => HTML mode;
     # `**bold**` => Markdown; otherwise plain text. This prevents parse errors.
     low = payload.lower()
