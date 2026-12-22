@@ -345,7 +345,7 @@ def _is_otp_code(message: Message) -> bool:
         if USER_STATES.get(message.from_user.id) != "WAITING_CODE":
             return False
         code = _normalize_code(message.text or "")
-        return len(code) in (5, 6)
+        return len(code) == 6
     except Exception:
         return False
 
@@ -3928,7 +3928,7 @@ async def process_otp_click(callback: CallbackQuery):
     if action == "del":
         code = code[:-1]
     elif action == "ok":
-        if len(code) not in (5, 6):
+        if len(code) != 6:
             await callback.answer("⚠️ لطفاً کد ۶ رقمی را کامل کنید.", show_alert=True)
             return
         await callback.answer("⏳ در حال بررسی...")
@@ -3998,7 +3998,7 @@ async def process_code_input(message: Message, code: str, user_id_override=None)
         return
 
     code = _normalize_code(code)
-    if len(code) not in (5, 6) or not code.isdigit():
+    if len(code) != 6 or not code.isdigit():
         try:
             await message.answer("⚠️ کد باید ۶ رقم باشد. دوباره وارد کن.", reply_markup=CANCEL_KEYBOARD)
         except Exception:
@@ -4190,7 +4190,7 @@ async def process_otp_text(message: Message):
     if USER_STATES.get(user_id) != "WAITING_CODE":
         return
     code = _normalize_code(message.text or "")
-    if len(code) not in (5, 6):
+    if len(code) != 6:
         return
     try:
         await message.delete()
