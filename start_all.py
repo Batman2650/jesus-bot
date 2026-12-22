@@ -67,6 +67,53 @@ def _heal_db_dns():
         log.warning('[DNS-HEAL] failed: %s: %s', type(e).__name__, e)
 
 
+async def _seed_legacy_users():
+    '''If the users table is empty (fresh database after migration), insert the
+    known legacy users from seed_users.json so they still appear in the panel's
+    user list and receive admin broadcasts. Non-admin rows are marked
+    session_invalid=1 so the manager does not spam them with "session revoked"
+    notifications; they become active again when they re-login from the panel.
+    '''
+    try:
+        import json as _json2
+        seed_path = os.path.join(PROJECT_ROOT, 'seed_users.json')
+        if not os.path.isfile(seed_path):
+            return
+        from bot.database import pool as _sp
+        if _sp is None:
+            return
+        async with _sp.acquire() as _sc:
+            _cnt = await _sc.fetchval('SELECT COUNT(*) FROM users')
+            if _cnt and int(_cnt) > 0:
+                log.info('[SEED] users table already has %s row(s); skipping seed', _cnt)
+                return
+            with open(seed_path, 'r', encoding='utf-8') as _fh:
+                _rows = _json2.load(_fh) or []
+            _admin = (os.getenv('ADMIN_ID') or '').strip()
+            _admin_id = int(_admin) if _admin.isdigit() else 0
+            _n = 0
+            for _r in _rows:
+                try:
+                    _uid = int(_r.get('user_id'))
+                except Exception:
+                    continue
+                _uname = _r.get('username')
+                _active = 1 if _r.get('is_active') else 0
+                _invalid = 0 if _uid == _admin_id else 1
+                try:
+                    await _sc.execute(
+                        'INSERT INTO users (user_id, username, is_active, session_invalid) '
+                        'VALUES ($1, $2, $3, $4) ON CONFLICT (user_id) DO NOTHING',
+                        _uid, _uname, _active, _invalid,
+                    )
+                    _n += 1
+                except Exception as _re:
+                    log.warning('[SEED] insert failed for %s: %s', _uid, _re)
+            log.warning('[SEED] inserted %d legacy user(s) from seed_users.json', _n)
+    except Exception as _se:
+        log.warning('[SEED] failed: %s: %s', type(_se).__name__, _se)
+
+
 def _recover_missing_secrets():
     '''Recover real secret values when the host .env is still the empty template.
 
@@ -682,7 +729,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v21-autoupdate"
+BUILD_TAG = "v22-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
@@ -892,6 +939,9 @@ async def run_all():
                 await asyncio.sleep(20)
     if not _db_ready:
         log.error("Database is NOT available right now. App will keep running and retry in background.")
+    else:
+        # Fresh DB? Seed the known legacy users so they still show up in the panel.
+        await _seed_legacy_users()
 
     # Ensure the download directory exists (used by saver, music, voiceplay)
     try:
