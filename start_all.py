@@ -290,6 +290,42 @@ async def start_web_server():
                 }
             except Exception:
                 pass
+            # Where does the panel put secrets and how does systemd load them?
+            try:
+                import glob as _glob
+                _units = {}
+                for _pat in ("/etc/systemd/system/*.service", "/lib/systemd/system/*.service", "/run/systemd/system/*.service"):
+                    for _uf in _glob.glob(_pat):
+                        try:
+                            with open(_uf, "r", encoding="utf-8", errors="replace") as _fh:
+                                _txt = _fh.read()
+                            if "start_all" in _txt or "jesus" in _txt.lower() or "instabox" in _txt.lower():
+                                _envfiles = [l.split("=", 1)[1].strip() for l in _txt.splitlines() if l.strip().startswith("EnvironmentFile")]
+                                _envnames = [l.split("=", 1)[1].strip().split("=", 1)[0] for l in _txt.splitlines() if l.strip().startswith("Environment=")]
+                                _units[_uf] = {"env_files": _envfiles, "env_names": _envnames}
+                        except Exception:
+                            pass
+                payload["systemd_units"] = _units
+            except Exception:
+                pass
+            try:
+                def _list_names(path, limit=80):
+                    try:
+                        return sorted(os.listdir(path))[:limit]
+                    except Exception as _le:
+                        return ["ERR: %s: %s" % (type(_le).__name__, _le)]
+                payload["dirs"] = {
+                    "/data/home": _list_names("/data/home"),
+                    "/data/home/app": _list_names("/data/home/app"),
+                }
+            except Exception:
+                pass
+            try:
+                with open("/proc/1/environ", "rb") as _fh:
+                    _raw = _fh.read().decode("utf-8", "replace")
+                payload["pid1_env_names"] = sorted([_kv.split("=", 1)[0] for _kv in _raw.split("\0") if "=" in _kv])[:200]
+            except Exception as _pe1:
+                payload["pid1_env_error"] = "%s: %s" % (type(_pe1).__name__, _pe1)
         except Exception:
             pass
         # DB check
@@ -391,7 +427,7 @@ async def start_web_server_guarded():
     while True:
         await asyncio.sleep(3600)
 
-BUILD_TAG = "v15-autoupdate"
+BUILD_TAG = "v16-autoupdate"
 
 # _MGMT_IMPORT_ERROR is set above in the import try/except. Do NOT reset it
 # here: doing so hid the real management-bot import error in /health
