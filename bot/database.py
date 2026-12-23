@@ -248,9 +248,11 @@ async def init_db():
                     tabchi_banner_text TEXT,
                     tabchi_targets TEXT,
                     secretary_text TEXT,
-                    secretary_persona TEXT
+                    secretary_persona TEXT,
+                    jesus_persona TEXT
                 )
             ''')
+            await conn.execute('ALTER TABLE user_texts ADD COLUMN IF NOT EXISTS jesus_persona TEXT')
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS selfbot_runtime (
                     user_id BIGINT PRIMARY KEY,
@@ -1238,6 +1240,27 @@ async def get_secretary_persona(user_id):
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT secretary_persona FROM user_texts WHERE user_id = $1', user_id)
         return row['secretary_persona'] if row and row['secretary_persona'] else None
+
+
+async def set_jesus_persona(user_id, persona):
+    """Persist this user's Jesus AI persona independently of other accounts."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await _ensure_texts(conn, user_id)
+        await conn.execute(
+            'UPDATE user_texts SET jesus_persona = $1 WHERE user_id = $2',
+            persona, user_id,
+        )
+
+
+async def get_jesus_persona(user_id):
+    """Load this user's Jesus AI persona; default to the standard persona."""
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT jesus_persona FROM user_texts WHERE user_id = $1', user_id
+        )
+    return row['jesus_persona'] if row and row['jesus_persona'] else 'جیزس'
 
 
 async def set_secretary_smart(user_id, is_on):

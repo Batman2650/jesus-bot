@@ -429,7 +429,7 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
             pass
         return
     try:
-        load_plugins(client)
+        load_plugins(client, owner_id=user_id)
         ACTIVE_CLIENTS[user_id] = client
         # Clear stale error so the panel shows 🟢 (this was the cause of persistent
         # yellow: LAST_START_ERRORS from an old failed attempt stayed forever).

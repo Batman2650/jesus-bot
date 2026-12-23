@@ -877,45 +877,44 @@ async def get_ai_response(prompt: str, system: str | None = None) -> str:
     return "❌ متاسفانه در حال حاضر سرویس‌های هوش مصنوعی پاسخ ندادن. (ممکنه محدودیت درخواست باشه، چند دقیقه دیگه امتحان کن)"
 
 
-# ── Conversation memory (medium-term, per CHAT) ─────────────────────
-# Per-chat memory so replying to a جیزس message in a group continues the
-# SAME conversation across users; per-user memory inside a chat is not
-# possible without storing user_id in memory entries, so we keep it simple.
+# ── Conversation memory (medium-term, per OWNER + CHAT) ─────────────
+# Each selfbot owner has an independent conversation, even in a shared group.
 _MEMORY_TTL = 14400  # 4 hours (longer context for follow-ups)
 _MEMORY_MAX = 24    # last 24 messages (12 exchange pairs)
 
-# Track which message IDs in each chat came from جیزس. Used to detect
-# "user replied to جیزس → continue chat without typing .جیزس".
-_JESUS_MSG_IDS = {}  # chat_id -> [message_id, ...] (bounded ring)
+# Track Jesus message IDs independently for each owner and chat.
+# This prevents one account from treating another account's replies as its own.
+_JESUS_MSG_IDS = {}  # (owner_uid, chat_id) -> [message_id, ...] (bounded ring)
 _JESUS_MSG_MAX = 200
 
 
-def _remember_jesus_msg(chat_id, msg_id):
-    ids = _JESUS_MSG_IDS.get(chat_id) or []
+def _remember_jesus_msg(owner_uid, chat_id, msg_id):
+    key = (owner_uid, chat_id)
+    ids = _JESUS_MSG_IDS.get(key) or []
     ids.append(msg_id)
     if len(ids) > _JESUS_MSG_MAX:
         ids = ids[-_JESUS_MSG_MAX:]
-    _JESUS_MSG_IDS[chat_id] = ids
+    _JESUS_MSG_IDS[key] = ids
 
 
-def _is_jesus_msg(chat_id, msg_id):
-    return msg_id in (_JESUS_MSG_IDS.get(chat_id) or [])
+def _is_jesus_msg(owner_uid, chat_id, msg_id):
+    return msg_id in (_JESUS_MSG_IDS.get((owner_uid, chat_id)) or [])
 
 
-def _memory_get(chat_id):
-    entry = _USER_MEMORY.get(chat_id)
+def _memory_get(memory_key):
+    entry = _USER_MEMORY.get(memory_key)
     if not entry:
         return []
     ts, msgs = entry
     if time.time() - ts > _MEMORY_TTL:
-        _USER_MEMORY.pop(chat_id, None)
+        _USER_MEMORY.pop(memory_key, None)
         return []
     return list(msgs)
 
 
-def _memory_append(chat_id, role, content):
+def _memory_append(memory_key, role, content):
     now = time.time()
-    entry = _USER_MEMORY.get(chat_id)
+    entry = _USER_MEMORY.get(memory_key)
     if not entry or now - entry[0] > _MEMORY_TTL:
         msgs = []
     else:
@@ -923,10 +922,10 @@ def _memory_append(chat_id, role, content):
     msgs.append({"role": role, "content": (content or "")[:1500]})
     if len(msgs) > _MEMORY_MAX * 2:
         msgs = msgs[-_MEMORY_MAX * 2:]
-    _USER_MEMORY[chat_id] = (now, msgs)
+    _USER_MEMORY[memory_key] = (now, msgs)
 
 
-_USER_MEMORY = {}  # chat_id -> (last_ts, [{"role", "content"}, ...])
+_USER_MEMORY = {}  # memory_key -> (last_ts, [{"role", "content"}, ...])
 
 
 def _persian_day(dt):
@@ -946,13 +945,28 @@ def _persian_day(dt):
         return names.get(dt.strftime("%A"), dt.strftime("%A"))
 
 
-def register(client) -> None:
+def register(client, owner_id: int | None = None) -> None:
     import re as _re
     p = config.PREFIX
     _ep = _re.escape(p)
+    _owner_id = int(owner_id) if owner_id is not None else None
+
+    async def _resolve_owner_uid():
+        if _owner_id is not None:
+            return _owner_id
+        try:
+            me = await client.get_me()
+            return int(me.id) if me else None
+        except Exception:
+            return None
 
     async def _handle_jesus(event: events.NewMessage.Event, prompt: str, is_continuation: bool = False) -> None:
         """Single entry point for both .جیزس <text> AND reply-to-جیزس."""
+        # Resolve the current account first; never fall back to chat-only state.
+        owner_uid = await _resolve_owner_uid()
+        if not owner_uid:
+            return
+        memory_key = (owner_uid, event.chat_id)
 
         # ── VISION: if the message itself has a photo, sticker, GIF, video, OR
         # is a reply to any of those, analyze the media (with prompt if any).
@@ -1073,8 +1087,8 @@ def register(client) -> None:
                     _styled = _styled[:4000] + "..." + FOOTER
                 # Remember in chat memory so follow-ups make sense
                 try:
-                    _memory_append(event.chat_id, "user", f"[عکس + سؤال: {_q[:300]}]")
-                    _memory_append(event.chat_id, "assistant", _res or "")
+                    _memory_append(memory_key, "user", f"[عکس + سؤال: {_q[:300]}]")
+                    _memory_append(memory_key, "assistant", _res or "")
                 except Exception:
                     pass
                 _final = None
@@ -1087,7 +1101,7 @@ def register(client) -> None:
                         print(f"[AI-vision] send failed: {_re}")
                 try:
                     if _final is not None and getattr(_final, "id", None):
-                        _remember_jesus_msg(event.chat_id, _final.id)
+                        _remember_jesus_msg(owner_uid, event.chat_id, _final.id)
                 except Exception:
                     pass
                 return
@@ -1160,9 +1174,9 @@ def register(client) -> None:
         if _needs_web(prompt):
             web_text = await _web_search(prompt)
 
-        # Memory is per-CHAT so replying to a جیزس message continues the same thread.
+        # Memory is isolated per account, even when multiple accounts share a chat.
         chat_id = event.chat_id
-        mem = _memory_get(chat_id)
+        mem = _memory_get(memory_key)
 
         # Current date/time (Asia/Tehran) injected as ground truth so the AI
         # never has to guess day-of-week / date even if web lookup fails.
@@ -1187,13 +1201,14 @@ def register(client) -> None:
                 _lines.append(f"{_role}: {m['content']}")
             memory_text = "\n".join(_lines) + "\n\n"
 
-        _me_uid = None
         try:
-            _me = await client.get_me()
-            _me_uid = _me.id if _me else None
-        except Exception:
-            _me_uid = None
-        _persona_text = _persona_override(_me_uid)
+            from bot.database import get_jesus_persona
+            _persona_key = await get_jesus_persona(owner_uid)
+            if _persona_key in PERSONAS:
+                _PERSONA[owner_uid] = _persona_key
+        except Exception as _pe:
+            print(f"[AI] could not load persisted persona for uid={owner_uid}: {_pe}")
+        _persona_text = _persona_override(owner_uid)
         full_prompt = f"{_persona_text}{date_prefix}{memory_text}User Question: {prompt}{context_text}"
         if web_text:
             full_prompt += f"\n\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}"
@@ -1208,8 +1223,8 @@ def register(client) -> None:
 
         # Persist this exchange to memory (chat-scoped)
         if response and not response.startswith("❌"):
-            _memory_append(chat_id, "user", prompt)
-            _memory_append(chat_id, "assistant", response)
+            _memory_append(memory_key, "user", prompt)
+            _memory_append(memory_key, "assistant", response)
 
         # Append the Jesus Self signature under every message.
         styled = (response or "").rstrip() + FOOTER
@@ -1225,7 +1240,7 @@ def register(client) -> None:
         # Mark the sent message so we can detect "user replied to جیزس"
         try:
             if final_msg is not None and getattr(final_msg, "id", None):
-                _remember_jesus_msg(chat_id, final_msg.id)
+                _remember_jesus_msg(owner_uid, chat_id, final_msg.id)
         except Exception:
             pass
 
@@ -1251,7 +1266,8 @@ def register(client) -> None:
             rt = getattr(event.message, "reply_to_msg_id", None)
             if not rt:
                 return
-            if not _is_jesus_msg(event.chat_id, rt):
+            owner_uid = await _resolve_owner_uid()
+            if not owner_uid or not _is_jesus_msg(owner_uid, event.chat_id, rt):
                 return
             text = (event.raw_text or "").strip()
             if text.startswith(p):
@@ -1288,13 +1304,16 @@ def register(client) -> None:
     async def jesus_persona_cmd(event: events.NewMessage.Event) -> None:
         """Persona switcher for Jesus AI."""
         arg = (event.pattern_match.group(1) or "").strip()
-        try:
-            me = await client.get_me()
-            uid = me.id if me else None
-        except Exception:
-            uid = None
+        uid = await _resolve_owner_uid()
+        if not uid:
+            return
         if not arg or arg in ("ها", "لیست", "list"):
-            cur = _PERSONA.get(uid) or "جیزس"
+            try:
+                from bot.database import get_jesus_persona
+                cur = await get_jesus_persona(uid)
+            except Exception:
+                cur = _PERSONA.get(uid) or "جیزس"
+            _PERSONA[uid] = cur
             lines = ["🎭 <b>شخصیت‌های جیزس</b>\n"]
             for k in PERSONAS:
                 mark = "✅" if k == cur else "•"
@@ -1308,6 +1327,15 @@ def register(client) -> None:
                 pass
             return
         if arg in PERSONAS:
+            try:
+                from bot.database import set_jesus_persona
+                await set_jesus_persona(uid, arg)
+            except Exception as _db_error:
+                try:
+                    await event.edit(f"❌ ذخیره شخصیت در دیتابیس ناموفق بود: {_db_error}", parse_mode="html")
+                except Exception:
+                    pass
+                return
             _PERSONA[uid] = arg
             preview = (PERSONAS.get(arg) or "").strip()[:120]
             msg = f"✅ شخصیت روی <b>{arg}</b> تنظیم شد."

@@ -24,9 +24,9 @@ log = logging.getLogger("selfbot.jesus_interact")
 SIG = "🛡 Jesus Self | تعامل جیزس"
 
 _ACTIVE = {} # owner_uid -> state dict
-_SENT_IDS = {} # chat_id -> [msg ids sent by Jesus]
-_LAST_REPLY = {} # chat_id -> last reply ts
-_HANDLED = {} # chat_id -> set of handled message ids
+_SENT_IDS = {} # (owner_uid, chat_id) -> [msg ids sent by Jesus]
+_LAST_REPLY = {} # (owner_uid, chat_id) -> last reply ts
+_HANDLED = {} # (owner_uid, chat_id) -> set of handled message ids
 _MIN_GAP = 2.5
 
 _DEFAULT_TTL = 2 * 3600  # default: interaction settings live 2 hours in Neon
@@ -114,9 +114,9 @@ def _build_system(st) -> str:
 
 # ── DB helpers ────────────────────────────────────────────────────
 async def _ensure_columns():
- from bot.database import init_db, pool
- await init_db()
- async with pool.acquire() as conn:
+ import bot.database as _db
+ await _db.init_db()
+ async with _db.pool.acquire() as conn:
   for col, decl in (
    ("jesus_interact_on", "INTEGER DEFAULT 0"),
    ("jesus_interact_chat", "BIGINT"),
@@ -163,6 +163,21 @@ async def _save(uid, st):
   )
 
 
+async def _set_off(uid):
+ """Persist the disabled flag for this self-bot owner without touching other users."""
+ await _ensure_columns()
+ from bot.database import pool
+ async with pool.acquire() as conn:
+  await conn.execute(
+   "INSERT INTO user_config (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+   uid,
+  )
+  await conn.execute(
+   "UPDATE user_config SET jesus_interact_on=0 WHERE user_id=$1",
+   uid,
+  )
+
+
 async def _load(uid):
  await _ensure_columns()
  from bot.database import pool
@@ -178,6 +193,7 @@ async def _load(uid):
   return None
  exp = row["jesus_interact_expires"]
  if exp and time.time() > float(exp):
+  await _set_off(uid)
   return None
  return {
   "on": True,
@@ -194,30 +210,34 @@ async def _load(uid):
 
 
 # ── Small in-memory helpers ───────────────────────────────────────
-def _mark_sent(chat_id, msg):
+def _mark_sent(owner_uid, chat_id, msg):
     try:
         mid = getattr(msg, "id", None)
         if mid:
-            ids = _SENT_IDS.setdefault(chat_id, [])
+            key = (owner_uid, chat_id)
+            ids = _SENT_IDS.setdefault(key, [])
             ids.append(mid)
             if len(ids) > 400:
-                _SENT_IDS[chat_id] = ids[-400:]
+                _SENT_IDS[key] = ids[-400:]
     except Exception:
         pass
 
 
-def _is_own(chat_id, mid):
-    return mid in (_SENT_IDS.get(chat_id) or [])
+def _is_own(owner_uid, chat_id, mid):
+    return mid in (_SENT_IDS.get((owner_uid, chat_id)) or [])
 
 
-def _active_for_chat(chat_id):
-    for st in list(_ACTIVE.values()):
-        if st.get("on") and st.get("chat_id") == chat_id and not _is_expired(st):
-            return st
-    return None
+def _active_for_chat(owner_uid, chat_id):
+    """Return only this owner's active state for the requested chat."""
+    st = _ACTIVE.get(owner_uid)
+    if not st or not st.get("on"):
+        return None
+    if st.get("chat_id") != chat_id or _is_expired(st):
+        return None
+    return st
 
 
-async def _say(client, chat_id, text, reply_to=None):
+async def _say(client, owner_uid, chat_id, text, reply_to=None):
     try:
         payload = _sign(text)
         if reply_to:
@@ -227,7 +247,7 @@ async def _say(client, chat_id, text, reply_to=None):
                 msg = await client.send_message(chat_id, payload)
         else:
             msg = await client.send_message(chat_id, payload)
-        _mark_sent(chat_id, msg)
+        _mark_sent(owner_uid, chat_id, msg)
         return msg
     except Exception:
         log.exception("[interact] send failed in chat %s", chat_id)
@@ -285,10 +305,12 @@ async def _resolve_target(client, event, text):
 async def _jesus_reply(client, event, st, text):
     try:
         gap = 0.8 if (st.get("mode") == "fight") else _MIN_GAP
-        last = _LAST_REPLY.get(event.chat_id, 0)
+        owner_uid = st.get("owner_id")
+        scope = (owner_uid, event.chat_id)
+        last = _LAST_REPLY.get(scope, 0)
         if time.time() - last < gap:
             return
-        _LAST_REPLY[event.chat_id] = time.time()
+        _LAST_REPLY[scope] = time.time()
 
         sender_name = "کاربر"
         try:
@@ -360,7 +382,7 @@ async def _jesus_reply(client, event, st, text):
             msg = await event.reply(resp)
         except Exception:
             msg = await client.send_message(event.chat_id, resp)
-        _mark_sent(event.chat_id, msg)
+        _mark_sent(st.get("owner_id"), event.chat_id, msg)
     except Exception:
         log.exception("[interact] reply failed")
 
@@ -394,18 +416,21 @@ async def _fight_first_attack(client, event, st, owner_text):
             msg = await client.send_message(event.chat_id, resp, reply_to=target_msg.id)
         except Exception:
             msg = await client.send_message(event.chat_id, resp)
-        _mark_sent(event.chat_id, msg)
+        _mark_sent(st.get("owner_id"), event.chat_id, msg)
     except Exception:
         log.exception("[interact] first attack failed")
 
 
 # ── Registration ──────────────────────────────────────────────────
-def register(client) -> None:
+def register(client, owner_id: int | None = None) -> None:
     p = config.PREFIX
     ep = re.escape(p)
+    owner_id = int(owner_id) if owner_id is not None else None
     me_cache = {"id": None}
 
     async def _own_id():
+        if owner_id is not None:
+            return owner_id
         if me_cache["id"] is None:
             try:
                 me = await client.get_me()
@@ -433,12 +458,16 @@ def register(client) -> None:
             "expires_at": time.time() + _DEFAULT_TTL,
             "owner_id": uid,
         }
-        _ACTIVE[uid] = st
-
         try:
             await _save(uid, st)
         except Exception:
             log.exception("[interact] failed to save enabled state")
+            try:
+                await event.edit("❌ تنظیمات جیزس در دیتابیس ذخیره نشد؛ قابلیت روشن نشد.", parse_mode="html")
+            except Exception:
+                pass
+            return
+        _ACTIVE[uid] = st
 
         txt = (
             "✅ <b>جیزس با موفقیت روشن شد</b>\n\n"
@@ -461,13 +490,24 @@ def register(client) -> None:
             return
 
         st = _ACTIVE.get(uid)
-        if st:
-            st["on"] = False
-            try:
+        try:
+            if st:
+                st["on"] = False
                 await _save(uid, st)
+            else:
+                await _set_off(uid)
+        except Exception:
+            log.exception("[interact] failed to save disabled state")
+            try:
+                await _set_off(uid)
             except Exception:
-                log.exception("[interact] failed to save disabled state")
-            _ACTIVE.pop(uid, None)
+                log.exception("[interact] failed to persist disabled flag")
+                try:
+                    await event.edit("⚠️ خاموش‌سازی در دیتابیس ثبت نشد؛ دوباره تلاش کن.", parse_mode="html")
+                except Exception:
+                    pass
+                return
+        _ACTIVE.pop(uid, None)
 
         try:
             await event.edit("🔴 <b>جیزس خاموش شد.</b>", parse_mode="html")
@@ -481,6 +521,13 @@ def register(client) -> None:
             return
 
         st = _ACTIVE.get(uid)
+        if not st:
+            try:
+                st = await _load(uid)
+                if st:
+                    _ACTIVE[uid] = st
+            except Exception:
+                log.exception("[interact] failed to load status from database")
         if not st or not st.get("on"):
             txt = (
                 "🔴 جیزس خاموش است.\n"
@@ -524,6 +571,13 @@ def register(client) -> None:
         if hours > 24:
             hours = 24.0
         st = _ACTIVE.get(uid)
+        if not st:
+            try:
+                st = await _load(uid)
+                if st:
+                    _ACTIVE[uid] = st
+            except Exception:
+                log.exception("[interact] failed to load TTL state from database")
         if not st or not st.get("on"):
             await event.edit("⚠️ اول جیزس رو با <code>" + p + "جیزس روشن شو</code> روشن کن.", parse_mode="html")
             return
@@ -549,17 +603,16 @@ def register(client) -> None:
             if not st or not st.get("on"):
                 return
             if _is_expired(st):
-                st["on"] = False
                 try:
-                    await _save(uid, st)
+                    await _set_off(uid)
                 except Exception:
-                    pass
+                    log.exception("[interact] failed to persist expired state")
                 _ACTIVE.pop(uid, None)
                 log.info("[interact] interaction expired for uid=%s", uid)
                 return
             if event.chat_id != st.get("chat_id"):
                 return
-            if _is_own(event.chat_id, getattr(event.message, "id", None)):
+            if _is_own(uid, event.chat_id, getattr(event.message, "id", None)):
                 return
 
             low = text.lower()
@@ -583,7 +636,7 @@ def register(client) -> None:
                 st["target_name"] = ""
                 st["owner_directive"] = ""
                 await _save(uid, st)
-                await _say(client, event.chat_id, "باشه، فعلاً ساکت. هر وقت خواستی دوباره بگو.")
+                await _say(client, uid, event.chat_id, "باشه، فعلاً ساکت. هر وقت خواستی دوباره بگو.")
                 return
 
             if any(k in low for k in (
@@ -608,6 +661,7 @@ def register(client) -> None:
                     await _save(uid, st)
                     await _say(
                         client,
+                        uid,
                         event.chat_id,
                         f"باشه. با «{st['target_name']}» دعوا می‌کنم ({_fam_txt}) و تا نگفتی بسه ادامه می‌دم.",
                     )
@@ -618,6 +672,7 @@ def register(client) -> None:
                 await _save(uid, st)
                 await _say(
                     client,
+                    uid,
                     event.chat_id,
                     "باشه. با اعضای چت تعامل می‌کنم؛ هر کس «جیزس» بنویسه یا سؤال بپرسه جوابش رو می‌دم.",
                 )
@@ -641,6 +696,7 @@ def register(client) -> None:
                 await _save(uid, st)
                 await _say(
                     client,
+                    uid,
                     event.chat_id,
                     f"باشه. با «{st['target_name']}» دعوا می‌کنم ({_fam_txt}) و تا نگفتی بسه ادامه می‌دم.",
                 )
@@ -660,14 +716,27 @@ def register(client) -> None:
                 system=_build_system(st),
             )
             if resp and not resp.startswith("❌"):
-                await _say(client, event.chat_id, resp.strip()[:900])
+                await _say(client, uid, event.chat_id, resp.strip()[:900])
         except Exception:
             log.exception("[interact] outgoing watch error")
 
     @client.on(events.NewMessage(incoming=True))
     async def _watch_incoming(event):
         try:
-            st = _active_for_chat(event.chat_id)
+            uid = await _own_id()
+            if uid is None:
+                return
+
+            cached = _ACTIVE.get(uid)
+            if cached and cached.get("on") and _is_expired(cached):
+                try:
+                    await _set_off(uid)
+                except Exception:
+                    log.exception("[interact] failed to persist expired state")
+                _ACTIVE.pop(uid, None)
+                return
+
+            st = _active_for_chat(uid, event.chat_id)
             if not st:
                 return
 
@@ -682,7 +751,7 @@ def register(client) -> None:
             low = text.lower()
             mentioned = ("جیزس" in text) or ("jesus" in low)
             reply_to = getattr(event.message, "reply_to_msg_id", None)
-            reply_to_jesus = bool(reply_to and _is_own(event.chat_id, reply_to))
+            reply_to_jesus = bool(reply_to and _is_own(uid, event.chat_id, reply_to))
             mode = st.get("mode") or "idle"
             target_id = st.get("target_id")
             should_reply = False
@@ -711,16 +780,17 @@ def register(client) -> None:
             # In idle mode (owner has not given any directive yet) Jesus must NOT
             # chat freely. It only asks the owner what to do.
             if mode == "idle":
-                await _say(client, event.chat_id, "می‌خوای چیکار کنم برات؟", reply_to=event.message.id)
+                await _say(client, uid, event.chat_id, "می‌خوای چیکار کنم برات؟", reply_to=event.message.id)
                 return
 
             mid = getattr(event.message, "id", None)
-            handled = _HANDLED.setdefault(event.chat_id, set())
+            scope = (uid, event.chat_id)
+            handled = _HANDLED.setdefault(scope, set())
             if mid in handled:
                 return
             handled.add(mid)
             if len(handled) > 500:
-                _HANDLED[event.chat_id] = set(list(handled)[-300:])
+                _HANDLED[scope] = set(list(handled)[-300:])
 
             await _jesus_reply(client, event, st, text)
         except Exception:

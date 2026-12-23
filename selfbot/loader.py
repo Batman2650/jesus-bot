@@ -12,7 +12,7 @@ log = logging.getLogger("selfbot.loader")
 PLUGIN_PKG = "selfbot.plugins"
 
 
-def load_plugins(client) -> list[str]:
+def load_plugins(client, owner_id: int | None = None) -> list[str]:
     loaded: list[str] = []
     pkg = importlib.import_module(PLUGIN_PKG)
     pkg_path = Path(pkg.__file__).parent
@@ -50,7 +50,10 @@ def load_plugins(client) -> list[str]:
         try:
             module = importlib.import_module(full_name)
             if hasattr(module, "register"):
-                module.register(client)
+                if name in ("jesus_interact", "jesus_ai"):
+                    module.register(client, owner_id=owner_id)
+                else:
+                    module.register(client)
                 loaded.append(name)
                 log.info("Plugin loaded: %s", name)
             else:
