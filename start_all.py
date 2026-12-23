@@ -868,6 +868,32 @@ def _git_pull_sync(branch):
         return False, '', ''
 
 
+async def _disconnect_all_clients(reason):
+    """Gracefully close every selfbot Telethon client before a restart.
+
+    Two connections using the same session key at the same moment make Telegram
+    answer with AuthKeyDuplicatedError and kill the session for good. That is
+    what made sessions look 'randomly revoked' after auto-update/systemd
+    restarts, so we disconnect + pause briefly before re-exec/exit.
+    """
+    try:
+        import selfbot.manager as _sm
+        for _uid, _c in list(getattr(_sm, 'ACTIVE_CLIENTS', {}).items()):
+            try:
+                await _c.disconnect()
+            except Exception:
+                pass
+        for _t in list(getattr(_sm, 'WATCHDOG_TASKS', {}).values()):
+            try:
+                _t.cancel()
+            except Exception:
+                pass
+        log.warning(f'[SHUTDOWN] disconnected all selfbot clients ({reason}) — prevents AuthKeyDuplicated')
+    except Exception as _e:
+        log.debug(f'[SHUTDOWN] cleanup skipped: {_e}')
+    await asyncio.sleep(5)
+
+
 async def _auto_update_loop():
     '''No-sudo updater: safely fetch, validate, install dependencies and re-exec this process.'''
     if (os.getenv('AUTO_UPDATE', '1') or '1').strip().lower() in ('0', 'false', 'no', 'off'):
@@ -948,6 +974,7 @@ async def _auto_update_loop():
                         continue
 
                 log.warning('[AUTO-UPDATE] validation and dependencies succeeded; re-executing the bot without sudo or systemd.')
+                await _disconnect_all_clients('auto-update execv')
                 os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
         except asyncio.CancelledError:
             raise
@@ -979,6 +1006,29 @@ async def run_all():
     # old build stays live. So the web server is started before any DB work.
     _web_task = asyncio.create_task(start_web_server_guarded())
     await asyncio.sleep(0.3)
+
+    # Graceful SIGTERM: disconnect Telethon clients before exiting so a systemd
+    # restart does not overlap old+new connections for the same session string
+    # (Telegram answers that overlap with AuthKeyDuplicatedError and kills the
+    # session permanently — this was the cause of 'sessions randomly revoked').
+    try:
+        import signal as _signal
+        _loop = asyncio.get_running_loop()
+        _stop_evt = asyncio.Event()
+        for _sig in (_signal.SIGTERM, _signal.SIGINT):
+            try:
+                _loop.add_signal_handler(_sig, _stop_evt.set)
+            except Exception:
+                pass
+
+        async def _sigterm_cleanup():
+            await _stop_evt.wait()
+            log.warning('[SHUTDOWN] termination signal received')
+            await _disconnect_all_clients('SIGTERM')
+            os._exit(0)
+        asyncio.create_task(_sigterm_cleanup())
+    except Exception as _sig_e:
+        log.debug(f'[SHUTDOWN] signal handler install failed: {_sig_e}')
 
     log.info("Connecting to database...")
     # Self-heal a broken DNS entry for the DB host before trying to connect.

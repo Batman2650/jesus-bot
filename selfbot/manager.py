@@ -110,6 +110,8 @@ WATCHDOG_TASKS = {}
 _PROBE_FAILS = {}    # user_id -> consecutive liveness probe failures
 _OWNED_BLOCKED = {}  # user_id -> consecutive "owned elsewhere" cycles
 _START_LOCKS = {}    # user_id -> asyncio.Lock (prevents concurrent start)
+_INVALID_RETRY_AT = {}   # user_id -> next epoch time to re-try a flagged session
+_ADMIN_RETRY_AT = [0.0]  # admin start backoff after a failed attempt (mutable cell)
 _LAST_ACTIVE_CACHE = {"list": [], "ts": 0.0}  # survives DB hiccups
 
 
@@ -280,15 +282,10 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
         await stop_user_client(user_id)
     if not session_string:
         LAST_START_ERRORS[user_id] = "سشن خالی است (دوباره «✨ ساخت سلف» را انجام دهید)"
-        log.warning(f"Skip starting selfbot for user {user_id}: empty session (user must re-login)")
-        try:
-            from bot.database import mark_session_invalid as _msi, is_session_invalid as _isi2
-            _was = await _isi2(user_id)
-            await _msi(user_id, "empty_session")
-            if not _was:
-                await _notify_session_revoked(user_id)
-        except Exception:
-            pass
+        log.warning(f"Skip starting selfbot for user {user_id}: empty session (will retry next cycle)")
+        # Do NOT flag the session as permanently invalid: an empty value here can
+        # also mean a transient DB read / decrypt hiccup, and a permanent flag
+        # forced users to re-login for no reason.
         return
     # Banned users never get a client — enforced here so a stale DB row / panel
     # toggle can't resurrect a banned selfbot.
@@ -300,16 +297,22 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
             return
     except Exception:
         pass
-    # Skip users already flagged as requiring re-login — avoids retry spam and
-    # wasted Telegram auth calls every manager_loop cycle.
+    # Users flagged invalid are retried every 15 min (gentle, no Telegram spam)
+    # so a session that was only falsely flagged after a network outage heals
+    # itself and the user never needs to re-login.
     try:
         from bot.database import is_session_invalid as _isi
         # The admin selfbot uses SESSION_STRING from env, not the DB row, so a
         # stale 'invalid' flag on the admin row must never block it.
         if user_id != ADMIN_ID and await _isi(user_id):
-            LAST_START_ERRORS[user_id] = "سشن باطل — از منوی «✨ ساخت سلف» دوباره لاگین کن"
-            log.info(f"Skip starting selfbot for user {user_id}: session flagged invalid")
-            return
+            _now = _time.time()
+            _due = _INVALID_RETRY_AT.get(user_id, 0)
+            if _now < _due:
+                LAST_START_ERRORS[user_id] = "سشن باطل — از منوی «✨ ساخت سلف» دوباره لاگین کن"
+                log.info(f"Skip starting selfbot for user {user_id}: session flagged invalid (retry in {int(_due-_now)}s)")
+                return
+            _INVALID_RETRY_AT[user_id] = _now + 900
+            log.warning(f"[SELF-HEAL] retrying flagged-invalid session for {user_id} to auto-clear a false flag")
     except Exception:
         pass
     try:
@@ -384,16 +387,11 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
                 "• کلید ENCRYPTION_KEY عوض شده و سشن قابل رمزگشایی نیست\n\n"
                 "راه‌حل: از منوی «✨ ساخت سلف» دوباره لاگین کن."
             )
-            log.error(f"[START] all 3 retries failed for {user_id} — session truly revoked")
-            # Mark as invalid so we don't spam Telegram on every cycle.
-            try:
-                from bot.database import mark_session_invalid as _msi, is_session_invalid as _isi2
-                _was = await _isi2(user_id)
-                await _msi(user_id, "revoked_after_3_retries")
-                if not _was:
-                    await _notify_session_revoked(user_id)
-            except Exception:
-                pass
+            log.error(f"[START] all 3 EOFError retries failed for {user_id} — transient, will retry later")
+            # EOFError is a transport/network failure, NOT proof that Telegram
+            # revoked the key. Marking the session invalid here is what caused
+            # valid sessions to be flagged as dead after network hiccups.
+            _INVALID_RETRY_AT[user_id] = _time.time() + 300
             try:
                 from bot.database import release_selfbot as _rel
                 await _rel(user_id, HOST_ID)
@@ -603,7 +601,7 @@ async def manager_loop():
                 else:
                     # If a supervisor owns the admin client, let it reconnect
                     # in place — do NOT spawn a second connection.
-                    if admin_client is None:
+                    if admin_client is None and _time.time() >= _ADMIN_RETRY_AT[0]:
                         log.info("Starting admin client...")
                         # Bound the connect attempt: a blocked Telegram network
                         # (Iran without TG_PROXY) used to hang this loop forever,
@@ -624,6 +622,29 @@ async def manager_loop():
                         except Exception as _adm_e:
                             LAST_START_ERRORS[ADMIN_ID] = f"{type(_adm_e).__name__}: {str(_adm_e)[:140]}"
                             log.error(f"[ADMIN] start failed: {type(_adm_e).__name__}: {_adm_e}")
+                        # If the env SESSION_STRING was rejected, a fresher session may
+                        # exist in the DB (saved from the last panel login). Trying it
+                        # recovers the admin selfbot without a manual re-login.
+                        if ADMIN_ID not in ACTIVE_CLIENTS:
+                            _admin_err = str(LAST_START_ERRORS.get(ADMIN_ID) or "")
+                            if any(k in _admin_err for k in ("SessionNotAuthorized", "not authorized", "returned no user", "revoked")):
+                                try:
+                                    from bot.database import get_decrypted_session as _gds_admin
+                                    _db_admin_session = await _gds_admin(ADMIN_ID)
+                                except Exception:
+                                    _db_admin_session = None
+                                if _db_admin_session and _db_admin_session != config.SESSION_STRING:
+                                    log.warning("[ADMIN] env SESSION_STRING rejected; trying DB-stored session")
+                                    try:
+                                        await asyncio.wait_for(
+                                            start_user_client(ADMIN_ID, _db_admin_session),
+                                            timeout=90,
+                                        )
+                                    except Exception as _adm_e2:
+                                        log.error(f"[ADMIN] DB session start failed: {type(_adm_e2).__name__}: {_adm_e2}")
+                        if ADMIN_ID not in ACTIVE_CLIENTS:
+                            # Don't hammer Telegram every 15s with a dead session.
+                            _ADMIN_RETRY_AT[0] = _time.time() + 300
                     
             # 2. Only selfonly/all hosts may launch customer selfbots.
             # The manage host keeps the admin client but never starts user sessions.
