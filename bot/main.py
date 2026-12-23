@@ -80,6 +80,44 @@ if _tg_proxy:
 else:
     bot = Bot(token=BOT_TOKEN)
 
+# Which proxy the CURRENT aiogram session was built with. The auto-proxy
+# refresh loop can pick a different proxy at runtime (or drop a dead one),
+# so polling must be able to rebuild the session instead of being stuck on
+# the proxy chosen at import time forever.
+_BOT_PROXY_USED = _tg_proxy
+
+
+async def _refresh_bot_proxy() -> bool:
+    """Rebuild bot.session if TG_PROXY changed since it was created.
+
+    Returns True when the session was replaced.
+    """
+    global _BOT_PROXY_USED
+    try:
+        cur = (_os.getenv("TG_PROXY", "") or "").strip() or None
+    except Exception:
+        cur = None
+    if cur == _BOT_PROXY_USED:
+        return False
+    logging.warning(f"[BOT] TG_PROXY changed ({_BOT_PROXY_USED!r} -> {cur!r}); rebuilding aiogram session")
+    old = getattr(bot, "session", None)
+    try:
+        if cur:
+            new_session = _AioSession(proxy=cur, timeout=60)
+        else:
+            new_session = _AioSession(timeout=60)
+        bot.session = new_session
+        _BOT_PROXY_USED = cur
+        if old is not None:
+            try:
+                await old.close()
+            except Exception:
+                pass
+        return True
+    except Exception as e:
+        logging.error(f"[BOT] session rebuild failed: {type(e).__name__}: {e}")
+        return False
+
 dp = Dispatcher()
 
 # ────────────────────────────────────────────────────────────────────
@@ -4345,12 +4383,21 @@ async def main():
     _wait = 5
     while True:
         try:
+            await _refresh_bot_proxy()
+        except Exception:
+            pass
+        try:
             await dp.start_polling(bot)
             _wait = 5
         except KeyboardInterrupt:
             raise
         except Exception as _e:
             logging.error(f"[POLL] polling failed: {type(_e).__name__}: {_e}. Retry in {_wait}s")
+            try:
+                from selfbot.auto_proxy import ensure_proxy_env as _ensure_proxy
+                await _ensure_proxy()
+            except Exception:
+                pass
             await asyncio.sleep(_wait)
             _wait = min(60, _wait * 2)
 

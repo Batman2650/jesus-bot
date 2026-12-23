@@ -816,7 +816,26 @@ def _git_pull_sync(branch):
             capture_output=True, text=True, timeout=30, check=True, cwd=project_root,
         ).stdout
         if status.strip():
-            raise RuntimeError('Tracked files have local changes; refusing automatic update.')
+            # Tracked local edits used to freeze the host on an old revision
+            # forever. Back them up to an untracked patch file and continue:
+            # keeping the bot updated matters more than preserving in-place
+            # edits that were never pushed.
+            try:
+                _diff = subprocess.run(
+                    ['git', 'diff', 'HEAD'], capture_output=True, text=True,
+                    timeout=30, check=True, cwd=project_root,
+                ).stdout
+                _stamp = __import__('time').strftime('%Y%m%d-%H%M%S')
+                _backup = os.path.join(project_root, f'local_changes_{_stamp}.patch')
+                with open(_backup, 'w', encoding='utf-8', errors='replace') as _fh:
+                    _fh.write(_diff or '')
+                log.warning('[AUTO-UPDATE] backed up tracked local changes to %s', _backup)
+                subprocess.run(
+                    ['git', 'checkout', '--', '.'], capture_output=True, text=True,
+                    timeout=30, check=True, cwd=project_root,
+                )
+            except Exception as _le:
+                raise RuntimeError('Tracked files have local changes and backup failed: %s' % _le)
         before = subprocess.run(
             ['git', 'rev-parse', 'HEAD'], capture_output=True, text=True,
             timeout=30, check=True, cwd=project_root,
@@ -1065,6 +1084,13 @@ async def run_all():
                 log.warning("Polling lock acquired — this replica is the active poller.")
             try:
                 await bot.delete_webhook(drop_pending_updates=True)
+            except Exception:
+                pass
+            # If auto_proxy picked a different proxy after the bot session was
+            # built, rebuild the aiogram session before polling again.
+            try:
+                from bot.main import _refresh_bot_proxy as _refresh_bp
+                await _refresh_bp()
             except Exception:
                 pass
             try:

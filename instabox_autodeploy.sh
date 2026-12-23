@@ -61,15 +61,19 @@ run_update() {
   exec 9>"/tmp/jesus-autodeploy.lock"
   flock -n 9 || { log "Another deployment is already running; skipping this tick."; return 0; }
   cd "$APP_DIR"
-  # Only TRACKED modifications must block an update. Untracked runtime junk
-  # (logs, session files, downloads, state files) must never freeze the host
-  # on an old revision — same rule the in-process updater already uses.
-  [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "Host checkout has tracked local changes; refusing to overwrite them."
+  # Only TRACKED modifications matter. Untracked runtime junk must never
+  # freeze the host. Tracked local edits are backed up to a patch file and
+  # discarded instead of blocking updates forever.
+  if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    local stamp backup
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    backup="$APP_DIR/local_changes_${stamp}.patch"
+    git -C "$APP_DIR" diff HEAD > "$backup" 2>/dev/null || true
+    log "Backed up tracked local changes to $backup and discarding them."
+    git -C "$APP_DIR" reset --hard HEAD || die "Could not discard tracked local changes."
+  fi
   current_branch="$(git branch --show-current)"
   [[ "$current_branch" == "$BRANCH" ]] || die "Checkout is on '$current_branch', expected '$BRANCH'."
-  if ! git diff --quiet || ! git diff --cached --quiet; then
-    die "Tracked local changes exist; refusing to overwrite them."
-  fi
   log "Fetching origin/$BRANCH"
   git fetch --prune origin "$BRANCH"
   old_head="$(git rev-parse HEAD)"
