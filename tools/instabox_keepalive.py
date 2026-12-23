@@ -44,6 +44,12 @@ API = (os.getenv("INSTABOX_API_URL") or "https://api.instabox.sh").rstrip("/")
 KEY = (os.getenv("INSTABOX_API_KEY") or "").strip()
 MID = (os.getenv("INSTABOX_MACHINE_ID") or "").strip()
 ROTATE_AFTER_MIN = int(os.getenv("ROTATE_AFTER_MIN", "465"))
+# Safety margin in minutes: rotate this long BEFORE the machine's runtime cap.
+# Free boxes cap a run at 120 min (growing to 480) and a runtime pause triggers a
+# 5-20 min cooldown during which every wake path fails - the bot goes dark.
+# Rotating (suspend->resume) resets the run timer with NO cooldown and keeps the
+# running processes, so we stay far away from the cap.
+ROTATE_SAFETY_MIN = int(os.getenv("ROTATE_SAFETY_MIN", "75"))
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "600"))
 RUN_ONCE = (os.getenv("RUN_ONCE", "") or "").strip().lower() in ("1", "true", "yes", "on")
 STATE_FILE = os.getenv("STATE_FILE") or "/tmp/instabox_keepalive_state.json"
@@ -206,6 +212,27 @@ def _wait_operation(op, timeout=120):
     log("operation %s still running after %ss" % (op_id, timeout))
 
 
+def _rotate_threshold(machine):
+    """Minutes of uptime after which we rotate (suspend->resume).
+
+    The machine's real runtime cap (maxRunMinutes) is authoritative: on the free
+    plan it starts at 120 min and grows with use up to 480. Rotating a margin
+    BEFORE that cap avoids the runtime pause + its 5-20 min cooldown. GitHub
+    scheduled workflows can be delayed by tens of minutes, so the margin is
+    deliberately large (ROTATE_SAFETY_MIN, default 75).
+    """
+    try:
+        max_run = int(machine.get("maxRunMinutes"))
+    except Exception:
+        max_run = 0
+    if max_run > 0:
+        return max(30, max_run - max(5, ROTATE_SAFETY_MIN))
+    # Fallback when the field is missing (older API): explicit env or old default.
+    if ROTATE_AFTER_MIN and ROTATE_AFTER_MIN > 0 and ROTATE_AFTER_MIN < 400:
+        return ROTATE_AFTER_MIN
+    return 465
+
+
 def _rotate(state):
     log("rotating: suspend -> resume (resets the 8 h run counter, keeps memory)")
     op = _post("/v1/machines/%s/suspend" % MID)
@@ -282,9 +309,10 @@ def tick():
         return
 
     elapsed_min = (_dt.datetime.now(_dt.timezone.utc) - started).total_seconds() / 60.0
-    log("uptime ~%.0f min (hard stop at 480, rotate at %s)" % (elapsed_min, ROTATE_AFTER_MIN))
+    threshold = _rotate_threshold(machine)
+    log("uptime ~%.0f min (runtime cap %s, rotate at %s)" % (elapsed_min, machine.get("maxRunMinutes"), threshold))
 
-    if elapsed_min >= ROTATE_AFTER_MIN:
+    if elapsed_min >= threshold:
         _rotate(state)
         return
 

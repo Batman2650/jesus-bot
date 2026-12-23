@@ -36,7 +36,10 @@ jobs:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
           RUN_ONCE: "1"
-          ROTATE_AFTER_MIN: "450"
+          # Rotate a margin before the machine's real maxRunMinutes (free plan:
+          # 120 min cap, 5-20 min cooldown if it is hit). GitHub cron can be
+          # delayed tens of minutes, so keep a large safety margin.
+          ROTATE_SAFETY_MIN: "75"
           STATE_FILE: instabox_keepalive_state.json
         run: python tools/instabox_keepalive.py
       - name: Save keeper state
