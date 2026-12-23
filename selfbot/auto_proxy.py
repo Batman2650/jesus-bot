@@ -34,6 +34,14 @@ CANDIDATE_PROXIES = [
     "http://127.0.0.1:2080",
     "socks5://127.0.0.1:10808",
     "socks5://127.0.0.1:12335",
+    # Extra common local clients (v2rayN / Hiddify / Clash / Nekoray)
+    "socks5://127.0.0.1:1080",
+    "http://127.0.0.1:1087",
+    "http://127.0.0.1:8889",
+    "socks5://127.0.0.1:7891",
+    "http://127.0.0.1:7897",
+    "socks5://127.0.0.1:2333",
+    "http://127.0.0.1:12333",
 ]
 CANDIDATE_PROXIES = [p for p in CANDIDATE_PROXIES if p and _is_valid_proxy_url(p)]
 
@@ -130,10 +138,24 @@ async def ensure_proxy_env(force: bool = False) -> str | None:
         current = ""
         os.environ.pop("TG_PROXY", None)
     if current and not force:
-        return current or None
+        # Verify the configured proxy actually reaches Telegram. A stale entry
+        # (e.g. a local client that is no longer running) would otherwise keep
+        # every Telegram call failing forever with no visible reason.
+        try:
+            ok = await _http_proxy_works(current)
+        except Exception:
+            ok = False
+        if ok:
+            return current
+        log.warning("[auto_proxy] configured TG_PROXY %s is not working; probing alternatives", current)
+        force = True
     best = await detect_best_proxy()
     if best:
         os.environ["TG_PROXY"] = best
+    elif current:
+        # Configured proxy is dead and no alternative was found. Drop it so the
+        # bot falls back to the direct path instead of retrying a dead endpoint.
+        os.environ.pop("TG_PROXY", None)
     return best
 
 
@@ -141,12 +163,9 @@ async def proxy_refresh_loop(interval_seconds: int = 600):
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            # Re-evaluate: keep using a local proxy if one is available.
-            if os.getenv("TG_PROXY"):
-                continue
-            found = await detect_best_proxy()
-            if found:
-                os.environ["TG_PROXY"] = found
+            # Re-evaluate on every tick: a previously working local proxy may
+            # have gone away, and a new one may have appeared.
+            await ensure_proxy_env(force=False)
         except asyncio.CancelledError:
             raise
         except Exception as e:

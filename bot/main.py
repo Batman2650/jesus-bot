@@ -4340,7 +4340,19 @@ async def process_date_input(message: Message):
 
 async def main():
     print("[OK] Jesus Self Manager is running...")
-    await dp.start_polling(bot)
+    # Network hiccups (api.telegram.org unreachable through a stale proxy at boot)
+    # must NOT kill the process: retry until Telegram is reachable.
+    _wait = 5
+    while True:
+        try:
+            await dp.start_polling(bot)
+            _wait = 5
+        except KeyboardInterrupt:
+            raise
+        except Exception as _e:
+            logging.error(f"[POLL] polling failed: {type(_e).__name__}: {_e}. Retry in {_wait}s")
+            await asyncio.sleep(_wait)
+            _wait = min(60, _wait * 2)
 
 if __name__ == "__main__":
     try:

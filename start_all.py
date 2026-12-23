@@ -301,21 +301,36 @@ except Exception as _bot_import_err:
     async def osint_processor(): raise RuntimeError(f"bot import failed: {_BOT_IMPORT_ERROR}")
 
 # Management bot is optional: selfonly hosts (2nd shard) run without BOT_TOKEN.
-try:
-    from bot.main import dp, bot
-    _mgmt_bot = bot
-    HAS_MGMT = True
-except Exception as _e:
-    dp = None
-    bot = None
-    _mgmt_bot = None
-    HAS_MGMT = False
-    import traceback as _tb
-    _MGMT_IMPORT_ERROR = f"{type(_e).__name__}: {_e}\n" + _tb.format_exc(limit=8)
-    import logging as _lg
-    _lg.getLogger("start_all").warning(f"Management bot unavailable (selfonly mode ok): {_MGMT_IMPORT_ERROR}")
-else:
-    _MGMT_IMPORT_ERROR = None
+# Imported LAZILY (see _load_mgmt_bot) so auto-proxy detection can set
+# TG_PROXY first — bot.main builds its aiogram session at import time, so
+# importing it before the proxy is known left the bot on the blocked direct path.
+dp = None
+bot = None
+_mgmt_bot = None
+HAS_MGMT = False
+_MGMT_IMPORT_ERROR = None
+
+
+def _load_mgmt_bot():
+    global dp, bot, _mgmt_bot, HAS_MGMT, _MGMT_IMPORT_ERROR
+    if HAS_MGMT or _MGMT_IMPORT_ERROR:
+        return HAS_MGMT
+    try:
+        from bot.main import dp as _dp, bot as _bot
+        dp = _dp
+        bot = _bot
+        _mgmt_bot = _bot
+        HAS_MGMT = True
+        _MGMT_IMPORT_ERROR = None
+    except Exception as _e:
+        dp = None
+        bot = None
+        _mgmt_bot = None
+        HAS_MGMT = False
+        import traceback as _tb
+        _MGMT_IMPORT_ERROR = f"{type(_e).__name__}: {_e}\n" + _tb.format_exc(limit=8)
+        log.warning(f"Management bot unavailable (selfonly mode ok): {_MGMT_IMPORT_ERROR}")
+    return HAS_MGMT
 
 import datetime
 
@@ -697,8 +712,12 @@ async def start_web_server():
         try:
             payload["checks"]["mgmt_bot"] = {"ok": bool(HAS_MGMT)}
             if not HAS_MGMT:
-                payload["checks"]["mgmt_bot"]["error"] = _MGMT_IMPORT_ERROR
-                payload["status"] = "degraded"
+                if _MGMT_IMPORT_ERROR:
+                    payload["checks"]["mgmt_bot"]["error"] = _MGMT_IMPORT_ERROR
+                    payload["status"] = "degraded"
+                else:
+                    # Lazy import has not run yet (startup in progress).
+                    payload["checks"]["mgmt_bot"]["pending"] = True
         except Exception:
             pass
         try:
@@ -982,6 +1001,10 @@ async def run_all():
         asyncio.create_task(proxy_refresh_loop(600))
     except Exception as e:
         log.warning(f"Auto-proxy detection failed: {e}")
+
+    # NOW import the management bot (after TG_PROXY is resolved) so its
+    # aiogram session is built with the working proxy.
+    _load_mgmt_bot()
 
     log.info("Starting Management Bot and Selfbot...")
     if ROLE in ("all", "manage"):

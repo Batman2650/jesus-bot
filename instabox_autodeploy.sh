@@ -61,7 +61,10 @@ run_update() {
   exec 9>"/tmp/jesus-autodeploy.lock"
   flock -n 9 || { log "Another deployment is already running; skipping this tick."; return 0; }
   cd "$APP_DIR"
-  [[ -z "$(git status --porcelain)" ]] || die "Host checkout has local or untracked changes; refusing to overwrite them."
+  # Only TRACKED modifications must block an update. Untracked runtime junk
+  # (logs, session files, downloads, state files) must never freeze the host
+  # on an old revision — same rule the in-process updater already uses.
+  [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "Host checkout has tracked local changes; refusing to overwrite them."
   current_branch="$(git branch --show-current)"
   [[ "$current_branch" == "$BRANCH" ]] || die "Checkout is on '$current_branch', expected '$BRANCH'."
   if ! git diff --quiet || ! git diff --cached --quiet; then
