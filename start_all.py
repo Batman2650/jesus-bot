@@ -1200,11 +1200,15 @@ async def run_all():
     # inline mode), and its callback queries must be handled on the same host.
     try:
         from bot.inline_bot import start_premium_inline_bot
-        if (_os.getenv("PREMIUM_BOT_TOKEN") or "").strip():
-            log.warning(
-                "Starting dedicated premium bot (@%s)",
-                (_os.getenv("PREMIUM_BOT_USERNAME") or "?")
-            )
+        try:
+            from bot.premium_emoji import prem_token as _pt, prem_user as _pu
+            _has_prem = bool(_pt())
+            _prem_u = _pu()
+        except Exception:
+            _has_prem = bool((_os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
+            _prem_u = _os.getenv("PREMIUM_BOT_USERNAME") or "?"
+        if _has_prem:
+            log.warning("Starting dedicated premium bot (@%s)", _prem_u)
             tasks.append(safe_loop(start_premium_inline_bot, "premium_inline_bot"))
         else:
             log.info("No PREMIUM_BOT_TOKEN — premium panel uses main bot.")

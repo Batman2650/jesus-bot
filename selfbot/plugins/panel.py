@@ -23,23 +23,12 @@ def register(client) -> None:
     async def panel_cmd(event: events.NewMessage.Event) -> None:
         # Prefer the dedicated Premium-owned bot when configured so the panel
         # can carry real custom-emoji entities (sent as a DIRECT message).
-        _prem_tok = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
-        _prem_user = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
-        if not (_prem_tok and _prem_user):
-            # Fallback: read directly from the project .env file (the selfbot
-            # process may have been started before the secret was added).
-            try:
-                from pathlib import Path
-                _envp = Path(__file__).resolve().parents[2] / ".env"
-                if _envp.is_file():
-                    for _line in _envp.read_text(encoding="utf-8", errors="ignore").splitlines():
-                        _line = _line.strip()
-                        if _line.startswith("PREMIUM_BOT_TOKEN="):
-                            _prem_tok = _line.split("=", 1)[1].strip().strip('"').strip("'")
-                        elif _line.startswith("PREMIUM_BOT_USERNAME="):
-                            _prem_user = _line.split("=", 1)[1].strip().strip('"').strip("'").lstrip("@")
-            except Exception:
-                pass
+        try:
+            from bot.premium_emoji import prem_token as _pt, prem_user as _pu
+            _prem_tok, _prem_user = _pt(), _pu()
+        except Exception:
+            _prem_tok = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
+            _prem_user = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
         if _prem_tok and _prem_user:
             _bot_user = _prem_user
         else:

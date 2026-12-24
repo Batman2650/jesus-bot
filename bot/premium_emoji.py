@@ -99,8 +99,20 @@ for _k, (_fb, _cid) in _MAP.items():
     _CHAR_TO_ID[_fb] = _cid
 
 
+_DEFAULT_PREM_TOKEN = "9051258643:AAF1alCB-_IIw-HKwG3RqHX4jUHvU1454fQ"
+_DEFAULT_PREM_USER = "helperJesusSelfbot"
+
+
+def prem_token() -> str:
+    return (os.getenv("PREMIUM_BOT_TOKEN") or "").strip() or _DEFAULT_PREM_TOKEN
+
+
+def prem_user() -> str:
+    return ((os.getenv("PREMIUM_BOT_USERNAME") or "").strip() or _DEFAULT_PREM_USER).lstrip("@")
+
+
 def enabled() -> bool:
-    return bool((os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
+    return bool(prem_token())
 
 
 def icon(key: str):

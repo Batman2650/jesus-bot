@@ -109,7 +109,12 @@ async def handle_premium_inline(query: InlineQuery) -> bool:
 
 def build_premium_inline_dispatcher() -> Dispatcher | None:
     """Return a Dispatcher with the premium-inline and secure-chat handlers."""
-    if not (os.getenv("PREMIUM_BOT_TOKEN") or "").strip():
+    try:
+        from bot.premium_emoji import prem_token as _pt
+        _has = bool(_pt())
+    except Exception:
+        _has = bool((os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
+    if not _has:
         return None
     dp2 = Dispatcher()
 
@@ -191,10 +196,15 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
 
 async def start_premium_inline_bot(delete_webhook: bool = True) -> None:
     """Start the premium-inline bot polling loop. No-op if PREMIUM_BOT_TOKEN unset."""
-    token = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
+    try:
+        from bot.premium_emoji import prem_token as _pt, prem_user as _pu
+        token = _pt()
+        username = _pu() or "(unknown)"
+    except Exception:
+        token = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
+        username = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip() or "(unknown)"
     if not token:
         return
-    username = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip() or "(unknown)"
     dp2 = build_premium_inline_dispatcher()
     if dp2 is None:
         return
