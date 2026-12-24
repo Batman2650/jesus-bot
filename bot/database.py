@@ -363,6 +363,14 @@ async def init_db():
                 )
             ''')
             await conn.execute('''
+                CREATE TABLE IF NOT EXISTS jesus_notes (
+                    id SERIAL PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    text TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            await conn.execute('''
                 CREATE TABLE IF NOT EXISTS premium_emoji_map (
                     user_id BIGINT NOT NULL,
                     trigger TEXT NOT NULL,
@@ -1405,6 +1413,59 @@ async def clear_curses(user_id):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('DELETE FROM curses WHERE user_id = $1', user_id)
+
+
+# ── Jesus permanent notes (long-term memory) ──
+async def add_jesus_note(user_id, text):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            'INSERT INTO jesus_notes (user_id, text) VALUES ($1, $2)',
+            user_id, text,
+        )
+
+
+async def get_jesus_notes(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            'SELECT id, text, created_at FROM jesus_notes WHERE user_id = $1 ORDER BY id ASC',
+            user_id,
+        )
+        return [dict(r) for r in rows]
+
+
+async def delete_jesus_note(user_id, note_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        status = await conn.execute(
+            'DELETE FROM jesus_notes WHERE user_id = $1 AND id = $2',
+            user_id, note_id,
+        )
+        try:
+            return int(str(status).split()[-1]) > 0
+        except Exception:
+            return False
+
+
+async def delete_jesus_note_by_index(user_id, index):
+    """Delete the N-th note (1-based, ordered by id) for this user."""
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT id FROM jesus_notes WHERE user_id = $1 ORDER BY id ASC OFFSET $2 LIMIT 1',
+            user_id, max(0, int(index) - 1),
+        )
+        if not row:
+            return False
+        status = await conn.execute(
+            'DELETE FROM jesus_notes WHERE user_id = $1 AND id = $2',
+            user_id, row['id'],
+        )
+        try:
+            return int(str(status).split()[-1]) > 0
+        except Exception:
+            return False
 
 
 

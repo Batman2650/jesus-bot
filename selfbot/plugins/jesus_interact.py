@@ -367,6 +367,15 @@ async def _jesus_reply(client, event, st, text):
             + owner_note
         )
 
+        # Inject permanent notes so Jesus follows the owner's saved rules in chat.
+        try:
+            from bot.database import get_jesus_notes
+            _notes = await get_jesus_notes(st.get("owner_id"))
+            if _notes:
+                _nt = "\n\n[یادداشت‌های دائمی صاحب سلف — همیشه رعایت کن]\n" + "\n".join(f"• {n['text']}" for n in _notes[:50])
+                prompt += _nt
+        except Exception:
+            pass
         resp = await _jai.get_ai_response(prompt, system=_build_system(st))
         if not resp or resp.startswith("❌"):
             return
@@ -406,6 +415,13 @@ async def _fight_first_attack(client, event, st, owner_text):
             f"[پیام آخر هدف «{tname}»]\n{(target_msg.raw_text or '')[:300]}\n\n"
             "همین حالا یک پاسخ تند و کوتاه به این پیام بده."
         )
+        try:
+            from bot.database import get_jesus_notes
+            _notes = await get_jesus_notes(st.get("owner_id"))
+            if _notes:
+                prompt += "\n\n[یادداشت‌های دائمی صاحب سلف — رعایت کن]\n" + "\n".join(f"• {n['text']}" for n in _notes[:50])
+        except Exception:
+            pass
         resp = await _jai.get_ai_response(prompt, system=_build_system(st))
         if not resp or resp.startswith("❌"):
             return

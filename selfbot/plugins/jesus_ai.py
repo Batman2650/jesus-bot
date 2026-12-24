@@ -1274,7 +1274,19 @@ def register(client, owner_id: int | None = None) -> None:
         except Exception as _pe:
             print(f"[AI] could not load persisted persona for uid={owner_uid}: {_pe}")
         _persona_text = _persona_override(owner_uid)
-        full_prompt = f"{_persona_text}{date_prefix}{memory_text}User Question: {prompt}{context_text}"
+        # ── Permanent notes injected into every prompt ──
+        _notes_text = ""
+        try:
+            from bot.database import get_jesus_notes
+            _notes = await get_jesus_notes(owner_uid)
+            if _notes:
+                _nl = ["[یادداشت‌های دائمی صاحب سلف — همیشه به خاطر داشته باش و رعایت کن]"]
+                for _n in _notes[:50]:
+                    _nl.append(f"• {_n['text']}")
+                _notes_text = "\n".join(_nl) + "\n\n"
+        except Exception as _ne:
+            print(f"[AI] notes load failed: {_ne}")
+        full_prompt = f"{_persona_text}{date_prefix}{_notes_text}{memory_text}User Question: {prompt}{context_text}"
         if web_text:
             full_prompt += f"\n\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}"
 
@@ -1315,10 +1327,98 @@ def register(client, owner_id: int | None = None) -> None:
         # These belong to the Jesus-Interaction plugin, not to the AI chat.
         if prompt in ("روشن شو", "خاموش شو", "وضعیت"):
             return
+        # ── Permanent note commands ──
+        _low = prompt.lower()
+        _note_prefixes = (
+            "به خاطر داشته باش", "به خاطر بسپار", "یادت باشه", "یاد بگیر",
+            "یادداشت کن", "ثبت کن", "به یاد داشته باش", "حفظ کن",
+        )
+        _note_text = None
+        for _pf in _note_prefixes:
+            if prompt.startswith(_pf):
+                _note_text = prompt[len(_pf):].strip(" :،-—")
+                break
+        if _note_text is not None:
+            uid = await _resolve_owner_uid()
+            if not uid:
+                return
+            if not _note_text:
+                try:
+                    await event.edit("❌ بعد از دستور یادداشت، متن مورد نظرت رو بنویس. مثال:\n<code>.جیزس یادت باشه در جواب سلام بگو علیک</code>", parse_mode="html")
+                except Exception:
+                    pass
+                return
+            try:
+                from bot.database import add_jesus_note
+                await add_jesus_note(uid, _note_text[:2000])
+                await event.edit(f"✅ یادداشت دائمی ثبت شد:\n<blockquote>{_note_text[:500]}</blockquote>\n\nاز این به بعد جیزس همیشه این را به خاطر دارد.", parse_mode="html")
+            except Exception as _e:
+                try:
+                    await event.edit(f"❌ ذخیره یادداشت ناموفق: <code>{_e}</code>", parse_mode="html")
+                except Exception:
+                    pass
+            return
         try:
             await _handle_jesus(event, prompt, is_continuation=False)
         except Exception as e:
             print(f"[AI] cmd error: {type(e).__name__}: {e}")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}یادداشت\s+جیزس$|{_ep}یادداشت\s+ثبت\s+شده\s+برای\s+جیزس$|{_ep}یادداشت\s+های\s+جیزس$"))
+    async def jesus_notes_list_cmd(event: events.NewMessage.Event) -> None:
+        uid = await _resolve_owner_uid()
+        if not uid:
+            return
+        try:
+            from bot.database import get_jesus_notes
+            _notes = await get_jesus_notes(uid)
+        except Exception as _e:
+            try:
+                await event.edit(f"❌ خواندن یادداشت‌ها ناموفق: <code>{_e}</code>", parse_mode="html")
+            except Exception:
+                pass
+            return
+        if not _notes:
+            txt = (
+                "📝 <b>هیچ یادداشتی برای جیزس ثبت نشده.</b>\n\n"
+                "برای ثبت یادداشت دائمی:\n"
+                "<code>.جیزس یادت باشه [متن یادداشت]</code>\n"
+                "یا <code>.جیزس به خاطر داشته باش [متن]</code>"
+            )
+        else:
+            lines = [f"📝 <b>یادداشت‌های دائمی جیزس ({len(_notes)}):</b>\n"]
+            for i, n in enumerate(_notes, 1):
+                lines.append(f"{i}. <blockquote>{n['text'][:300]}</blockquote>")
+            lines.append("\n<b>حذف:</b> <code>.حذف یادداشت جیزس [شماره]</code>")
+            txt = "\n".join(lines)
+        try:
+            await event.edit(txt, parse_mode="html")
+        except Exception:
+            pass
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}حذف\s+یادداشت\s+جیزس(?:\s+(\d+))?$"))
+    async def jesus_notes_del_cmd(event: events.NewMessage.Event) -> None:
+        uid = await _resolve_owner_uid()
+        if not uid:
+            return
+        _arg = (event.pattern_match.group(1) or "").strip()
+        if not _arg.isdigit():
+            try:
+                await event.edit("❌ شماره یادداشت را بده. مثال: <code>.حذف یادداشت جیزس 1</code>\nبرای دیدن شماره‌ها: <code>.یادداشت جیزس</code>", parse_mode="html")
+            except Exception:
+                pass
+            return
+        try:
+            from bot.database import delete_jesus_note_by_index
+            _ok = await delete_jesus_note_by_index(uid, int(_arg))
+            if _ok:
+                await event.edit(f"✅ یادداشت شماره <b>{_arg}</b> از حافظه دائمی جیزس حذف شد.", parse_mode="html")
+            else:
+                await event.edit(f"❌ یادداشت شماره <b>{_arg}</b> پیدا نشد. لیست را با <code>.یادداشت جیزس</code> ببین.", parse_mode="html")
+        except Exception as _e:
+            try:
+                await event.edit(f"❌ حذف ناموفق: <code>{_e}</code>", parse_mode="html")
+            except Exception:
+                pass
 
     @client.on(events.NewMessage(outgoing=True))
     async def jesus_ai_reply(event: events.NewMessage.Event) -> None:
