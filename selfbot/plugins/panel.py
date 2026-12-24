@@ -77,6 +77,19 @@ def register(client) -> None:
             _uid = (await client.get_me()).id
             _sent = await _send_panel(event.chat_id, _uid, landing=True)
             if _sent:
+                # If we were in Saved Messages, the bot had to send the panel to
+                # the user's private chat with the premium bot. Tell the user
+                # where to look, then delete the .پنل command.
+                try:
+                    if int(event.chat_id) == int(_uid):
+                        _pu_hint = _prem_user or "helperJesusSelfBot"
+                        await event.edit(
+                            f"✅ پنل در چت خصوصی @{_pu_hint} ارسال شد. "
+                            f"برو همان‌جا و روی پیام پنل کار کن."
+                        )
+                        await asyncio.sleep(6)
+                except Exception:
+                    pass
                 await delete_task
                 return
         except Exception as _pe:
