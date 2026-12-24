@@ -250,8 +250,6 @@ async def start_premium_inline_bot(delete_webhook: bool = True) -> None:
         from bot.ssl_ctx import make_ssl_context as _msc
         _ctx = _msc()
         _kw = {"timeout": 30}
-        if _ctx is not None:
-            _kw["ssl"] = _ctx
         bot2 = Bot(token=token, session=_AS(**_kw))
     except Exception:
         bot2 = Bot(token=token)

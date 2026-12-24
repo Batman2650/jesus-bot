@@ -89,8 +89,9 @@ try:
 except Exception:
     _ssl_ctx = None
 _ai_kw = {"timeout": 60}
-if _ssl_ctx is not None:
-    _ai_kw["ssl"] = _ssl_ctx
+# NOTE: aiogram 3.x's AiohttpSession does NOT accept an `ssl` kwarg
+# (TypeError: BaseSession.__init__() got an unexpected keyword argument 'ssl').
+# ssl context is handled by bot/ssl_ctx patching create_default_context globally.
 if _tg_proxy:
     try:
         _ai_session = _AioSession(proxy=_tg_proxy, **_ai_kw)
@@ -130,8 +131,6 @@ async def _refresh_bot_proxy() -> bool:
         except Exception:
             _sc2 = None
         _kw2 = {"timeout": 60}
-        if _sc2 is not None:
-            _kw2["ssl"] = _sc2
         if cur:
             new_session = _AioSession(proxy=cur, **_kw2)
         else:
