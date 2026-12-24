@@ -97,7 +97,7 @@ async def _post_json(url: str, headers: dict, data: dict) -> dict | None:
                     return await resp.json()
                 if resp.status >= 400:
                     body = await resp.text()
-                    print(f"[AI] {url.split('/')[2]} HTTP {resp.status}: {body[:150]}")
+                    print(f"[AI] {url.split('/')[2]} HTTP {resp.status}: {body[:200]}")
                     return None
         except Exception as e:
             print(f"[AI] post {'proxy' if p else 'direct'} fail {url.split('/')[2]}: {type(e).__name__}")
@@ -943,6 +943,7 @@ async def get_ai_response(prompt: str, system: str | None = None) -> str:
     if OPENAI_API_KEY:
         providers.append(("openai", get_openai_response))
     print(f"[AI] providers with keys: {[n for n,_ in providers]}")
+    print(f"[AI] key counts: groq={len(GROQ_KEYS)}, gemini={len(GEMINI_KEYS)}, xai={len(XAI_KEYS)}, openai={len(OPENAI_KEYS)}")
     if not providers:
         res = await get_pollinations_response(prompt, sys_prompt)
         return res or "❌ هیچ کلید AI تنظیم نشده. از پنل یا .env کلید اضافه کن."
@@ -969,7 +970,10 @@ async def get_ai_response(prompt: str, system: str | None = None) -> str:
     res = await get_pollinations_response(prompt, sys_prompt)
     if res:
         return res
-    return "❌ متاسفانه در حال حاضر سرویس‌های هوش مصنوعی پاسخ ندادن. (ممکنه محدودیت درخواست باشه، چند دقیقه دیگه امتحان کن)"
+    _st = _LAST_HTTP_STATUS.get("status")
+    _detail = f" (آخرین وضعیت HTTP: {_st})" if _st else ""
+    return ("❌ متاسفانه در حال حاضر سرویس‌های هوش مصنوعی پاسخ ندادن. "
+            "(ممکنه محدودیت درخواست باشه، چند دقیقه دیگه امتحان کن)" + _detail)
 
 
 # ── Conversation memory (medium-term, per OWNER + CHAT) ─────────────
