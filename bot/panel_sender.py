@@ -63,9 +63,23 @@ def build_landing(uid: int):
 async def send_panel(chat_id: int, uid: int, landing: bool = True) -> bool:
     """Send the panel directly via the Premium bot. Returns True on success."""
     import os
+    from pathlib import Path
     token = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
     if not token:
+        try:
+            _envp = Path(__file__).resolve().parents[1] / ".env"
+            if _envp.is_file():
+                for _line in _envp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    _line = _line.strip()
+                    if _line.startswith("PREMIUM_BOT_TOKEN="):
+                        token = _line.split("=", 1)[1].strip().strip('"').strip("'")
+                        break
+        except Exception:
+            pass
+    if not token:
+        print("[PANEL] PREMIUM_BOT_TOKEN not set — falling back to inline query")
         return False
+    print(f"[PANEL] sending panel directly via premium bot (token ...{token[-6:]})")
     text, kb = build_landing(uid)
     try:
         text = _upgrade_html(text)
