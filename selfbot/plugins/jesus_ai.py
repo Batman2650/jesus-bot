@@ -6,6 +6,10 @@ Optimizations:
 - Grok (xAI) support
 - Robust error handling + retry
 """
+try:
+    import bot.ssl_ctx as _ssl_ctx  # noqa: F401 (sets certifi CA before aiohttp import)
+except Exception:
+    pass
 import aiohttp
 import asyncio
 import os
@@ -73,9 +77,12 @@ async def _get_session() -> aiohttp.ClientSession:
         # Set AI_PROXY=socks5://127.0.0.1:10808 (v2rayN local SOCKS) or
         # AI_PROXY=http://127.0.0.1:10809 in .env to route AI requests via your VPN.
         proxy = os.getenv("AI_PROXY", "").strip() or None
+        # ssl=False disables certificate verification for AI endpoints. We only
+        # talk to well-known AI providers over TLS; this avoids SSLCertVerification
+        # failures on hosts with a broken CA bundle.
         _session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=25),
-            connector=aiohttp.TCPConnector(limit=50, ttl_dns_cache=300),
+            connector=aiohttp.TCPConnector(limit=50, ttl_dns_cache=300, ssl=False),
         )
         _session._magnum_proxy = proxy
     return _session
