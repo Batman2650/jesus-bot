@@ -30,6 +30,10 @@ single-bot path (PANEL_BOT_USERNAME) keeps working unchanged.
 import hashlib
 import logging
 import os
+try:
+    import bot.ssl_ctx as _ssl_ctx  # noqa: F401 (patches ssl.create_default_context)
+except Exception:
+    pass
 
 from aiogram import Bot, Dispatcher
 from aiogram.types import (

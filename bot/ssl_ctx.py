@@ -25,6 +25,26 @@ try:
 except Exception:
     pass
 
+# Also monkeypatch ssl.create_default_context so ANY caller (aiohttp, aiogram,
+# anything) that builds a default SSL context trusts the certifi bundle even
+# if the environment variable is ignored/cached.
+try:
+    import ssl as _ssl_mod
+    if certifi is not None:
+        _ca2 = certifi.where()
+        if _ca2:
+            _orig_cdc = _ssl_mod.create_default_context
+            def _patched_cdc(*args, **kwargs):  # type: ignore
+                try:
+                    if not any(k in kwargs for k in ("cafile", "capath", "cadata")):
+                        kwargs["cafile"] = _ca2
+                except Exception:
+                    pass
+                return _orig_cdc(*args, **kwargs)
+            _ssl_mod.create_default_context = _patched_cdc
+except Exception:
+    pass
+
 
 def make_ssl_context():
     try:

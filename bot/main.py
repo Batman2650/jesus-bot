@@ -1,4 +1,8 @@
 """ربات مدیریت (Management Bot) - Jesus Self"""
+try:
+    import bot.ssl_ctx as _ssl_ctx  # noqa: F401 (patches ssl.create_default_context)
+except Exception:
+    pass
 import asyncio
 import time
 import logging
