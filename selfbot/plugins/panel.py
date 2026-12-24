@@ -18,8 +18,9 @@ from selfbot.config import config
 def register(client) -> None:
     import re as _re
     _ep = _re.escape(config.PREFIX)
+    print(f"[PANEL] plugin registered — prefix={config.PREFIX!r} pattern=^\\s*{_ep}پ[\\u200c]?نل")
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}پنل"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^\s*{_ep}پ[\u200c]?نل"))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
       try:
         print(f"[PANEL] command received chat={event.chat_id}")
