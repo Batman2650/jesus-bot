@@ -212,6 +212,33 @@ class _CallbackSafetyMiddleware(BaseMiddleware):
 dp.callback_query.outer_middleware(_CallbackSafetyMiddleware())
 
 
+class _InlineSafetyMiddleware(BaseMiddleware):
+    """Guarantee every inline query is answered, even if the handler crashes.
+
+    A silent failure here shows up to users as
+    'The bot did not answer to the callback query in time'
+    (GetInlineBotResultsRequest). Better to answer with an empty list than
+    time out.
+    """
+
+    async def __call__(self, handler, event, data):
+        try:
+            return await handler(event, data)
+        except Exception as _e:  # noqa: BLE001
+            logging.exception(f"[INLINE] handler crash query={getattr(event, 'query', '?')!r}: {_e}")
+            try:
+                await event.answer([], cache_time=0, is_personal=True)
+            except Exception:
+                try:
+                    await event.answer([], cache_time=0)
+                except Exception:
+                    pass
+            return None
+
+
+dp.inline_query.outer_middleware(_InlineSafetyMiddleware())
+
+
 # ── Global error handler (all non-callback updates) ─────────────
 # If a handler raises (e.g. DB quota exhausted), the user gets a
 # clear message instead of silence.
@@ -1045,6 +1072,19 @@ async def inline_panel(query: InlineQuery):
     # clicks the returned result — message is delivered via_bot with
     # real premium (custom) emoji entities intact.
     _q = (query.query or "").strip()
+    logging.info(f"[INLINE] query received from {query.from_user.id}: {_q!r}")
+    if _q.lower() == "ping":
+        _pong = InlineQueryResultArticle(
+            id="ping",
+            title="pong",
+            description="inline check",
+            input_message_content=InputTextMessageContent(message_text="pong"),
+        )
+        try:
+            await query.answer([_pong], cache_time=0, is_personal=True)
+        except Exception:
+            pass
+        return
     if _q.startswith("secure:"):
         handled = await _serve_secure_inline(query)
         if handled:
@@ -1101,7 +1141,7 @@ async def inline_panel(query: InlineQuery):
                 logging.warning(f"[PREM] inline fallback answer failed: {_ans_err2}")
         return
 
-    if query.query == "panel" or query.query == "پنل":
+    if _q.lower() == "panel" or _q == "پنل":
         user_id = query.from_user.id
 
         # ── Fresh, inline-safe landing (no <tg-emoji>, no icon_custom_emoji_id) ──
