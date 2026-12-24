@@ -148,6 +148,20 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
             except Exception:
                 pass
 
+    @dp2.message()
+    async def _on_premium_message(message) -> None:
+        """Reply to /start so the user knows the bot is ready to send the panel."""
+        try:
+            text = (message.text or "").strip()
+            if text.startswith("/start"):
+                await message.answer(
+                    "✅ ربات پریمیوم فعال است.\n\n"
+                    "حالا در سلف‌بات دستور `.پنل` را بفرست تا پنل با ایموجی‌های پریمیوم همین‌جا ارسال شود.",
+                    parse_mode="HTML",
+                )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[premium-msg] reply failed: %s", exc)
+
     @dp2.callback_query()
     async def _on_premium_callback(callback) -> None:
         """Handle secure-chat card callbacks on the dedicated bot."""
@@ -218,7 +232,7 @@ async def start_premium_inline_bot(delete_webhook: bool = True) -> None:
     try:
         await dp2.start_polling(
             bot2,
-            allowed_updates=["inline_query", "callback_query"],
+            allowed_updates=["message", "inline_query", "callback_query"],
             handle_signals=False,
         )
     finally:
