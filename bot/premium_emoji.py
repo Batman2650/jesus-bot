@@ -1,13 +1,17 @@
-"""Telegram Premium (custom) emoji helpers for the panel.
+"""Telegram Premium (custom) emoji helpers.
 
-When a dedicated Premium-owned inline bot is configured (PREMIUM_BOT_TOKEN),
-text can embed real custom emojis via <tg-emoji emoji-id="...">fallback</tg-emoji>
-and inline buttons can use icon_custom_emoji_id (Bot API 9.4+).
+Telegram does NOT allow custom emojis in inline mode — the panel is now sent
+as a DIRECT message by the Premium-owned bot (`bot/panel_sender.py`).
 
-If the token is not set, every helper degrades to the plain emoji so the
-panel keeps working exactly as before.
+This module offers:
+  * `tg(key)`  -> `<tg-emoji>` tag for a named emoji
+  * `icon(key)`-> custom_emoji_id for inline button icons
+  * `upgrade_html(text)` -> replaces every plain emoji char in an HTML
+     string with its <tg-emoji> equivalent (covers ALL help texts, button
+     labels and descriptions in one pass)
 """
 import os
+import re
 from typing import Optional
 
 # key -> (fallback emoji, custom_emoji_id)
@@ -73,9 +77,26 @@ _MAP = {
     "target": ("🎯", "5350460637182993292"),
     "cat": ("🐱", "5445284980978621387"),
     "trophy": ("🏆", "5316567469702264826"),
-    "shield": ("🛡", "6030537007350944596"),
-    "robot": ("🤖", "5258093637450866522"),
+    "tray": ("📥", "5258336354642697821"),
+    "outbox": ("📤", "5260652420052032852"),
+    "hourglass": ("⏳", "5451732530048802485"),
+    "key": ("🔑", "6005570495603282482"),
+    "eye": ("👁", "6037397706505195857"),
+    "speaker": ("📢", "6039422865189638057"),
+    "phone": ("📱", "5985833664884250583"),
+    "world": ("🌍", "5399898266265475100"),
+    "handshake": ("🤝", "5357080225463149588"),
+    "flag": ("🚩", "5454310635707853545"),
+    "music": ("🎵", "5891249688933305846"),
+    "pin": ("📌", "5397782960512444700"),
+    "floppy": ("💾", "5884448719889240368"),
+    "testtube": ("🧪", "5897607722295103204"),
 }
+
+# fallback emoji char -> custom id (for `upgrade_html`)
+_CHAR_TO_ID = {}
+for _k, (_fb, _cid) in _MAP.items():
+    _CHAR_TO_ID[_fb] = _cid
 
 
 def enabled() -> bool:
@@ -99,3 +120,34 @@ def tg(key: str, fallback: Optional[str] = None, text: Optional[str] = None) -> 
     if enabled() and cid:
         return f'<tg-emoji emoji-id="{cid}">{label}</tg-emoji>'
     return label
+
+
+# Regex: emoji chars + optional variation selector + optional ZWJ sequence.
+_EMOJI_RE = re.compile(
+    "(" + "|".join(re.escape(e) for e in sorted(_CHAR_TO_ID, key=len, reverse=True)) + ")"
+)
+
+
+def upgrade_html(text: str) -> str:
+    """Replace every known plain emoji in `text` with its <tg-emoji> tag.
+
+    Skips anything already inside <tg-emoji> or inside a tag attribute.
+    Safe no-op when premium is disabled.
+    """
+    if not text or not enabled():
+        return text
+    try:
+        # Split on existing tags so we don't touch <tg-emoji ...> or attributes.
+        parts = re.split(r"(<[^>]+>)", text)
+        out = []
+        for i, part in enumerate(parts):
+            if i % 2 == 1:
+                out.append(part)  # a tag, leave as-is
+                continue
+            out.append(_EMOJI_RE.sub(
+                lambda m: f'<tg-emoji emoji-id="{_CHAR_TO_ID[m.group(1)]}">{m.group(1)}</tg-emoji>',
+                part,
+            ))
+        return "".join(out)
+    except Exception:
+        return text

@@ -15,7 +15,7 @@ from typing import Optional
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-from bot.premium_emoji import tg as _tg, icon as _pe_icon
+from bot.premium_emoji import tg as _tg, icon as _pe_icon, upgrade_html as _upgrade_html
 
 
 def _cb(data: str, uid: int) -> str:
@@ -67,6 +67,10 @@ async def send_panel(chat_id: int, uid: int, landing: bool = True) -> bool:
     if not token:
         return False
     text, kb = build_landing(uid)
+    try:
+        text = _upgrade_html(text)
+    except Exception:
+        pass
     bot = Bot(token=token)
     try:
         await bot.send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")

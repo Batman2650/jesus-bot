@@ -267,6 +267,11 @@ def _strip_live_buttons(kb):
 
 async def _edit_panel(callback, text, kb=None, parse_mode="HTML"):
     """Edit an inline-query panel message safely. Inline messages MUST use inline_message_id."""
+    try:
+        from bot.premium_emoji import upgrade_html as _up
+        text = _up(text)
+    except Exception:
+        pass
     kb = _strip_live_buttons(kb)
     kb = _apply_glass_styles(kb)
     try:
