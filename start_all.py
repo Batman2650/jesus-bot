@@ -1,5 +1,10 @@
 """Starts both the Management Bot and the Selfbot in the same process for Render."""
 import asyncio
+# Ensure certifi CA bundle is registered before any aiohttp/aiogram session.
+try:
+    import bot.ssl_ctx as _ssl_ctx  # noqa: F401
+except Exception:
+    pass
 import logging
 from aiohttp import web
 import os, sys, subprocess, time
