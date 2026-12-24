@@ -121,16 +121,34 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
     @dp2.inline_query()
     async def _on_premium_inline(query: InlineQuery) -> None:
         q = (query.query or "").strip()
-        # Panel: serve it from the Premium-owned bot so the panel message
-        # carries real custom-emoji entities. Delegate to the management
-        # bot's handler so there is exactly ONE panel renderer.
+        # Panel: build and answer directly here (fast, no bot.main import)
+        # so Telegram never times out waiting for the inline answer.
         if q in ("panel", "پنل"):
             try:
-                from bot.main import inline_panel as _main_inline_panel  # type: ignore
-                await _main_inline_panel(query)
+                import hashlib as _hl
+                from aiogram.types import (
+                    InlineQueryResultArticle as _IQRA,
+                    InputTextMessageContent as _ITMC,
+                )
+                from bot.panel_sender import build_landing as _bl
+                _uid = int(query.from_user.id)
+                _text, _kb = _bl(_uid)
+                _res = _IQRA(
+                    id=_hl.md5(_text.encode("utf-8", "ignore")).hexdigest(),
+                    title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
+                    description="برای ارسال پنل کلیک کنید",
+                    input_message_content=_ITMC(message_text=_text, parse_mode="HTML"),
+                    reply_markup=_kb,
+                )
+                await query.answer([_res], cache_time=0, is_personal=True)
                 return
             except Exception as exc:  # noqa: BLE001
-                log.warning("[premium-panel] delegation failed: %s", exc)
+                log.warning("[premium-panel] direct inline build failed: %s", exc)
+                try:
+                    await query.answer([], cache_time=0, is_personal=True)
+                except Exception:
+                    pass
+                return
         # Delegate secure-chat inline results to the management bot's
         # handler so we don't duplicate the logic here.
         if q.startswith("secure:"):
