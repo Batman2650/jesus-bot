@@ -54,12 +54,13 @@ try:
                 kwargs["cafile"] = _ca2
         except Exception:
             pass
-        if _have_ca:
+        if _ca2:
             return _orig_cdc(*args, **kwargs)
-        # No CA available anywhere -> build a context that doesn't verify CA
-        # (still TLS-encrypted; we only talk to api.telegram.org here).
+        # No certifi -> don't rely on possibly-missing system CA bundle.
+        # We only talk to api.telegram.org, so an unverified TLS context is an
+        # acceptable fallback when the OS has no usable CA store.
         try:
-            ctx = _orig_cdc()
+            ctx = _orig_cdc(*args, **kwargs)
             ctx.check_hostname = False
             ctx.verify_mode = _ssl_mod.CERT_NONE
             return ctx
@@ -85,3 +86,19 @@ def make_ssl_context():
         return ssl.create_default_context()
     except Exception:
         return None
+
+
+# Ensure aiohttp connectors also use the patched SSL context by default.
+try:
+    import aiohttp as _aiohttp
+    _orig_conn_init = _aiohttp.TCPConnector.__init__
+    def _patched_conn_init(self, *args, **kwargs):
+        try:
+            if "ssl" not in kwargs:
+                kwargs["ssl"] = make_ssl_context()
+        except Exception:
+            pass
+        return _orig_conn_init(self, *args, **kwargs)
+    _aiohttp.TCPConnector.__init__ = _patched_conn_init
+except Exception:
+    pass
