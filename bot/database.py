@@ -1328,9 +1328,28 @@ async def add_enemy(user_id, enemy_id, enemy_name):
         ''', user_id, enemy_id, enemy_name)
 
 async def remove_enemy(user_id, enemy_id):
+    """Delete an enemy row. Tries the exact id plus sign-flipped variants so
+    removal works regardless of how the id was stored (user vs channel)."""
     await init_db()
+    try:
+        eid = int(enemy_id)
+    except Exception:
+        eid = enemy_id
+    cands = [eid]
+    if isinstance(eid, int):
+        for c in (abs(eid), -abs(eid)):
+            if c not in cands:
+                cands.append(c)
     async with pool.acquire() as conn:
-        await conn.execute('DELETE FROM enemies WHERE user_id = $1 AND enemy_id = $2', user_id, enemy_id)
+        status = await conn.execute(
+            'DELETE FROM enemies WHERE user_id = $1 AND enemy_id = ANY($2::bigint[])',
+            user_id, cands,
+        )
+        try:
+            deleted = int(str(status).split()[-1])
+        except Exception:
+            deleted = None
+        return deleted
 
 async def get_enemies(user_id):
     await init_db()

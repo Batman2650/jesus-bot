@@ -2261,6 +2261,12 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             try:
                 eid = int(data_str.split(":", 1)[1])
                 await remove_enemy(callback.from_user.id, eid)
+                try:
+                    from bot.database import is_enemy as _is_enemy
+                    if await _is_enemy(callback.from_user.id, eid):
+                        await remove_enemy(callback.from_user.id, eid)
+                except Exception:
+                    pass
                 _removed = True
             except Exception as exc:
                 await callback.answer(f"خطا: {exc}", show_alert=True)

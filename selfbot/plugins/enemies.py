@@ -27,7 +27,7 @@ def register(client) -> None:
     _curse_cache = {}  # uid -> (list, ts)
     _ENEMY_CACHE = {}  # (uid, sender_id) -> (bool, ts)
     _CURSE_CACHE_TTL = 120
-    _ENEMY_CACHE_TTL = 300
+    _ENEMY_CACHE_TTL = 30
 
     async def _own_id():
         if _me_id["v"] is None:
@@ -138,6 +138,11 @@ def register(client) -> None:
                         tname = e["enemy_name"] or tname
                         break
             await remove_enemy(uid, target)
+            for _c in {target, abs(target), -abs(target)}:
+                try:
+                    _ENEMY_CACHE.pop((uid, _c), None)
+                except Exception:
+                    pass
             await event.edit(
                 f"✅ <b>{tname}</b> (<code>{target}</code>) از لیست دشمنان حذف شد.\n\n{SIGNATURE}",
                 parse_mode="html",
