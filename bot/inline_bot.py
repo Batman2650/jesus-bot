@@ -132,7 +132,8 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
                 )
                 from bot.panel_sender import build_landing as _bl
                 _uid = int(query.from_user.id)
-                _text, _kb = _bl(_uid)
+                # inline mode doesn't support custom emoji/icon -> plain variant
+                _text, _kb = _bl(_uid, plain=True)
                 _res = _IQRA(
                     id=_hl.md5(_text.encode("utf-8", "ignore")).hexdigest(),
                     title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",

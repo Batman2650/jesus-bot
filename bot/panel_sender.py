@@ -52,18 +52,29 @@ def _prem_user_safe() -> str:
         return "helperJesusSelfBot"
 
 
-def build_landing(uid: int):
+def build_landing(uid: int, plain: bool = False):
+    # In inline mode Telegram rejects <tg-emoji> and icon_custom_emoji_id.
+    # `plain=True` emits plain emoji text and plain buttons for inline results.
+    if plain:
+        _s, _st, _rk, _sp = "✨", "⭐️", "🚀", "✨"
+    else:
+        _s = _tg('sparkles')
+        _st = _tg('star')
+        _rk = _tg('rocket')
+        _sp = _tg('sparkles')
     text = (
         "╭──────────────────────────────╮\n"
-        f"     {_tg('sparkles')}  <b><i>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  {_tg('sparkles')}\n"
+        f"     {_s}  <b><i>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  {_s}\n"
         "╰──────────────────────────────╯\n\n"
-        f"<blockquote>{_tg('star')} <b>به پنل کنترل خوش آمدی</b>\n"
-        f"{_tg('rocket')} روی دکمهٔ زیر بزن تا وارد شوی</blockquote>\n\n"
-        f"<blockquote expandable>{_tg('sparkles')} <i>Jesus Self • Panel</i></blockquote>"
+        f"<blockquote>{_st} <b>به پنل کنترل خوش آمدی</b>\n"
+        f"{_rk} روی دکمهٔ زیر بزن تا وارد شوی</blockquote>\n\n"
+        f"<blockquote expandable>{_sp} <i>Jesus Self • Panel</i></blockquote>"
     )
+    _icon_r = None if plain else "rocket"
+    _icon_c = None if plain else "cancel"
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("ورود به پنل", "cat_home", uid, style="primary", icon="rocket")],
-        [_btn("بستن پنل", "feat_close", uid, style="danger", icon="cancel")],
+        [_btn("🚀 ورود به پنل" if plain else "ورود به پنل", "cat_home", uid, style="primary", icon=_icon_r)],
+        [_btn("❌ بستن پنل" if plain else "بستن پنل", "feat_close", uid, style="danger", icon=_icon_c)],
     ])
     return text, kb
 

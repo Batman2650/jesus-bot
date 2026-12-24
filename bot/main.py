@@ -283,12 +283,36 @@ def _strip_live_buttons(kb):
 
 async def _edit_panel(callback, text, kb=None, parse_mode="HTML"):
     """Edit an inline-query panel message safely. Inline messages MUST use inline_message_id."""
+    _is_inline_msg = bool(getattr(callback, "inline_message_id", None))
     try:
         from bot.premium_emoji import upgrade_html as _up, enabled as _pe_on
-        text = _up(text)
-        if _pe_on():
-            # upgrade_html emits <tg-emoji> tags — they only parse under HTML.
-            parse_mode = "HTML"
+        if _is_inline_msg:
+            # Telegram rejects <tg-emoji>/icon_custom_emoji_id in INLINE messages.
+            # Strip them to plain emoji for inline-message edits.
+            import re as _re2
+            text = _re2.sub(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", r"\1", text or "")
+            if kb is not None:
+                try:
+                    _rows = []
+                    for _row in getattr(kb, "inline_keyboard", []) or []:
+                        _nr = []
+                        for _b in _row:
+                            _kw = {"text": _b.text}
+                            if hasattr(_b, "callback_data") and _b.callback_data:
+                                _kw["callback_data"] = _b.callback_data
+                            if hasattr(_b, "url") and _b.url:
+                                _kw["url"] = _b.url
+                            if getattr(_b, "style", None):
+                                _kw["style"] = _b.style
+                            _nr.append(InlineKeyboardButton(**_kw))
+                        _rows.append(_nr)
+                    kb = InlineKeyboardMarkup(inline_keyboard=_rows)
+                except Exception:
+                    pass
+        else:
+            text = _up(text)
+            if _pe_on():
+                parse_mode = "HTML"
     except Exception:
         pass
     kb = _strip_live_buttons(kb)
