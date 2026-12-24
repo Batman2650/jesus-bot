@@ -230,7 +230,9 @@ def register(client) -> None:
             print(f"[PANEL] inline unavailable; trying direct send (chat_id={event.chat_id}, uid={uid})")
             _sent = False
             try:
-                _sent = await _direct_send_panel_async([event.chat_id, uid])
+                # Only try the current chat — do NOT fall back to the bot DM
+                # (uid), because users want the panel in the chat they used.
+                _sent = await _direct_send_panel_async([event.chat_id])
             except Exception as _ds:
                 print(f"[PANEL] direct fallback crashed: {_ds}")
             if _sent:
