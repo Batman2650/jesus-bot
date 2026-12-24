@@ -29,10 +29,10 @@ def register(client) -> None:
         except Exception:
             _prem_tok = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
             _prem_user = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
-        if _prem_tok and _prem_user:
-            _bot_user = _prem_user
-        else:
-            _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
+        # For the inline fallback we must use a bot with Inline Mode enabled.
+        # helperJesusSelfBot has inline disabled (supports_inline_queries:false),
+        # so fallback uses the management bot instead.
+        _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
 
         # ── Balance gate: 0 yaqoot → panel must not open at all. ──
         try:
@@ -81,6 +81,20 @@ def register(client) -> None:
                 return
         except Exception as _pe:
             print(f"[PANEL] direct premium send failed: {_pe}")
+        # Direct send failed → tell the user how to fix it (bot can't message
+        # Saved Messages or a chat where it isn't a member).
+        try:
+            _pu_hint = _prem_user or "helperJesusSelfBot"
+            await event.edit(
+                "⚠️ ارسال پنل مستقیم ناموفق بود.\n\n"
+                f"👉 یک‌بار ربات @{_pu_hint} را باز کن و دکمهٔ **Start** را بزن، "
+                "سپس دوباره `.پنل` را بفرست.\n\n"
+                "(ربات‌ها نمی‌توانند به Saved Messages پیام بدهند؛ باید یک‌بار /start بزنی.)"
+            )
+            await delete_task
+            return
+        except Exception:
+            pass
         try:
             results = await client.inline_query(_bot_user, 'panel')
         except Exception as e:

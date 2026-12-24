@@ -44,6 +44,14 @@ def _btn(label: str, data: str, uid: int, style: str = "normal", icon: Optional[
     return InlineKeyboardButton(**kw)
 
 
+def _prem_user_safe() -> str:
+    try:
+        from bot.premium_emoji import prem_user
+        return prem_user()
+    except Exception:
+        return "helperJesusSelfBot"
+
+
 def build_landing(uid: int):
     text = (
         "╭──────────────────────────────╮\n"
@@ -74,13 +82,21 @@ async def send_panel(chat_id: int, uid: int, landing: bool = True) -> bool:
     except Exception:
         pass
     bot = Bot(token=token)
-    try:
-        await bot.send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
-        return True
-    except Exception:
-        return False
-    finally:
+    _last_err = None
+    # Try the original chat first (works in groups / private chat with bot).
+    # Then fall back to the user's private chat with the bot (requires the
+    # user to have pressed /start on the premium bot once). Bots CANNOT send
+    # to a user's Saved Messages — that's why .پنل in Saved Messages failed.
+    for _target in (chat_id, uid):
         try:
-            await bot.session.close()
-        except Exception:
-            pass
+            await bot.send_message(_target, text, reply_markup=kb, parse_mode="HTML")
+            return True
+        except Exception as _e:
+            _last_err = _e
+            print(f"[PANEL] send to {_target} failed: {type(_e).__name__}: {_e}")
+    print(f"[PANEL] direct send failed (last: {_last_err}); user must /start @{_prem_user_safe()} once")
+    try:
+        await bot.session.close()
+    except Exception:
+        pass
+    return False
