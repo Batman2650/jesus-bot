@@ -14,11 +14,35 @@ import time
 from telethon import events
 from selfbot.config import config
 
-# API keys
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-XAI_API_KEY = os.getenv("XAI_API_KEY", "")  # Grok
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+# API keys — comma-separated list is supported for rotation.
+def _keys(name: str) -> list[str]:
+    raw = os.getenv(name, "") or ""
+    return [k.strip() for k in raw.split(",") if k.strip()]
+
+GROQ_KEYS = _keys("GROQ_API_KEY")
+GEMINI_KEYS = _keys("GEMINI_API_KEY")
+XAI_KEYS = _keys("XAI_API_KEY")
+OPENAI_KEYS = _keys("OPENAI_API_KEY")
+# Backwards-compatible single-key names (first key)
+GROQ_API_KEY = GROQ_KEYS[0] if GROQ_KEYS else ""
+GEMINI_API_KEY = GEMINI_KEYS[0] if GEMINI_KEYS else ""
+XAI_API_KEY = XAI_KEYS[0] if XAI_KEYS else ""
+OPENAI_API_KEY = OPENAI_KEYS[0] if OPENAI_KEYS else ""
+
+# Per-provider rotation cursor (rotates on 429/403/5xx)
+_KEY_CURSOR = {"groq": 0, "gemini": 0, "xai": 0, "openai": 0}
+
+
+def _rotated(keys: list[str], name: str) -> list[str]:
+    if not keys:
+        return []
+    i = _KEY_CURSOR.get(name, 0) % len(keys)
+    return keys[i:] + keys[:i]
+
+
+def _bump(name: str, n: int) -> None:
+    if n:
+        _KEY_CURSOR[name] = (_KEY_CURSOR.get(name, 0) + 1) % n
 
 # Shared HTTP session (created lazily) — connection pooling for speed
 _session: aiohttp.ClientSession | None = None
@@ -59,70 +83,80 @@ async def _post_json(url: str, headers: dict, data: dict) -> dict | None:
 
 
 async def get_grok_response(prompt: str, system: str = "") -> str | None:
-    """xAI Grok via OpenAI-compatible endpoint."""
-    if not XAI_API_KEY:
+    """xAI Grok via OpenAI-compatible endpoint (multi-key rotation)."""
+    keys = _rotated(XAI_KEYS, "xai")
+    if not keys:
         return None
     url = "https://api.x.ai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {XAI_API_KEY}", "Content-Type": "application/json"}
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
     data = {"model": "grok-2-latest", "messages": messages, "temperature": 0.7, "max_tokens": 1024}
-    res = await _post_json(url, headers, data)
-    if res:
-        try:
-            return res["choices"][0]["message"]["content"]
-        except (KeyError, IndexError):
-            pass
+    for k in keys:
+        headers = {"Authorization": f"Bearer {k}", "Content-Type": "application/json"}
+        res = await _post_json(url, headers, data)
+        if res:
+            try:
+                return res["choices"][0]["message"]["content"]
+            except (KeyError, IndexError):
+                pass
+        _bump("xai", len(XAI_KEYS))
     return None
 
 
 async def get_groq_response(prompt: str, system: str = "") -> str | None:
-    if not GROQ_API_KEY:
+    keys = _rotated(GROQ_KEYS, "groq")
+    if not keys:
         return None
     url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
     data = {"model": "llama-3.3-70b-versatile", "messages": messages, "max_tokens": 1024}
-    res = await _post_json(url, headers, data)
-    if res:
-        try:
-            return res["choices"][0]["message"]["content"]
-        except (KeyError, IndexError):
-            pass
+    for k in keys:
+        headers = {"Authorization": f"Bearer {k}", "Content-Type": "application/json"}
+        res = await _post_json(url, headers, data)
+        if res:
+            try:
+                return res["choices"][0]["message"]["content"]
+            except (KeyError, IndexError):
+                pass
+        _bump("groq", len(GROQ_KEYS))
     return None
 
 
 async def get_gemini_response(prompt: str, system: str = "") -> str | None:
-    if not GEMINI_API_KEY:
+    keys = _rotated(GEMINI_KEYS, "gemini")
+    if not keys:
         return None
     contents = [{"role": "user", "parts": [{"text": prompt}]}]
     data = {"contents": contents}
     if system:
         data["systemInstruction"] = {"parts": [{"text": system}]}
-    for model in ("gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={GEMINI_API_KEY}"
-        )
-        res = await _post_json(url, {}, data)
-        if res:
-            try:
-                txt = res["candidates"][0]["content"]["parts"][0]["text"]
-                if txt:
-                    return txt
-            except (KeyError, IndexError):
-                continue
+    for k in keys:
+        for model in ("gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent?key={k}"
+            )
+            res = await _post_json(url, {}, data)
+            if res:
+                try:
+                    txt = res["candidates"][0]["content"]["parts"][0]["text"]
+                    if txt:
+                        return txt
+                except (KeyError, IndexError):
+                    continue
+        _bump("gemini", len(GEMINI_KEYS))
     return None
 
 
 async def get_gemini_vision(image_bytes: bytes, mime: str, prompt: str, system: str = "") -> str | None:
-    """Gemini vision: analyze an image + text prompt."""
-    if not GEMINI_API_KEY:
+    """Gemini vision: analyze an image + text prompt (multi-key rotation)."""
+    keys = _rotated(GEMINI_KEYS, "gemini")
+    if not keys:
         return None
     import base64 as _b64
     b64 = _b64.b64encode(image_bytes).decode("ascii")
@@ -133,25 +167,28 @@ async def get_gemini_vision(image_bytes: bytes, mime: str, prompt: str, system: 
     data = {"contents": [{"role": "user", "parts": parts}]}
     if system:
         data["systemInstruction"] = {"parts": [{"text": system}]}
-    for model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-flash-lite-latest"):
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={GEMINI_API_KEY}"
-        )
-        res = await _post_json(url, {}, data)
-        if res:
-            try:
-                txt = res["candidates"][0]["content"]["parts"][0]["text"]
-                if txt:
-                    return txt
-            except (KeyError, IndexError):
-                continue
+    for k in keys:
+        for model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-flash-lite-latest"):
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent?key={k}"
+            )
+            res = await _post_json(url, {}, data)
+            if res:
+                try:
+                    txt = res["candidates"][0]["content"]["parts"][0]["text"]
+                    if txt:
+                        return txt
+                except (KeyError, IndexError):
+                    continue
+        _bump("gemini", len(GEMINI_KEYS))
     return None
 
 
 async def get_openai_vision(image_bytes: bytes, mime: str, prompt: str, system: str = "") -> str | None:
-    """OpenAI vision fallback (gpt-4o-mini supports vision)."""
-    if not OPENAI_API_KEY:
+    """OpenAI vision fallback (gpt-4o-mini supports vision) — multi-key."""
+    keys = _rotated(OPENAI_KEYS, "openai")
+    if not keys:
         return None
     import base64 as _b64
     b64 = _b64.b64encode(image_bytes).decode("ascii")
@@ -166,33 +203,38 @@ async def get_openai_vision(image_bytes: bytes, mime: str, prompt: str, system: 
         ],
     })
     url = "https://api.openai.com/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
     data = {"model": "gpt-4o-mini", "messages": messages, "max_tokens": 1024}
-    res = await _post_json(url, headers, data)
-    if res:
-        try:
-            return res["choices"][0]["message"]["content"]
-        except (KeyError, IndexError):
-            pass
+    for k in keys:
+        headers = {"Authorization": f"Bearer {k}", "Content-Type": "application/json"}
+        res = await _post_json(url, headers, data)
+        if res:
+            try:
+                return res["choices"][0]["message"]["content"]
+            except (KeyError, IndexError):
+                pass
+        _bump("openai", len(OPENAI_KEYS))
     return None
 
 
 async def get_openai_response(prompt: str, system: str = "") -> str | None:
-    if not OPENAI_API_KEY:
+    keys = _rotated(OPENAI_KEYS, "openai")
+    if not keys:
         return None
     url = "https://api.openai.com/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
     data = {"model": "gpt-4o-mini", "messages": messages, "max_tokens": 1024}
-    res = await _post_json(url, headers, data)
-    if res:
-        try:
-            return res["choices"][0]["message"]["content"]
-        except (KeyError, IndexError):
-            pass
+    for k in keys:
+        headers = {"Authorization": f"Bearer {k}", "Content-Type": "application/json"}
+        res = await _post_json(url, headers, data)
+        if res:
+            try:
+                return res["choices"][0]["message"]["content"]
+            except (KeyError, IndexError):
+                pass
+        _bump("openai", len(OPENAI_KEYS))
     return None
 
 
