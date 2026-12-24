@@ -348,23 +348,63 @@ async def _edit_panel(callback, text, kb=None, parse_mode="HTML"):
                 parse_mode = "HTML"
     except Exception:
         pass
+    # The management bot may not be Premium-owned, so Telegram rejects
+    # <tg-emoji> tags with 'can't parse entities: unsupported start tag'.
+    # Always strip them to plain emoji for bot edits.
+    try:
+        import re as _re3
+        text = _re3.sub(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", r"\1", text or "")
+    except Exception:
+        pass
     kb = _strip_live_buttons(kb)
     kb = _apply_glass_styles(kb)
+    # Strip icon_custom_emoji_id from buttons (rejected for non-premium bots).
     try:
+        _rows_stripped = []
+        for _row in getattr(kb, "inline_keyboard", []) or []:
+            _nr = []
+            for _b in _row:
+                _kw = {"text": _b.text}
+                if getattr(_b, "callback_data", None):
+                    _kw["callback_data"] = _b.callback_data
+                if getattr(_b, "url", None):
+                    _kw["url"] = _b.url
+                if getattr(_b, "style", None):
+                    _kw["style"] = _b.style
+                _nr.append(InlineKeyboardButton(**_kw))
+            _rows_stripped.append(_nr)
+        if _rows_stripped:
+            kb = InlineKeyboardMarkup(inline_keyboard=_rows_stripped)
+    except Exception:
+        pass
+    async def _do_edit(_text, _kb, _pm):
         if getattr(callback, "inline_message_id", None):
             await callback.bot.edit_message_text(
                 inline_message_id=callback.inline_message_id,
-                text=text, reply_markup=kb, parse_mode=parse_mode,
+                text=_text, reply_markup=_kb, parse_mode=_pm,
             )
             return
         if callback.message:
-            await callback.message.edit_text(text, reply_markup=kb, parse_mode=parse_mode)
+            await callback.message.edit_text(_text, reply_markup=_kb, parse_mode=_pm)
             return
         raise RuntimeError("no message reference available")
+    try:
+        await _do_edit(text, kb, parse_mode)
+        return
     except Exception as e:
         msg = str(e).lower()
         if "message is not modified" in msg:
             return
+        # If Telegram rejected the entities/keyboard, retry once with plain text
+        # (no parse_mode) so the user still sees the panel.
+        if "parse" in msg or "entit" in msg or "tag" in msg or "emoji" in msg:
+            try:
+                import re as _re4, html as _html4
+                _plain = _re4.sub(r"<[^>]+>", "", text or "")
+                await _do_edit(_html4.unescape(_plain), None, None)
+                return
+            except Exception:
+                pass
         raise
 
 
