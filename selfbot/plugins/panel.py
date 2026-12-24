@@ -56,6 +56,15 @@ def register(client) -> None:
                 return
             print(f"[PANEL] command matched chat={event.chat_id} raw={raw!r}")
 
+            # Immediate visible feedback (edit the .پنل message) so the user
+            # always sees a reaction even if later steps hang/fail.
+            _status = None
+            try:
+                _status = await event.edit("⏳ در حال باز کردن پنل...")
+                print("[PANEL] status edit ok")
+            except Exception as _se:
+                print(f"[PANEL] status edit failed: {type(_se).__name__}: {_se}")
+
             # ── Balance gate ──
             try:
                 _me = await client.get_me()
@@ -84,13 +93,12 @@ def register(client) -> None:
                     print(f"[PANEL] could not save panel chat id: {_e}")
             asyncio.create_task(_record())
 
-            # Delete the `.پنل` command message (best effort)
+            # We'll delete the command/status message at the end.
             async def _del():
                 try:
                     await event.delete()
                 except Exception:
                     pass
-            delete_task = asyncio.create_task(_del())
 
             try:
                 from bot.premium_emoji import prem_user as _pu
@@ -107,7 +115,10 @@ def register(client) -> None:
                 )
                 if results:
                     await results[0].click(event.chat_id)
-                    await delete_task
+                    try:
+                        await _status.delete() if _status is not None else None
+                    except Exception:
+                        pass
                     print("[PANEL] sent via inline")
                     return
             except Exception as _ie:
@@ -124,19 +135,25 @@ def register(client) -> None:
             except Exception as _pe:
                 print(f"[PANEL] direct send failed: {type(_pe).__name__}: {_pe}")
             if _sent:
-                await delete_task
+                await _del()
                 return
 
             # ── Both failed ──
-            await delete_task
             hint = (
                 f"⚠️ ارسال پنل ناموفق بود.\n\n"
                 f"لطفاً مطمئن شو Inline Mode ربات @{_bot_user} فعال است و دوباره تلاش کن."
             )
             try:
-                await client.send_message(event.chat_id, hint)
-            except Exception:
-                pass
+                if _status is not None:
+                    await _status.edit(hint)
+                else:
+                    await client.send_message(event.chat_id, hint)
+            except Exception as _he:
+                print(f"[PANEL] hint send failed: {_he}")
+                try:
+                    await client.send_message(event.chat_id, hint)
+                except Exception:
+                    pass
         except Exception as _top_err:
             print(f"[PANEL] handler crashed: {type(_top_err).__name__}: {_top_err}")
             try:
