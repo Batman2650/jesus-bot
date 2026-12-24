@@ -45,6 +45,13 @@ from aiogram.types import (
 
 log = logging.getLogger("bot.inline_bot")
 
+# Diagnostic state for /health: whether the premium helper bot is polling.
+PREMIUM_BOT_STATUS = {
+    "started": False,
+    "username": None,
+    "error": None,
+}
+
 
 def _build_entities(ents_raw):
     """Build aiogram MessageEntity list from stored {"offset", "length", "document_id"} dicts.
@@ -242,8 +249,10 @@ async def start_premium_inline_bot(delete_webhook: bool = True) -> None:
         username = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip() or "(unknown)"
     if not token:
         return
+    PREMIUM_BOT_STATUS["username"] = username
     dp2 = build_premium_inline_dispatcher()
     if dp2 is None:
+        PREMIUM_BOT_STATUS["error"] = "dispatcher unavailable"
         return
     try:
         from aiogram.client.session.aiohttp import AiohttpSession as _AS
@@ -259,6 +268,8 @@ async def start_premium_inline_bot(delete_webhook: bool = True) -> None:
         except Exception as exc:  # noqa: BLE001
             log.warning("[premium-inline] delete_webhook failed: %s", exc)
     log.warning("[premium-inline] polling as @%s (premium bot)", username)
+    PREMIUM_BOT_STATUS["started"] = True
+    PREMIUM_BOT_STATUS["error"] = None
     try:
         await dp2.start_polling(
             bot2,
@@ -266,6 +277,8 @@ async def start_premium_inline_bot(delete_webhook: bool = True) -> None:
             handle_signals=False,
         )
     except Exception as _poll_err:
+        PREMIUM_BOT_STATUS["started"] = False
+        PREMIUM_BOT_STATUS["error"] = f"{type(_poll_err).__name__}: {_poll_err}"
         log.error(
             "[premium-inline] start_polling failed: %s: %s",
             type(_poll_err).__name__, _poll_err,

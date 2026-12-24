@@ -721,6 +721,24 @@ async def start_web_server():
         except Exception as _de:
             payload["checks"]["db"] = {"ok": False, "error": type(_de).__name__, "msg": str(_de)[:200]}
             payload["status"] = "degraded"
+        # Premium helper bot check (serves inline panel + premium emoji)
+        try:
+            from bot.inline_bot import PREMIUM_BOT_STATUS as _PBS
+            try:
+                from bot.premium_emoji import prem_user as _pu2, prem_token as _pt2
+                _pu_name = _pu2()
+                _tok_set = bool(_pt2())
+            except Exception:
+                _pu_name = None
+                _tok_set = False
+            payload["checks"]["premium_bot"] = {
+                "username": _pu_name,
+                "token_set": _tok_set,
+                "started": bool(_PBS.get("started")),
+                "error": _PBS.get("error"),
+            }
+        except Exception as _pbe:
+            payload["checks"]["premium_bot"] = {"error": str(_pbe)}
         # Management bot check
         try:
             payload["checks"]["mgmt_bot"] = {"ok": bool(HAS_MGMT)}
