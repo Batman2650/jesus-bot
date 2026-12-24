@@ -5,6 +5,16 @@ try:
     import bot.ssl_ctx as _ssl_ctx  # noqa: F401
 except Exception:
     pass
+# Install certifi if missing (fixes SSLCertVerificationError on minimal hosts).
+try:
+    import certifi as _certifi  # noqa: F401
+except Exception:
+    try:
+        import subprocess as _sp, sys as _sy
+        _sp.run([_sy.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-q", "certifi"], timeout=120)
+        import certifi as _certifi2  # noqa: F401
+    except Exception:
+        pass
 import logging
 from aiohttp import web
 import os, sys, subprocess, time
