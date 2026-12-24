@@ -73,6 +73,59 @@ def register(client) -> None:
         name = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").strip().lstrip("@")
         return name or "SelfJesusBot"
 
+    def _direct_send_panel_sync(chat_ids) -> bool:
+        """Fallback: send the panel via Bot API sendMessage with BOT_TOKEN.
+
+        Used when inline mode times out (GetInlineBotResultsRequest). Bots can
+        only message users who started them / chats they are in, so we try the
+        current chat first and then the user's own id.
+        """
+        token = (os.getenv("BOT_TOKEN") or "").strip()
+        if not token:
+            return False
+        # Prefer the real landing message + inline keyboard from bot.panel_sender.
+        text = (
+            "<b>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</b>\n\n"
+            "⭐️ به پنل کنترل خوش آمدی\n"
+            "🚀 روی دکمهٔ زیر بزن تا وارد شوی"
+        )
+        reply_markup = None
+        try:
+            from bot.panel_sender import build_landing
+            _t, _kb = build_landing(int(chat_ids[-1]) if chat_ids else 0, plain=True)
+            text = _t
+            try:
+                reply_markup = _kb.model_dump(exclude_none=True)
+            except Exception:
+                reply_markup = None
+        except Exception as _bl:
+            print(f"[PANEL] landing build failed: {_bl}")
+        for chat_id in chat_ids:
+            if not chat_id:
+                continue
+            try:
+                import urllib.request
+                _body = {
+                    "chat_id": int(chat_id),
+                    "text": text,
+                    "parse_mode": "HTML",
+                }
+                if reply_markup:
+                    _body["reply_markup"] = reply_markup
+                payload = _json.dumps(_body).encode("utf-8")
+                req = urllib.request.Request(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = _json.loads(resp.read().decode("utf-8"))
+                if data.get("ok"):
+                    return True
+            except Exception as exc:
+                print(f"[PANEL] direct send to {chat_id} failed: {type(exc).__name__}: {exc}")
+        return False
+
     @client.on(events.NewMessage(outgoing=True))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
         try:
@@ -127,7 +180,22 @@ def register(client) -> None:
             except Exception as e:
                 _last_err = e
             if not results:
+                # Inline failed (timeout / not answered). Fall back to a direct
+                # Bot API sendMessage so `.پنل` still opens the panel.
+                _sent = False
+                try:
+                    _sent = await asyncio.to_thread(
+                        _direct_send_panel_sync, [event.chat_id, uid]
+                    )
+                except Exception as _ds:
+                    print(f"[PANEL] direct fallback crashed: {_ds}")
                 await delete_task
+                if _sent:
+                    try:
+                        await event.edit("✅ پنل به‌صورت مستقیم ارسال شد (inline در دسترس نبود).")
+                    except Exception:
+                        pass
+                    return
                 msg = str(_last_err) if _last_err else f"{_bot_user} returned no inline results"
                 hint = ""
                 if "inline" in msg.lower() or "bot" in msg.lower():
