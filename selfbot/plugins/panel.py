@@ -14,7 +14,51 @@ from selfbot.config import config
 _BOT_USERNAME_CACHE = {"value": None}
 
 
-def _resolve_bot_username_sync() -> str:
+def _tg_proxy() -> str | None:
+    """Return a valid HTTP proxy URL from TG_PROXY, or None."""
+    p = (os.getenv("TG_PROXY", "") or "").strip()
+    if not p:
+        return None
+    if p.startswith(("http://", "https://")):
+        return p
+    return None
+
+
+async def _tg_api_post(method: str, payload: dict | None = None) -> dict:
+    """Call a Telegram Bot API method via aiohttp (proxy-aware: HTTP or SOCKS5)."""
+    token = (os.getenv("BOT_TOKEN") or "").strip()
+    if not token:
+        return {}
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    raw_proxy = (os.getenv("TG_PROXY", "") or "").strip() or None
+    import aiohttp
+    try:
+        timeout = aiohttp.ClientTimeout(total=15)
+        if raw_proxy and raw_proxy.startswith(("socks5://", "socks4://")):
+            try:
+                from aiohttp_socks import ProxyConnector
+                connector = ProxyConnector.from_url(raw_proxy)
+                async with aiohttp.ClientSession(connector=connector, timeout=timeout) as s:
+                    if payload is None:
+                        async with s.get(url) as r:
+                            return await r.json()
+                    async with s.post(url, json=payload) as r:
+                        return await r.json()
+            except Exception as exc:
+                print(f"[PANEL] SOCKS proxy path failed ({exc}); trying direct")
+        proxy = _tg_proxy()
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            if payload is None:
+                async with s.get(url, proxy=proxy) as r:
+                    return await r.json()
+            async with s.post(url, json=payload, proxy=proxy) as r:
+                return await r.json()
+    except Exception as exc:
+        print(f"[PANEL] Bot API {method} failed: {type(exc).__name__}: {exc}")
+        return {}
+
+
+async def _resolve_bot_username_async() -> str:
     """Resolve the ACTUAL username of the bot whose BOT_TOKEN is configured.
 
     PANEL_BOT_USERNAME can drift from the real BOT_TOKEN (e.g. leftover from
@@ -24,21 +68,11 @@ def _resolve_bot_username_sync() -> str:
     cached = _BOT_USERNAME_CACHE.get("value")
     if cached:
         return cached
-    token = (os.getenv("BOT_TOKEN") or "").strip()
-    if not token:
-        return ""
-    try:
-        import urllib.request
-        url = f"https://api.telegram.org/bot{token}/getMe"
-        with urllib.request.urlopen(url, timeout=10) as resp:
-            data = _json.loads(resp.read().decode("utf-8"))
-        uname = ((data.get("result") or {}).get("username") or "").strip()
-        if uname:
-            _BOT_USERNAME_CACHE["value"] = uname
-            return uname
-    except Exception as exc:
-        print(f"[PANEL] getMe failed: {type(exc).__name__}: {exc}")
-    return ""
+    data = await _tg_api_post("getMe")
+    uname = ((data.get("result") or {}).get("username") or "").strip()
+    if uname:
+        _BOT_USERNAME_CACHE["value"] = uname
+    return uname
 
 _BIDI_CHARS = (
     "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
@@ -65,7 +99,7 @@ def register(client) -> None:
         drift from PANEL_BOT_USERNAME. Fall back to PANEL_BOT_USERNAME.
         """
         try:
-            real = await asyncio.to_thread(_resolve_bot_username_sync)
+            real = await _resolve_bot_username_async()
             if real:
                 return real
         except Exception as exc:
@@ -73,12 +107,13 @@ def register(client) -> None:
         name = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").strip().lstrip("@")
         return name or "SelfJesusBot"
 
-    def _direct_send_panel_sync(chat_ids) -> bool:
+    async def _direct_send_panel_async(chat_ids) -> bool:
         """Fallback: send the panel via Bot API sendMessage with BOT_TOKEN.
 
-        Used when inline mode times out (GetInlineBotResultsRequest). Bots can
-        only message users who started them / chats they are in, so we try the
-        current chat first and then the user's own id.
+        Proxy-aware (uses TG_PROXY via aiohttp). Used when inline mode times
+        out (GetInlineBotResultsRequest). Bots can only message users who
+        started them / chats they are in, so we try the current chat first and
+        then the user's own id.
         """
         token = (os.getenv("BOT_TOKEN") or "").strip()
         if not token:
@@ -103,27 +138,17 @@ def register(client) -> None:
         for chat_id in chat_ids:
             if not chat_id:
                 continue
-            try:
-                import urllib.request
-                _body = {
-                    "chat_id": int(chat_id),
-                    "text": text,
-                    "parse_mode": "HTML",
-                }
-                if reply_markup:
-                    _body["reply_markup"] = reply_markup
-                payload = _json.dumps(_body).encode("utf-8")
-                req = urllib.request.Request(
-                    f"https://api.telegram.org/bot{token}/sendMessage",
-                    data=payload,
-                    headers={"Content-Type": "application/json"},
-                )
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    data = _json.loads(resp.read().decode("utf-8"))
-                if data.get("ok"):
-                    return True
-            except Exception as exc:
-                print(f"[PANEL] direct send to {chat_id} failed: {type(exc).__name__}: {exc}")
+            _body = {
+                "chat_id": int(chat_id),
+                "text": text,
+                "parse_mode": "HTML",
+            }
+            if reply_markup:
+                _body["reply_markup"] = reply_markup
+            data = await _tg_api_post("sendMessage", _body)
+            if data.get("ok"):
+                return True
+            print(f"[PANEL] direct send to {chat_id} failed: {data.get('description', 'unknown')}")
         return False
 
     @client.on(events.NewMessage(outgoing=True))
@@ -184,9 +209,7 @@ def register(client) -> None:
                 # Bot API sendMessage so `.پنل` still opens the panel.
                 _sent = False
                 try:
-                    _sent = await asyncio.to_thread(
-                        _direct_send_panel_sync, [event.chat_id, uid]
-                    )
+                    _sent = await _direct_send_panel_async([event.chat_id, uid])
                 except Exception as _ds:
                     print(f"[PANEL] direct fallback crashed: {_ds}")
                 await delete_task
