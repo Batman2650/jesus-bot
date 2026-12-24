@@ -267,6 +267,12 @@ async def start_premium_inline_bot(delete_webhook: bool = True) -> None:
             allowed_updates=["message", "inline_query", "callback_query"],
             handle_signals=False,
         )
+    except Exception as _poll_err:
+        log.error(
+            "[premium-inline] start_polling failed: %s: %s",
+            type(_poll_err).__name__, _poll_err,
+        )
+        raise
     finally:
         try:
             await bot2.session.close()
