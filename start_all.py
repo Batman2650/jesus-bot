@@ -1313,13 +1313,18 @@ async def run_all():
             log.info("selfonly role: polling enabled for inline panel; skipping osint")
     else:
         log.info("No management bot available: skipping polling/billing/panel loops")
-    # Dedicated Premium-owned bot: ONLY started when PREMIUM_BOT_TOKEN is set
-    # explicitly in the environment. Inline panels now go through the main
-    # management bot (@SelfJesusBot), so the helper bot is no longer required.
+    # Dedicated Premium-owned bot (@helperJesusSelfBot): the inline panel now
+    # routes through this bot so premium emoji / base render fully. It starts
+    # whenever a premium token exists (env OR the built-in default).
     try:
         from bot.inline_bot import start_premium_inline_bot
-        _has_prem = bool((_os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
-        _prem_u = (_os.getenv("PREMIUM_BOT_USERNAME") or "?").strip().lstrip("@") or "?"
+        try:
+            from bot.premium_emoji import prem_token as _pt, prem_user as _pu
+            _has_prem = bool(_pt())
+            _prem_u = (_pu() or "?").strip().lstrip("@") or "?"
+        except Exception:
+            _has_prem = bool((_os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
+            _prem_u = (_os.getenv("PREMIUM_BOT_USERNAME") or "?").strip().lstrip("@") or "?"
         if _has_prem:
             log.warning("Starting dedicated premium bot (@%s)", _prem_u)
             tasks.append(safe_loop(start_premium_inline_bot, "premium_inline_bot"))

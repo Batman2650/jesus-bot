@@ -93,11 +93,22 @@ def register(client) -> None:
     _cmds = {f"{prefix}پنل", "پنل", f"{prefix}panel", "panel"}
 
     async def _panel_bot_username() -> str:
-        """Management bot that answers the `panel` inline query.
+        """Premium helper bot that answers the `panel` inline query.
 
-        Prefer the REAL username of BOT_TOKEN (via getMe) so it can never
-        drift from PANEL_BOT_USERNAME. Fall back to PANEL_BOT_USERNAME.
+        PREMIUM_BOT_USERNAME / helperJesusSelfBot takes precedence so premium
+        emoji and base render fully. Fall back to PANEL_BOT_USERNAME / the
+        management bot's real BOT_TOKEN username for single-bot setups.
         """
+        try:
+            from bot.premium_emoji import prem_user as _prem_user
+            _pu = (_prem_user() or "").strip().lstrip("@")
+            if _pu:
+                return _pu
+        except Exception:
+            pass
+        _env_pu = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
+        if _env_pu:
+            return _env_pu
         try:
             real = await _resolve_bot_username_async()
             if real:
