@@ -1192,31 +1192,33 @@ async def run_all():
                     log.warning(f"DB still unavailable: {type(_e).__name__}: {_e}")
                     await asyncio.sleep(60)
         tasks.append(safe_loop(_db_retry_loop, "db_retry_loop"))
-    if ROLE in ("all", "manage") and HAS_MGMT:
+    # The management bot MUST poll on every role that has a BOT_TOKEN: it is
+    # what answers `.پنل` inline queries for @SelfJesusBot (and secure chat).
+    # A DB advisory lock (try_acquire_poll_lock) guarantees only one replica
+    # actually polls, so running this on every host is safe.
+    if HAS_MGMT:
         tasks.append(polling_forever())
         tasks.append(safe_loop(billing_loop, "billing_loop"))
         tasks.append(safe_loop(db_maintenance_loop, "db_maintenance_loop"))
         # osint uses the admin client; only meaningful on the management host
-        tasks.append(safe_loop(osint_processor, "osint_processor"))
+        if ROLE in ("all", "manage"):
+            tasks.append(safe_loop(osint_processor, "osint_processor"))
+        else:
+            log.info("selfonly role: polling enabled for inline panel; skipping osint")
     else:
-        log.info("selfonly role: skipping polling/billing/panel/osint loops")
-    # Dedicated Premium-owned bot: started on EVERY role because the panel is
-    # now sent as a DIRECT message by this bot (custom emojis don't work in
-    # inline mode), and its callback queries must be handled on the same host.
+        log.info("No management bot available: skipping polling/billing/panel loops")
+    # Dedicated Premium-owned bot: ONLY started when PREMIUM_BOT_TOKEN is set
+    # explicitly in the environment. Inline panels now go through the main
+    # management bot (@SelfJesusBot), so the helper bot is no longer required.
     try:
         from bot.inline_bot import start_premium_inline_bot
-        try:
-            from bot.premium_emoji import prem_token as _pt, prem_user as _pu
-            _has_prem = bool(_pt())
-            _prem_u = _pu()
-        except Exception:
-            _has_prem = bool((_os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
-            _prem_u = _os.getenv("PREMIUM_BOT_USERNAME") or "?"
+        _has_prem = bool((_os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
+        _prem_u = (_os.getenv("PREMIUM_BOT_USERNAME") or "?").strip().lstrip("@") or "?"
         if _has_prem:
             log.warning("Starting dedicated premium bot (@%s)", _prem_u)
             tasks.append(safe_loop(start_premium_inline_bot, "premium_inline_bot"))
         else:
-            log.info("No PREMIUM_BOT_TOKEN — premium panel uses main bot.")
+            log.info("No explicit PREMIUM_BOT_TOKEN — inline panel handled by main bot.")
     except Exception as _pe:
         log.warning(f"premium bot not started: {_pe}")
 

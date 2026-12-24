@@ -485,13 +485,11 @@ def register(client) -> None:
         # real custom-emoji entities; the selfbot queries + clicks it, so the
         # message arrives with `via_bot` set and premium emoji intact.
         import os as _os
-        # Premium emoji can route through a DEDICATED bot (owned by a Premium
-        # account) while the main management bot keeps serving panels etc.
-        # PREMIUM_BOT_USERNAME takes precedence; fall back to PANEL_BOT_USERNAME
-        # for single-bot setups.
+        # Everything routes through the main management bot (@SelfJesusBot)
+        # inline: panel, premium emoji resends and secure chat. The dedicated
+        # premium bot is no longer used for inline.
         bot_user = (
-            _os.getenv("PREMIUM_BOT_USERNAME")
-            or _os.getenv("PANEL_BOT_USERNAME")
+            _os.getenv("PANEL_BOT_USERNAME")
             or "SelfJesusBot"
         ).lstrip("@")
         via_bot_sent = False

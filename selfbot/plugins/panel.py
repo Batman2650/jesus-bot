@@ -28,31 +28,15 @@ def register(client) -> None:
     prefix = config.PREFIX or "."
     _cmds = {f"{prefix}پنل", "پنل", f"{prefix}panel", "panel"}
 
-    def _panel_bot_usernames():
-        """Ordered list of bots that can answer the `panel` inline query.
+    def _panel_bot_username():
+        """Management bot that answers the `panel` inline query.
 
-        The dedicated premium bot (PREMIUM_BOT_USERNAME) always runs and serves
-        `panel` inline results, so try it first; fall back to the management
-        bot (PANEL_BOT_USERNAME) for single-bot setups.
+        Everything (panel, premium resends, secure chat) is routed through
+        PANEL_BOT_USERNAME / @SelfJesusBot — the dedicated premium bot is no
+        longer used for inline.
         """
-        names = []
-        for raw in (
-            os.getenv("PREMIUM_BOT_USERNAME"),
-            os.getenv("PANEL_BOT_USERNAME"),
-        ):
-            name = (raw or "").strip().lstrip("@")
-            if name and name not in names:
-                names.append(name)
-        try:
-            from bot.premium_emoji import prem_user as _prem_user
-            _pu = (_prem_user() or "").strip().lstrip("@")
-            if _pu and _pu not in names:
-                names.append(_pu)
-        except Exception:
-            pass
-        if not names:
-            names.append("SelfJesusBot")
-        return names
+        name = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").strip().lstrip("@")
+        return name or "SelfJesusBot"
 
     @client.on(events.NewMessage(outgoing=True))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
@@ -97,30 +81,23 @@ def register(client) -> None:
                     pass
             delete_task = asyncio.create_task(_del())
 
-            # Inline path: try the premium bot first, then the management bot.
+            # Inline path: always the management bot (@SelfJesusBot).
+            _bot_user = _panel_bot_username()
             results = None
             _last_err = None
-            _tried = []
-            for _bot_user in _panel_bot_usernames():
-                _tried.append(_bot_user)
-                try:
-                    _r = await asyncio.wait_for(
-                        client.inline_query(_bot_user, "panel"), timeout=20.0
-                    )
-                except Exception as e:
-                    _last_err = e
-                    continue
-                if _r:
-                    results = _r
-                    break
-                _last_err = RuntimeError(f"{_bot_user} returned no inline results")
+            try:
+                results = await asyncio.wait_for(
+                    client.inline_query(_bot_user, "panel"), timeout=20.0
+                )
+            except Exception as e:
+                _last_err = e
             if not results:
                 await delete_task
-                msg = str(_last_err) if _last_err else "inline query failed"
+                msg = str(_last_err) if _last_err else f"{_bot_user} returned no inline results"
                 hint = ""
                 if "inline" in msg.lower() or "bot" in msg.lower():
                     hint = "\n\n💡 نکته: Inline Mode ربات باید در @BotFather → /setinline فعال باشد."
-                hint += f"\n\n🤖 ربات‌های امتحان‌شده: {', '.join(_tried)}"
+                hint += f"\n\n🤖 ربات: @{_bot_user}"
                 try:
                     await event.edit(f"❌ خطا در باز کردن پنل: `{msg}`{hint}")
                 except Exception:
