@@ -45,6 +45,15 @@ def register(client) -> None:
         _conn = None
     print(f"[PANEL] register: prefix={prefix!r} cmds={_cmds!r} connected={_conn}")
 
+    @client.on(events.NewMessage())
+    async def _panel_event_probe(event: events.NewMessage.Event) -> None:
+        try:
+            _t = (event.raw_text or "")[:50]
+            if "پنل" in _t or "panel" in _t.lower():
+                print(f"[PANEL-PROBE] event text={_t!r} out={getattr(event.message,'out',None)} chat={event.chat_id} sender={event.sender_id}")
+        except Exception:
+            pass
+
     @client.on(events.NewMessage(outgoing=True))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
         try:
