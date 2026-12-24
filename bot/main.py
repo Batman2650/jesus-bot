@@ -1099,28 +1099,20 @@ async def inline_panel(query: InlineQuery):
 
     if query.query == "panel" or query.query == "پنل":
         user_id = query.from_user.id
-        
-        # Text-only panel (thumbnails removed to save DB/RAM).
-        text, kb = _panel_landing(user_id)
 
-        # Telegram REJECTS <tg-emoji> and icon_custom_emoji_id in inline results.
-        # Strip them to plain emoji for inline mode.
-        import re as _re_inline
-        text = _re_inline.sub(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", r"\1", text or "")
-
-        # Strip style/icon from buttons for inline compatibility
-        clean_rows = []
-        for row in kb.inline_keyboard:
-            clean_row = []
-            for btn in row:
-                _kw = {
-                    "text": btn.text,
-                    "callback_data": btn.callback_data if hasattr(btn, "callback_data") else None,
-                    "url": btn.url if hasattr(btn, "url") else None,
-                }
-                clean_row.append(InlineKeyboardButton(**_kw))
-            clean_rows.append(clean_row)
-        clean_kb = InlineKeyboardMarkup(inline_keyboard=clean_rows)
+        # ── Fresh, inline-safe landing (no <tg-emoji>, no icon_custom_emoji_id) ──
+        text = (
+            "╭──────────────────────────────╮\n"
+            "     ✨  <b><i>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  ✨\n"
+            "╰──────────────────────────────╯\n\n"
+            "<blockquote>⭐️ <b>به پنل کنترل خوش آمدی</b>\n"
+            "🚀 روی دکمهٔ زیر بزن تا وارد شوی</blockquote>\n\n"
+            "<blockquote expandable>✨ <i>Jesus Self • Panel</i></blockquote>"
+        )
+        clean_kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🚀 ورود به پنل", callback_data=_cb("cat_home", user_id), style="primary")],
+            [InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id), style="danger")],
+        ])
         clean_kb = _strip_live_buttons(clean_kb)
 
         article_result = InlineQueryResultArticle(
