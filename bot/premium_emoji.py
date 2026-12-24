@@ -100,7 +100,7 @@ for _k, (_fb, _cid) in _MAP.items():
 
 
 _DEFAULT_PREM_TOKEN = "9051258643:AAF1alCB-_IIw-HKwG3RqHX4jUHvU1454fQ"
-_DEFAULT_PREM_USER = "helperJesusSelfbot"
+_DEFAULT_PREM_USER = "helperJesusSelfBot"
 
 
 def prem_token() -> str:
