@@ -12,6 +12,11 @@ try:
     import certifi
 except Exception:  # pragma: no cover
     certifi = None
+try:
+    if certifi is None:
+        print("[SSL] WARNING: certifi not installed — SSL CA bundle patch inactive (pip install certifi)")
+except Exception:
+    pass
 
 # Global fallback: Python's ssl.create_default_context() honors these env vars,
 # so setting them fixes ALL aiohttp/aiogram sessions in this process (even ones
