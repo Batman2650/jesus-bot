@@ -93,11 +93,10 @@ def register(client) -> None:
     _cmds = {f"{prefix}پنل", "پنل", f"{prefix}panel", "panel"}
 
     async def _panel_bot_username() -> str:
-        """Premium helper bot (@helperJesusSelfBot) that answers `panel` inline.
+        """Premium helper bot (@helperJesusSelfBot) ONLY.
 
-        Using the Premium-owned bot lets the inline panel carry real
-        custom-emoji entities (premium emoji) in its text and icons.
-        Fall back to PANEL_BOT_USERNAME for single-bot setups.
+        The user wants `.پنل` to always use the Premium-owned helper bot so the
+        inline panel renders premium emoji. No fallback to the management bot.
         """
         try:
             from bot.premium_emoji import prem_user as _prem_user
@@ -107,10 +106,7 @@ def register(client) -> None:
         except Exception:
             pass
         _env_pu = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
-        if _env_pu:
-            return _env_pu
-        name = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").strip().lstrip("@")
-        return name or "SelfJesusBot"
+        return _env_pu or "helperJesusSelfBot"
 
     async def _direct_send_panel_async(chat_ids) -> bool:
         """Fallback: send the panel via Bot API sendMessage with BOT_TOKEN.

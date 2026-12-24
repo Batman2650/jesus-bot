@@ -143,8 +143,8 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
                 )
                 from bot.panel_sender import build_landing as _bl
                 _uid = int(query.from_user.id)
-                # First try the full-premium variant (<tg-emoji> tags in HTML).
-                # If Telegram rejects custom emoji in inline, fall back to plain.
+                # ALWAYS the full-premium variant (<tg-emoji> tags in HTML).
+                # No plain fallback: the user wants the panel fully premium.
                 _text, _kb = _bl(_uid, plain=False)
                 _res = _IQRA(
                     id=_hl.md5(_text.encode("utf-8", "ignore")).hexdigest(),
@@ -155,18 +155,12 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
                 )
                 try:
                     await query.answer([_res], cache_time=0, is_personal=True)
-                    return
                 except Exception as _prem_err:
-                    log.warning("[premium-panel] premium inline answer failed (%s); retrying plain", _prem_err)
-                _text, _kb = _bl(_uid, plain=True)
-                _res = _IQRA(
-                    id=_hl.md5(_text.encode("utf-8", "ignore")).hexdigest(),
-                    title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
-                    description="برای ارسال پنل کلیک کنید",
-                    input_message_content=_ITMC(message_text=_text, parse_mode="HTML"),
-                    reply_markup=_kb,
-                )
-                await query.answer([_res], cache_time=0, is_personal=True)
+                    log.warning("[premium-panel] premium inline answer failed: %s", _prem_err)
+                    try:
+                        await query.answer([], cache_time=0, is_personal=True)
+                    except Exception:
+                        pass
                 return
             except Exception as exc:  # noqa: BLE001
                 log.warning("[premium-panel] direct inline build failed: %s", exc)
