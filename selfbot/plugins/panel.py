@@ -93,17 +93,22 @@ def register(client) -> None:
     _cmds = {f"{prefix}پنل", "پنل", f"{prefix}panel", "panel"}
 
     async def _panel_bot_username() -> str:
-        """Management bot (@SelfJesusBot) that answers the `panel` inline query.
+        """Premium helper bot (@helperJesusSelfBot) that answers `panel` inline.
 
-        Resolve the REAL username of BOT_TOKEN via getMe so it can never drift
-        from PANEL_BOT_USERNAME. Fall back to PANEL_BOT_USERNAME.
+        Using the Premium-owned bot lets the inline panel carry real
+        custom-emoji entities (premium emoji) in its text and icons.
+        Fall back to PANEL_BOT_USERNAME for single-bot setups.
         """
         try:
-            real = await _resolve_bot_username_async()
-            if real:
-                return real
-        except Exception as exc:
-            print(f"[PANEL] resolving bot username failed: {exc}")
+            from bot.premium_emoji import prem_user as _prem_user
+            _pu = (_prem_user() or "").strip().lstrip("@")
+            if _pu:
+                return _pu
+        except Exception:
+            pass
+        _env_pu = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
+        if _env_pu:
+            return _env_pu
         name = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").strip().lstrip("@")
         return name or "SelfJesusBot"
 
