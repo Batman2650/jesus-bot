@@ -2623,7 +2623,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<code>.جیزس یادت باشه در جواب سلام بگو علیک</code>\n"
             "<code>.جیزس به خاطر داشته باش ...</code>\n"
             "<blockquote>هر یادداشتی که ثبت کنی، جیزس همیشه در هوش مصنوعی و هم در تعامل با دیگران آن را به خاطر دارد.</blockquote>\n"
-            "📋 <b>دیدن یادداشت‌ها:</b> <code>.یادداشت جیزس</code>\n"
+            "📋 <b>دیدن یادداشت‌ها:</b> <code>.یادداشت جیزس</code> یا <code>.یادداشت ثبت شده برای جیزس</code>\n"
             "🗑 <b>حذف یادداشت:</b> <code>.حذف یادداشت جیزس 1</code>\n\n"
             "🛑 <b>توقف:</b>\n"
             "<code>.جیزس خاموش شو</code> — یا در چت بگو «تموم شد / بسه»\n\n"
@@ -2647,7 +2647,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 [_cp(".جیزس خاموش شو", "danger")],
                 [_cp(".جیزس وضعیت", "primary")],
                 [_cp(".جیزس مدت 6", "primary")],
-                [_cp(".یادداشت جیزس", "primary")],
+                [_cp(".یادداشت ثبت شده برای جیزس", "primary")],
                 [_cp(".حذف یادداشت جیزس 1", "danger")],
             ]
         except Exception:
