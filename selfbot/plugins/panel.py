@@ -88,46 +88,18 @@ def register(client) -> None:
                     return
             except Exception as _pe:
                 print(f"[PANEL] direct premium send failed: {type(_pe).__name__}: {_pe}")
-        try:
-            results = await asyncio.wait_for(
-                client.inline_query(_bot_user, 'panel'), timeout=20.0
-            )
-        except Exception as e:
-            await delete_task
-            msg = str(e)
-            hint = ""
-            if "inline" in msg.lower() or "bot" in msg.lower():
-                hint = "\n\n💡 نکته: Inline Mode ربات باید در @BotFather → /setinline فعال باشد."
-            try:
-                await event.edit(f"❌ خطا در باز کردن پنل: `{msg}`{hint}")
-            except Exception:
-                try:
-                    await client.send_message(event.chat_id, f"❌ خطا: {msg}{hint}")
-                except Exception:
-                    pass
-            return
-
-        if not results:
-            await delete_task
-            try:
-                await event.edit("❌ پنل خالی برگشت. مطمئن شو Inline Mode ربات در @BotFather فعال است.")
-            except Exception:
-                try:
-                    await client.send_message(event.chat_id, "❌ پنل خالی برگشت.")
-                except Exception:
-                    pass
-            return
-
-        try:
-            await results[0].click(event.chat_id)
-        except Exception as e:
-            await delete_task
-            try:
-                await event.edit(f"❌ ارسال پنل ناموفق: `{e}`")
-            except Exception:
-                try:
-                    await client.send_message(event.chat_id, f"❌ ارسال پنل ناموفق: {e}")
-                except Exception:
-                    pass
-            return
+        # Direct-send failed (bot cannot message Saved Messages, or the user
+        # hasn't /start'ed the Premium bot). Show a clear actionable message
+        # instead of falling back to inline (which times out).
         await delete_task
+        _pu_hint = _prem_user or "helperJesusSelfBot"
+        _hint = (
+            f"⚠️ ارسال پنل مستقیم ناموفق بود.\n\n"
+            f"👉 یک‌بار ربات @{_pu_hint} را باز کن و دکمهٔ **Start** را بزن، "
+            f"بعد دوباره `.پنل` را بفرست.\n\n"
+            "(ربات‌ها نمی‌توانند به Saved Messages پیام بدهند — پنل در چت خصوصی با ربات می‌آید.)"
+        )
+        try:
+            await client.send_message(event.chat_id, _hint)
+        except Exception:
+            pass

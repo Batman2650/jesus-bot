@@ -81,7 +81,19 @@ async def send_panel(chat_id: int, uid: int, landing: bool = True) -> bool:
         text = _upgrade_html(text)
     except Exception:
         pass
-    bot = Bot(token=token)
+    # Use TG_PROXY if set (hosts in Iran often need it to reach api.telegram.org).
+    import os as _os
+    _proxy = (_os.getenv("TG_PROXY", "") or "").strip() or None
+    if _proxy and not any(_proxy.startswith(s) for s in ("http://", "https://", "socks5://", "socks4://")):
+        _proxy = None
+    try:
+        if _proxy:
+            from aiogram.client.session.aiohttp import AiohttpSession as _AS
+            bot = Bot(token=token, session=_AS(proxy=_proxy, timeout=20))
+        else:
+            bot = Bot(token=token)
+    except Exception:
+        bot = Bot(token=token)
     _last_err = None
     # Try the original chat first (works in groups / private chat with bot).
     # Then fall back to the user's private chat with the bot (requires the
