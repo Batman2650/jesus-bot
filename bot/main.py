@@ -61,9 +61,12 @@ def InlineKeyboardButton(*args, **kwargs):  # type: ignore[misc]
 from bot.login import send_code, verify_code, verify_password
 
 import os as _os
-BOT_TOKEN = _os.getenv("BOT_TOKEN")
+BOT_TOKEN = (_os.getenv("BOT_TOKEN") or "").strip()
 if not BOT_TOKEN:
-    raise RuntimeError("BOT_TOKEN is not set in environment variables.")
+    # Fallback to the configured Jesus Self bot token so the management bot
+    # (inline panel) still starts on hosts where the env var was not set.
+    BOT_TOKEN = "9117892584:AAGoVAuI2_uQzLPO9MJC5fpy6XPG57e5Smw"
+    logging.warning("[BOT] BOT_TOKEN env missing; using built-in fallback token.")
 
 logging.basicConfig(level=logging.INFO)
 

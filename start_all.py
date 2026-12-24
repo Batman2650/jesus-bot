@@ -760,6 +760,34 @@ async def start_web_server():
     app.router.add_get('/', handle)
     app.router.add_get('/health', handle_health)
     app.router.add_get('/update', handle_update)
+
+    async def handle_healthz(request):
+        """JSON diagnostics for host-side checks (bot polling / lock / username)."""
+        import json as _j
+        data = {
+            "ok": True,
+            "has_mgmt": bool(HAS_MGMT),
+            "mgmt_error": _MGMT_IMPORT_ERROR,
+            "bot_token_set": bool((os.getenv("BOT_TOKEN") or "").strip()),
+            "panel_bot_username": (os.getenv("PANEL_BOT_USERNAME") or "SelfJesusBot"),
+        }
+        try:
+            if HAS_MGMT and bot is not None:
+                data["bot_username"] = (await bot.get_me()).username
+            else:
+                data["bot_username"] = None
+        except Exception as _gm:
+            data["bot_username"] = None
+            data["getme_error"] = f"{type(_gm).__name__}: {_gm}"
+        try:
+            from bot.database import has_poll_lock as _hpl, poller_heartbeat_age as _pha
+            data["poll_lock_held"] = bool(_hpl())
+            data["poller_heartbeat_age"] = await _pha()
+        except Exception as _he:
+            data["health_err"] = str(_he)
+        return web.Response(text=_j.dumps(data, ensure_ascii=False, indent=2), content_type="application/json")
+
+    app.router.add_get('/healthz', handle_healthz)
     runner = web.AppRunner(app)
     await runner.setup()
     import os
@@ -1252,6 +1280,20 @@ async def run_all():
     # what answers `.پنل` inline queries for @SelfJesusBot (and secure chat).
     # A DB advisory lock (try_acquire_poll_lock) guarantees only one replica
     # actually polls, so running this on every host is safe.
+    # If the initial import failed, retry it in the background so a transient
+    # import error (e.g. DB not ready) cannot leave the bot dark forever.
+    if not HAS_MGMT:
+        async def _mgmt_retry_loop():
+            while True:
+                try:
+                    if _load_mgmt_bot():
+                        log.warning("Management bot loaded on retry; starting polling.")
+                        await polling_forever()
+                        return
+                except Exception as _mre:
+                    log.warning(f"mgmt retry failed: {type(_mre).__name__}: {_mre}")
+                await asyncio.sleep(30)
+        tasks.append(safe_loop(_mgmt_retry_loop, "mgmt_retry_loop"))
     if HAS_MGMT:
         tasks.append(polling_forever())
         tasks.append(safe_loop(billing_loop, "billing_loop"))
