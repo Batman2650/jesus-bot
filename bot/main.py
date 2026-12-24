@@ -19,6 +19,13 @@ from persiantools.jdatetime import JalaliDate
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InlineQuery, InlineQueryResultArticle, InputTextMessageContent, InlineQueryResultPhoto
 from aiogram import F
 from bot.database import add_user, get_user, set_user_phone, save_session, get_yaqoot, add_yaqoot, get_all_active_users, deduct_yaqoot, deactivate_user, set_user_active
+try:
+    from bot.premium_emoji import tg as _tg, icon as _pe_icon
+except Exception:
+    def _tg(key, fallback=None, text=None):  # type: ignore
+        return text or fallback or "✨"
+    def _pe_icon(key):  # type: ignore
+        return None
 
 # ── aiogram compatibility: `style=` (button colors, Bot API 9.4+) ──
 # aiogram's TelegramObject uses pydantic `extra="allow"`, so even an older
@@ -424,13 +431,11 @@ def _btn(label, data, user_id, style="normal", color=None, plain=False, icon=Non
         kwargs["style"] = chosen_color
     if icon:
         try:
-            from bot.premium_emoji import icon as _pe_icon
             _cid = _pe_icon(icon)
             if _cid:
                 try:
                     return InlineKeyboardButton(**kwargs, icon_custom_emoji_id=_cid)
                 except TypeError:
-                    # Older aiogram without icon_custom_emoji_id — keep the button.
                     pass
         except Exception:
             pass
@@ -557,7 +562,6 @@ def _apply_glass_styles(kb):
 
 
 def _panel_landing(user_id):
-    from bot.premium_emoji import tg as _tg
     text = (
         "╭──────────────────────────────╮\n"
         f"     {_tg('sparkles')}  <b><i>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  {_tg('sparkles')}\n"
@@ -589,7 +593,6 @@ def _panel_main(user_id, balance):
     except Exception:
         date_shamsi = date_miladi
 
-    from bot.premium_emoji import tg as _tg
     text = (
         "╭──────────────────────────────╮\n"
         f"   {_tg('sparkles')}  <b><i>پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  {_tg('sparkles')}\n"
@@ -1662,7 +1665,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         return
     if cat == "games":
         games_text = (
-            "🎮 <b>بخش بازی‌ها</b>\n\n"
+            f"{_tg('game')} <b>بخش بازی‌ها</b>\n\n"
             "بازی مورد نظر خود را انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -1682,7 +1685,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
 
     if data_str == "cat_meowie_info":
         meowie_text = (
-            "🐱 <b>بخش میویی</b>\n\n"
+            f"{_tg('cat')} <b>بخش میویی</b>\n\n"
             "قابلیت مورد نظر را انتخاب کنید:"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -1900,7 +1903,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         return
     elif cat == "tools":
         tools_text = (
-            "🛠 <b>بخش ابزارها</b>\n\n"
+            f"{_tg('tools')} <b>بخش ابزارها</b>\n\n"
             "ابزار مورد نظر خود را انتخاب کنید:"
         )
         # ── Premium-emoji feature visibility gate ────────────────────
@@ -1969,7 +1972,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         _stx_short = _stx if len(_stx) <= 60 else _stx[:60] + "..."
         _sp_short = _sp if len(_sp) <= 60 else _sp[:60] + "..."
         info_text = (
-            "🤖 <b>بخش منشی</b>\n\n"
+            f"{_tg('robot')} <b>بخش منشی</b>\n\n"
             "<blockquote>وقتی پیامی در پیوی شما می‌آید و شما آفلاین هستید، سلف به‌جای شما پاسخ می‌دهد. دو حالت دارد: منشی معمولی (پاسخ ثابت) و منشی هوشمند (پاسخ AI با شخصیت دلخواه).</blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "📢 <b>منشی معمولی</b>\n"
@@ -2323,7 +2326,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             _curse_count = 0
 
         lines = [
-            "☠️ <b>بخش دشمنان</b>",
+            f"{_tg('skull')} <b>بخش دشمنان</b>",
             "",
             "<blockquote>هر شخصی که به لیست دشمنان اضافه کنی، با دیدن هر پیام او در پیوی یا گروه، سلف یک فحش از لیست فحش‌های تو به او می‌دهد.</blockquote>",
             "",
@@ -2408,7 +2411,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             _lp = 0
         _lp_s = "🟢 فعال" if _lp else "🔴 غیرفعال"
         info_text = (
-            "⚙️ <b>بخش مدیریت</b>\n\n"
+            f"{_tg('settings')} <b>بخش مدیریت</b>\n\n"
             f"📊 <b>وضعیت فعلی:</b>\n"
             f"┗ 🔒 قفل پیوی: {_lp_s}\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
@@ -2981,7 +2984,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         await callback.answer("👁 بخش نظارت و سرگرمی (به‌زودی)", show_alert=True)
     elif cat == "cheat":
         cheat_text = (
-            "🎭 <b>بخش تقلب (بازی‌های شانسی)</b>\n\n"
+            f"{_tg('mask')} <b>بخش تقلب (بازی‌های شانسی)</b>\n\n"
             "یکی از بازی‌های زیر را انتخاب کنید. (نتیجه کاملاً تصادفی است)\n"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
