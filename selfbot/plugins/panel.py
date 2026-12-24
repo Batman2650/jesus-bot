@@ -65,6 +65,18 @@ def register(client) -> None:
                 pass
         delete_task = asyncio.create_task(_del())
 
+        # Premium path: send the panel DIRECTLY via the Premium-owned bot.
+        # Telegram does not allow custom emojis in inline mode, so the old
+        # inline_query flow could never render premium emoji.
+        try:
+            from bot.panel_sender import send_panel as _send_panel
+            _uid = (await client.get_me()).id
+            _sent = await _send_panel(event.chat_id, _uid, landing=True)
+            if _sent:
+                await delete_task
+                return
+        except Exception as _pe:
+            print(f"[PANEL] direct premium send failed: {_pe}")
         try:
             results = await client.inline_query(_bot_user, 'panel')
         except Exception as e:

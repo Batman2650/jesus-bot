@@ -1193,24 +1193,23 @@ async def run_all():
         tasks.append(safe_loop(db_maintenance_loop, "db_maintenance_loop"))
         # osint uses the admin client; only meaningful on the management host
         tasks.append(safe_loop(osint_processor, "osint_processor"))
-        # Optional dedicated inline-only bot for premium emoji resends.
-        # Enabled only when PREMIUM_BOT_TOKEN is set. This lets a friend's
-        # Premium-owned bot serve premium emoji while the main management
-        # bot keeps handling panels, billing, and everything else.
-        try:
-            from bot.inline_bot import start_premium_inline_bot
-            if (_os.getenv("PREMIUM_BOT_TOKEN") or "").strip():
-                log.warning(
-                    "Starting dedicated premium-inline bot (@%s)",
-                    (_os.getenv("PREMIUM_BOT_USERNAME") or "?")
-                )
-                tasks.append(safe_loop(start_premium_inline_bot, "premium_inline_bot"))
-            else:
-                log.info("No PREMIUM_BOT_TOKEN — premium inline uses main bot.")
-        except Exception as _pe:
-            log.warning(f"premium inline bot not started: {_pe}")
     else:
         log.info("selfonly role: skipping polling/billing/panel/osint loops")
+    # Dedicated Premium-owned bot: started on EVERY role because the panel is
+    # now sent as a DIRECT message by this bot (custom emojis don't work in
+    # inline mode), and its callback queries must be handled on the same host.
+    try:
+        from bot.inline_bot import start_premium_inline_bot
+        if (_os.getenv("PREMIUM_BOT_TOKEN") or "").strip():
+            log.warning(
+                "Starting dedicated premium bot (@%s)",
+                (_os.getenv("PREMIUM_BOT_USERNAME") or "?")
+            )
+            tasks.append(safe_loop(start_premium_inline_bot, "premium_inline_bot"))
+        else:
+            log.info("No PREMIUM_BOT_TOKEN — premium panel uses main bot.")
+    except Exception as _pe:
+        log.warning(f"premium bot not started: {_pe}")
 
     await asyncio.gather(*tasks, return_exceptions=True)
     # Top-level keepalive (should never reach here if gather works)

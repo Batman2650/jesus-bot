@@ -1,0 +1,80 @@
+"""Direct-send panel renderer.
+
+Telegram does NOT allow custom/premium emojis in inline mode — only in
+messages sent directly by a bot whose owner has Premium. The panel used to
+be delivered via `client.inline_query(...)`, so none of the <tg-emoji>
+entities ever rendered.
+
+This module renders the panel and sends it directly with the Premium bot
+(`PREMIUM_BOT_TOKEN`). It is self-contained (no bot.main import) so the
+selfbot plugin can call it on a selfonly host too.
+"""
+import html
+from typing import Optional
+
+from aiogram import Bot
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+from bot.premium_emoji import tg as _tg, icon as _pe_icon
+
+
+def _cb(data: str, uid: int) -> str:
+    return f"{data}:{uid}"
+
+
+def _btn(label: str, data: str, uid: int, style: str = "normal", icon: Optional[str] = None):
+    styles = {
+        "primary": "◤▬ {label} ▬◥",
+        "accent":  "✦ ▸ {label} ◂ ✦",
+        "danger":  "▬▬ ❖ {label} ❖ ▬▬",
+        "tab":     "◈ {label} ◈",
+        "normal":  "▸ {label} ◂",
+    }
+    fmt = styles.get(style, styles["normal"]).format(label=label)
+    kw = {"text": fmt, "callback_data": _cb(data, uid)}
+    if style in ("primary", "danger"):
+        kw["style"] = style
+    if icon:
+        try:
+            cid = _pe_icon(icon)
+            if cid:
+                kw["icon_custom_emoji_id"] = cid
+        except Exception:
+            pass
+    return InlineKeyboardButton(**kw)
+
+
+def build_landing(uid: int):
+    text = (
+        "╭──────────────────────────────╮\n"
+        f"     {_tg('sparkles')}  <b><i>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  {_tg('sparkles')}\n"
+        "╰──────────────────────────────╯\n\n"
+        f"<blockquote>{_tg('star')} <b>به پنل کنترل خوش آمدی</b>\n"
+        f"{_tg('rocket')} روی دکمهٔ زیر بزن تا وارد شوی</blockquote>\n\n"
+        f"<blockquote expandable>{_tg('sparkles')} <i>Jesus Self • Panel</i></blockquote>"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [_btn("ورود به پنل", "cat_home", uid, style="primary", icon="rocket")],
+        [_btn("بستن پنل", "feat_close", uid, style="danger", icon="cancel")],
+    ])
+    return text, kb
+
+
+async def send_panel(chat_id: int, uid: int, landing: bool = True) -> bool:
+    """Send the panel directly via the Premium bot. Returns True on success."""
+    import os
+    token = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
+    if not token:
+        return False
+    text, kb = build_landing(uid)
+    bot = Bot(token=token)
+    try:
+        await bot.send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            await bot.session.close()
+        except Exception:
+            pass
