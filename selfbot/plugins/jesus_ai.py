@@ -1140,6 +1140,49 @@ def register(client, owner_id: int | None = None) -> None:
         is_chat_question = any(k in prompt for k in context_keywords)
 
         context_text = ""
+
+        # ── REPLIED MESSAGE CONTEXT ────────────────────────────────
+        # When the user replies to SOMEONE ELSE's message and writes
+        # `.جیزس ...`, Jesus must read that replied message fully (text,
+        # author, links) and use it as the subject of the answer.
+        try:
+            if getattr(event.message, "reply_to_msg_id", None):
+                _rep_ctx = await event.get_reply_message()
+                if _rep_ctx is not None:
+                    _rep_author = "کاربر"
+                    try:
+                        _rs = await _rep_ctx.get_sender()
+                        _rep_author = (
+                            getattr(_rs, "first_name", None)
+                            or getattr(_rs, "username", None)
+                            or getattr(_rs, "title", None)
+                            or "کاربر"
+                        )
+                    except Exception:
+                        pass
+                    _rep_text = (getattr(_rep_ctx, "raw_text", None) or getattr(_rep_ctx, "message", None) or "").strip()
+                    # Also grab links/entities if any
+                    _rep_links = []
+                    try:
+                        for _ent in (getattr(_rep_ctx, "entities", None) or []):
+                            _u = getattr(_ent, "url", None)
+                            if _u:
+                                _rep_links.append(_u)
+                    except Exception:
+                        pass
+                    if _rep_text or _rep_links:
+                        _rep_block = (
+                            "\n\n[پیام ریپلای‌شده — این پیامی است که کاربر روی آن ریپلای زده و درباره‌اش می‌پرسد]\n"
+                            f"نویسنده: {_rep_author}\n"
+                            f"متن: {_rep_text[:2000]}"
+                        )
+                        if _rep_links:
+                            _rep_block += "\nلینک‌ها: " + " | ".join(_rep_links[:5])
+                        _rep_block += "\n[/پیام ریپلای‌شده]"
+                        context_text += _rep_block
+        except Exception as _rce:
+            print(f"[AI] reply-context read failed: {_rce}")
+
         if is_chat_question:
             try:
                 messages = await client.get_messages(event.chat_id, limit=10)
@@ -1149,7 +1192,7 @@ def register(client, owner_id: int | None = None) -> None:
                         sender = await m.get_sender()
                         name = getattr(sender, "first_name", "Unknown")
                         context_lines.append(f"{name}: {m.text}")
-                context_text = "\n\nContext of recent messages in this chat:\n" + "\n".join(context_lines)
+                context_text += "\n\nContext of recent messages in this chat:\n" + "\n".join(context_lines)
             except Exception:
                 pass
 
