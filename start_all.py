@@ -1345,18 +1345,16 @@ async def run_all():
     # whenever a premium token exists (env OR the built-in default).
     try:
         from bot.inline_bot import start_premium_inline_bot
-        try:
-            from bot.premium_emoji import prem_token as _pt, prem_user as _pu
-            _has_prem = bool(_pt())
-            _prem_u = (_pu() or "?").strip().lstrip("@") or "?"
-        except Exception:
-            _has_prem = bool((_os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
-            _prem_u = (_os.getenv("PREMIUM_BOT_USERNAME") or "?").strip().lstrip("@") or "?"
+        # Only start the dedicated premium helper bot if PREMIUM_BOT_TOKEN is
+        # explicitly set in the environment. The default setup uses the main
+        # management bot (@SelfJesusBot) for everything.
+        _has_prem = bool((_os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
+        _prem_u = (_os.getenv("PREMIUM_BOT_USERNAME") or "?").strip().lstrip("@") or "?"
         if _has_prem:
             log.warning("Starting dedicated premium bot (@%s)", _prem_u)
             tasks.append(safe_loop(start_premium_inline_bot, "premium_inline_bot"))
         else:
-            log.info("No explicit PREMIUM_BOT_TOKEN — inline panel handled by main bot.")
+            log.info("No explicit PREMIUM_BOT_TOKEN — premium helper bot disabled.")
     except Exception as _pe:
         log.warning(f"premium bot not started: {_pe}")
 
