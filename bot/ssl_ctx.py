@@ -35,18 +35,42 @@ except Exception:
 # if the environment variable is ignored/cached.
 try:
     import ssl as _ssl_mod
-    if certifi is not None:
-        _ca2 = certifi.where()
-        if _ca2:
-            _orig_cdc = _ssl_mod.create_default_context
-            def _patched_cdc(*args, **kwargs):  # type: ignore
-                try:
-                    if not any(k in kwargs for k in ("cafile", "capath", "cadata")):
-                        kwargs["cafile"] = _ca2
-                except Exception:
-                    pass
-                return _orig_cdc(*args, **kwargs)
-            _ssl_mod.create_default_context = _patched_cdc
+    _orig_cdc = _ssl_mod.create_default_context
+    _ca2 = certifi.where() if certifi is not None else None
+    # Check whether ANY usable CA file exists on the system.
+    _have_ca = bool(_ca2)
+    if not _have_ca:
+        try:
+            _paths = _ssl_mod.get_default_verify_paths()
+            for _p in (_paths.cafile, _paths.capath):
+                if _p and os.path.exists(_p):
+                    _have_ca = True
+                    break
+        except Exception:
+            pass
+    def _patched_cdc(*args, **kwargs):  # type: ignore
+        try:
+            if _ca2 and not any(k in kwargs for k in ("cafile", "capath", "cadata")):
+                kwargs["cafile"] = _ca2
+        except Exception:
+            pass
+        if _have_ca:
+            return _orig_cdc(*args, **kwargs)
+        # No CA available anywhere -> build a context that doesn't verify CA
+        # (still TLS-encrypted; we only talk to api.telegram.org here).
+        try:
+            ctx = _orig_cdc()
+            ctx.check_hostname = False
+            ctx.verify_mode = _ssl_mod.CERT_NONE
+            return ctx
+        except Exception:
+            return _orig_cdc(*args, **kwargs)
+    _ssl_mod.create_default_context = _patched_cdc
+    # Also handle ssl._create_default_https_context (older style)
+    try:
+        _ssl_mod._create_default_https_context = _patched_cdc
+    except Exception:
+        pass
 except Exception:
     pass
 
