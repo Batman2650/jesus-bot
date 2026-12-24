@@ -29,10 +29,13 @@ def register(client) -> None:
         except Exception:
             _prem_tok = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
             _prem_user = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
-        # For the inline fallback we must use a bot with Inline Mode enabled.
-        # helperJesusSelfBot has inline disabled (supports_inline_queries:false),
-        # so fallback uses the management bot instead.
-        _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
+        # Inline fallback: use the Premium bot if it now has Inline Mode enabled,
+        # otherwise the management bot.
+        _use_prem_default = (os.getenv("PANEL_USE_PREMIUM", "1") or "1").strip().lower() in ("1", "true", "yes", "on")
+        if _use_prem_default and _prem_user:
+            _bot_user = _prem_user
+        else:
+            _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
 
         # ── Balance gate: 0 yaqoot → panel must not open at all. ──
         try:
@@ -69,10 +72,10 @@ def register(client) -> None:
                 pass
         delete_task = asyncio.create_task(_del())
 
-        # Premium direct-send is READY but disabled by default. Set
-        # PANEL_USE_PREMIUM=1 in the environment to switch `.پنل` from the
-        # old inline bot to a direct message from the Premium bot.
-        _use_prem = (os.getenv("PANEL_USE_PREMIUM", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
+        # Premium path is now ON by default: `.پنل` is sent directly by the
+        # Premium-owned bot (custom emoji work only in direct messages).
+        # Set PANEL_USE_PREMIUM=0 to go back to the old inline bot.
+        _use_prem = (os.getenv("PANEL_USE_PREMIUM", "1") or "1").strip().lower() in ("1", "true", "yes", "on")
         if _use_prem:
             try:
                 from bot.panel_sender import send_panel as _send_panel
