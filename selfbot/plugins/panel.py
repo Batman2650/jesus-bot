@@ -197,16 +197,27 @@ def register(client) -> None:
                     print(f"[PANEL] could not save panel chat id: {_e}")
             asyncio.create_task(_record())
 
-            # Delete the .پنل command (best effort)
             async def _del():
                 try:
                     await event.delete()
                 except Exception:
                     pass
-            delete_task = asyncio.create_task(_del())
 
-            # Inline path: always the management bot (@SelfJesusBot).
+            async def _report(msg: str):
+                """Always give the user visible feedback (edit if possible, else send)."""
+                try:
+                    await event.edit(msg)
+                    return
+                except Exception:
+                    pass
+                try:
+                    await client.send_message(event.chat_id, msg)
+                except Exception:
+                    pass
+
+            # Inline path: premium helper bot first, then management bot.
             _bot_user = await _panel_bot_username()
+            print(f"[PANEL] inline_query -> @{_bot_user}")
             results = None
             _last_err = None
             try:
@@ -215,59 +226,36 @@ def register(client) -> None:
                 )
             except Exception as e:
                 _last_err = e
-            if not results:
-                # Inline failed (timeout / not answered). Fall back to a direct
-                # Bot API sendMessage so `.پنل` still opens the panel.
-                _sent = False
+                print(f"[PANEL] inline_query failed: {type(e).__name__}: {e}")
+
+            if results:
                 try:
-                    _sent = await _direct_send_panel_async([event.chat_id, uid])
-                except Exception as _ds:
-                    print(f"[PANEL] direct fallback crashed: {_ds}")
-                await delete_task
-                if _sent:
-                    try:
-                        await event.edit("✅ پنل به‌صورت مستقیم ارسال شد (inline در دسترس نبود).")
-                    except Exception:
-                        pass
+                    await results[0].click(event.chat_id)
+                    await _del()
                     return
-                msg = str(_last_err) if _last_err else f"{_bot_user} returned no inline results"
-                hint = ""
-                if "inline" in msg.lower() or "bot" in msg.lower():
-                    hint = "\n\n💡 نکته: Inline Mode ربات باید در @BotFather → /setinline فعال باشد."
-                hint += f"\n\n🤖 ربات: @{_bot_user}"
-                try:
-                    await event.edit(f"❌ خطا در باز کردن پنل: `{msg}`{hint}")
-                except Exception:
-                    try:
-                        await client.send_message(event.chat_id, f"❌ خطا: {msg}{hint}")
-                    except Exception:
-                        pass
-                return
+                except Exception as e:
+                    _last_err = e
+                    print(f"[PANEL] inline click failed: {type(e).__name__}: {e}")
 
-            if not results:
-                await delete_task
-                try:
-                    await event.edit("❌ پنل خالی برگشت. مطمئن شو Inline Mode ربات در @BotFather فعال است.")
-                except Exception:
-                    try:
-                        await client.send_message(event.chat_id, "❌ پنل خالی برگشت.")
-                    except Exception:
-                        pass
-                return
-
+            # Inline failed / empty / click failed -> direct fallback via Bot API.
+            print(f"[PANEL] inline unavailable; trying direct send (chat_id={event.chat_id}, uid={uid})")
+            _sent = False
             try:
-                await results[0].click(event.chat_id)
-            except Exception as e:
-                await delete_task
-                try:
-                    await event.edit(f"❌ ارسال پنل ناموفق: `{e}`")
-                except Exception:
-                    try:
-                        await client.send_message(event.chat_id, f"❌ ارسال پنل ناموفق: {e}")
-                    except Exception:
-                        pass
+                _sent = await _direct_send_panel_async([event.chat_id, uid])
+            except Exception as _ds:
+                print(f"[PANEL] direct fallback crashed: {_ds}")
+            if _sent:
+                await _del()
+                print("[PANEL] direct send succeeded")
                 return
-            await delete_task
+
+            msg = str(_last_err) if _last_err else f"{_bot_user} returned no inline results"
+            hint = ""
+            if "inline" in msg.lower() or "bot" in msg.lower():
+                hint = "\n\n💡 نکته: Inline Mode ربات باید در @BotFather → /setinline فعال باشد."
+            hint += f"\n\n🤖 ربات: @{_bot_user}"
+            await _report(f"❌ خطا در باز کردن پنل: `{msg}`{hint}")
+            return
         except Exception as _top_err:
             print(f"[PANEL] handler crashed: {type(_top_err).__name__}: {_top_err}")
             try:
