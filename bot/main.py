@@ -612,11 +612,11 @@ def _apply_glass_styles(kb):
 def _panel_landing(user_id):
     text = (
         "╭──────────────────────────────╮\n"
-        f"     {_tg('sparkles')}  <b><i>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  {_tg('sparkles')}\n"
+        "     ✨  <b><i>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  ✨\n"
         "╰──────────────────────────────╯\n\n"
-        f"<blockquote>{_tg('star')} <b>به پنل کنترل خوش آمدی</b>\n"
-        f"{_tg('rocket')} روی دکمهٔ زیر بزن تا وارد شوی</blockquote>\n\n"
-        f"<blockquote expandable>{_tg('sparkles')} <i>Jesus Self • Panel</i></blockquote>"
+        "<blockquote>⭐️ <b>به پنل کنترل خوش آمدی</b>\n"
+        "🚀 روی دکمهٔ زیر بزن تا وارد شوی</blockquote>\n\n"
+        "<blockquote expandable>✨ <i>Jesus Self • Panel</i></blockquote>"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [_btn("🚀 ورود به پنل", "cat_home", user_id, style="primary", color="primary", icon="rocket")],
