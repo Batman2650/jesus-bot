@@ -1,20 +1,19 @@
 """Starts both the Management Bot and the Selfbot in the same process for Render."""
 import asyncio
-# Ensure certifi CA bundle is registered before any aiohttp/aiogram session.
-try:
-    import bot.ssl_ctx as _ssl_ctx  # noqa: F401
-except Exception:
-    pass
-# Install certifi if missing (fixes SSLCertVerificationError on minimal hosts).
+# Install certifi BEFORE ssl_ctx import so it can set SSL_CERT_FILE env var.
 try:
     import certifi as _certifi  # noqa: F401
 except Exception:
     try:
         import subprocess as _sp, sys as _sy
         _sp.run([_sy.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-q", "certifi"], timeout=120)
-        import certifi as _certifi2  # noqa: F401
     except Exception:
         pass
+# Ensure certifi CA bundle is registered before any aiohttp/aiogram session.
+try:
+    import bot.ssl_ctx as _ssl_ctx  # noqa: F401
+except Exception:
+    pass
 import logging
 from aiohttp import web
 import os, sys, subprocess, time
