@@ -80,14 +80,18 @@ def register(client) -> None:
             try:
                 from bot.panel_sender import send_panel as _send_panel
                 _uid = (await client.get_me()).id
-                _sent = await _send_panel(event.chat_id, _uid, landing=True)
+                _sent = await asyncio.wait_for(
+                    _send_panel(event.chat_id, _uid, landing=True), timeout=15.0
+                )
                 if _sent:
                     await delete_task
                     return
             except Exception as _pe:
-                print(f"[PANEL] direct premium send failed: {_pe}")
+                print(f"[PANEL] direct premium send failed: {type(_pe).__name__}: {_pe}")
         try:
-            results = await client.inline_query(_bot_user, 'panel')
+            results = await asyncio.wait_for(
+                client.inline_query(_bot_user, 'panel'), timeout=20.0
+            )
         except Exception as e:
             await delete_task
             msg = str(e)

@@ -87,9 +87,13 @@ async def send_panel(chat_id: int, uid: int, landing: bool = True) -> bool:
     # Then fall back to the user's private chat with the bot (requires the
     # user to have pressed /start on the premium bot once). Bots CANNOT send
     # to a user's Saved Messages — that's why .پنل in Saved Messages failed.
+    import asyncio as _aio
     for _target in (chat_id, uid):
         try:
-            await bot.send_message(_target, text, reply_markup=kb, parse_mode="HTML")
+            await _aio.wait_for(
+                bot.send_message(_target, text, reply_markup=kb, parse_mode="HTML"),
+                timeout=10.0,
+            )
             return True
         except Exception as _e:
             _last_err = _e
