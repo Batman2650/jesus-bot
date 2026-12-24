@@ -1103,7 +1103,12 @@ async def inline_panel(query: InlineQuery):
         # Text-only panel (thumbnails removed to save DB/RAM).
         text, kb = _panel_landing(user_id)
 
-        # Strip style from buttons for inline compatibility
+        # Telegram REJECTS <tg-emoji> and icon_custom_emoji_id in inline results.
+        # Strip them to plain emoji for inline mode.
+        import re as _re_inline
+        text = _re_inline.sub(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", r"\1", text or "")
+
+        # Strip style/icon from buttons for inline compatibility
         clean_rows = []
         for row in kb.inline_keyboard:
             clean_row = []
@@ -1113,9 +1118,6 @@ async def inline_panel(query: InlineQuery):
                     "callback_data": btn.callback_data if hasattr(btn, "callback_data") else None,
                     "url": btn.url if hasattr(btn, "url") else None,
                 }
-                _ic = getattr(btn, "icon_custom_emoji_id", None)
-                if _ic:
-                    _kw["icon_custom_emoji_id"] = _ic
                 clean_row.append(InlineKeyboardButton(**_kw))
             clean_rows.append(clean_row)
         clean_kb = InlineKeyboardMarkup(inline_keyboard=clean_rows)
