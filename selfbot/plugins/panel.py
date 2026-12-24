@@ -39,7 +39,11 @@ def register(client) -> None:
     # Valid forms of the command (after normalization): `.پنل`, `پنل`, or with
     # any custom prefix.
     _cmds = {f"{prefix}پنل", "پنل", f"{prefix}panel", "panel"}
-    print(f"[PANEL] register: prefix={prefix!r} cmds={_cmds!r}")
+    try:
+        _conn = client.is_connected()
+    except Exception:
+        _conn = None
+    print(f"[PANEL] register: prefix={prefix!r} cmds={_cmds!r} connected={_conn}")
 
     @client.on(events.NewMessage(outgoing=True))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
