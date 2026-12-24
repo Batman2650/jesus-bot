@@ -2257,17 +2257,18 @@ async def process_inline_panel_callback(callback: CallbackQuery):
     if data_str == "tool_enemies_info" or data_str.startswith("enemy_del:") or data_str.startswith("curse_pack_show:"):
         from bot.database import get_enemies, remove_enemy
         _removed = False
+        _del_eid = None
+        _del_ok = False
         if data_str.startswith("enemy_del:"):
             try:
-                eid = int(data_str.split(":", 1)[1])
-                await remove_enemy(callback.from_user.id, eid)
+                _del_eid = int(data_str.split(":", 1)[1])
+                await remove_enemy(callback.from_user.id, _del_eid)
                 try:
                     from bot.database import is_enemy as _is_enemy
-                    if await _is_enemy(callback.from_user.id, eid):
-                        await remove_enemy(callback.from_user.id, eid)
+                    if await _is_enemy(callback.from_user.id, _del_eid):
+                        await remove_enemy(callback.from_user.id, _del_eid)
                 except Exception:
                     pass
-                _removed = True
             except Exception as exc:
                 await callback.answer(f"خطا: {exc}", show_alert=True)
                 return
@@ -2275,6 +2276,18 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             enemies = await get_enemies(callback.from_user.id)
         except Exception:
             enemies = []
+        if _del_eid is not None:
+            # Success only if the id is really gone from the list we just read.
+            _still_there = False
+            for _e in enemies:
+                try:
+                    if abs(int(_e["enemy_id"])) == abs(int(_del_eid)):
+                        _still_there = True
+                        break
+                except Exception:
+                    continue
+            _del_ok = not _still_there
+            _removed = _del_ok
         # Curse packs state
         try:
             from selfbot.plugins.curse_packs import CURSE_PACKS
@@ -2353,7 +2366,13 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         info_text = "\n".join(lines)
         try:
             await _edit_panel(callback, info_text, kb)
-            await callback.answer("✅ دشمن از لیست حذف شد" if _removed else None)
+            if data_str.startswith("enemy_del:") or data_str == "tool_enemies_info":
+                if _del_eid is not None:
+                    await callback.answer("✅ دشمن از لیست حذف شد" if _del_ok else "⚠️ حذف نشد؛ دوباره تلاش کن")
+                else:
+                    await callback.answer()
+            else:
+                await callback.answer()
         except Exception as e:
             try:
                 await callback.answer(f"خطا: {e}", show_alert=True)

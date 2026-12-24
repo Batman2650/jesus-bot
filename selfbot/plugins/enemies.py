@@ -143,6 +143,24 @@ def register(client) -> None:
                     _ENEMY_CACHE.pop((uid, _c), None)
                 except Exception:
                     pass
+            # Verify against the real list (sign-variant safe).
+            _still = False
+            try:
+                for _e in await get_enemies(uid):
+                    try:
+                        if abs(int(_e["enemy_id"])) == abs(int(target)):
+                            _still = True
+                            break
+                    except Exception:
+                        continue
+            except Exception:
+                _still = False
+            if _still:
+                await event.edit(
+                    f"⚠️ <b>{tname}</b> (<code>{target}</code>) هنوز در لیست دشمنان است؛ دوباره تلاش کن.\n\n{SIGNATURE}",
+                    parse_mode="html",
+                )
+                return
             await event.edit(
                 f"✅ <b>{tname}</b> (<code>{target}</code>) از لیست دشمنان حذف شد.\n\n{SIGNATURE}",
                 parse_mode="html",

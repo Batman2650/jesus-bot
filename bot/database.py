@@ -1318,7 +1318,7 @@ async def is_muted(user_id, target_id):
     return target_id in m
 
 
-# ── Enemies & curses: ESSENTIAL user data → live in Neon ──
+# ── Enemies & curses: ESSENTIAL user data → stored in the configured Postgres (any provider) ──
 async def add_enemy(user_id, enemy_id, enemy_name):
     await init_db()
     async with pool.acquire() as conn:
@@ -1361,9 +1361,19 @@ async def get_enemies(user_id):
 
 async def is_enemy(user_id, enemy_id):
     await init_db()
+    try:
+        eid = int(enemy_id)
+    except Exception:
+        eid = enemy_id
+    cands = [eid]
+    if isinstance(eid, int):
+        for c in (abs(eid), -abs(eid)):
+            if c not in cands:
+                cands.append(c)
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            'SELECT 1 FROM enemies WHERE user_id = $1 AND enemy_id = $2', user_id, enemy_id,
+            'SELECT 1 FROM enemies WHERE user_id = $1 AND enemy_id = ANY($2::bigint[]) LIMIT 1',
+            user_id, cands,
         )
         return row is not None
 
