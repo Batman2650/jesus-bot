@@ -93,20 +93,19 @@ def register(client) -> None:
     _cmds = {f"{prefix}پنل", "پنل", f"{prefix}panel", "panel"}
 
     async def _panel_bot_username() -> str:
-        """Premium helper bot (@helperJesusSelfBot) ONLY.
+        """Management bot (@SelfJesusBot) that answers the `panel` inline query.
 
-        The user wants `.پنل` to always use the Premium-owned helper bot so the
-        inline panel renders premium emoji. No fallback to the management bot.
+        Resolve the REAL username of BOT_TOKEN via getMe so it can never drift
+        from PANEL_BOT_USERNAME. Fall back to PANEL_BOT_USERNAME.
         """
         try:
-            from bot.premium_emoji import prem_user as _prem_user
-            _pu = (_prem_user() or "").strip().lstrip("@")
-            if _pu:
-                return _pu
-        except Exception:
-            pass
-        _env_pu = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
-        return _env_pu or "helperJesusSelfBot"
+            real = await _resolve_bot_username_async()
+            if real:
+                return real
+        except Exception as exc:
+            print(f"[PANEL] resolving bot username failed: {exc}")
+        name = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").strip().lstrip("@")
+        return name or "SelfJesusBot"
 
     async def _direct_send_panel_async(chat_ids) -> bool:
         """Fallback: send the panel via Bot API sendMessage with BOT_TOKEN.

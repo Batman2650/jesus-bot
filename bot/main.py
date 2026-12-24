@@ -1155,9 +1155,11 @@ async def inline_panel(query: InlineQuery):
             "🚀 روی دکمهٔ زیر بزن تا وارد شوی</blockquote>\n\n"
             "<blockquote expandable>✨ <i>Jesus Self • Panel</i></blockquote>"
         )
+        # Inline results must be plain: no <tg-emoji>, no icon_custom_emoji_id
+        # (Telegram rejects those inside inline answer).
         clean_kb = InlineKeyboardMarkup(inline_keyboard=[
-            [_btn("🚀 ورود به پنل", "cat_home", user_id, style="primary", color="primary", icon="rocket")],
-            [_btn("❌ بستن پنل", "feat_close", user_id, style="danger", color="danger", icon="cancel")],
+            [InlineKeyboardButton(text="🚀 ورود به پنل", callback_data=_cb("cat_home", user_id), style="primary")],
+            [InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id), style="danger")],
         ])
         clean_kb = _strip_live_buttons(clean_kb)
 
