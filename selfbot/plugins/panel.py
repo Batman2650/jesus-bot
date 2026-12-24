@@ -39,11 +39,14 @@ def register(client) -> None:
     # Valid forms of the command (after normalization): `.پنل`, `پنل`, or with
     # any custom prefix.
     _cmds = {f"{prefix}پنل", "پنل", f"{prefix}panel", "panel"}
+    print(f"[PANEL] register: prefix={prefix!r} cmds={_cmds!r}")
 
     @client.on(events.NewMessage(outgoing=True))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
         try:
             raw = (event.raw_text or "")
+            if "پنل" in raw or "panel" in raw.lower():
+                print(f"[PANEL] outgoing seen raw={raw!r} norm={_normalize(raw)!r} chat={event.chat_id}")
             norm = _normalize(raw)
             if norm not in _cmds:
                 return
