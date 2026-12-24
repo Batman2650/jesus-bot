@@ -219,9 +219,16 @@ def _is_own(owner_uid, chat_id, mid):
 
 
 def _active_for_chat(owner_uid, chat_id):
-    """Return only this owner's active state for the requested chat."""
+    """Return only this owner's active state for the requested chat.
+
+    Hard isolation: the state MUST belong to `owner_uid` (the selfbot owner
+    whose client is handling the event). A state enabled by user A must never
+    be used by user B's client.
+    """
     st = _ACTIVE.get(owner_uid)
     if not st or not st.get("on"):
+        return None
+    if st.get("owner_id") not in (None, owner_uid):
         return None
     if st.get("chat_id") != chat_id or _is_expired(st):
         return None
@@ -593,6 +600,11 @@ def register(client, owner_id: int | None = None) -> None:
             st = _ACTIVE.get(uid)
             if not st or not st.get("on"):
                 return
+            try:
+                if int(st.get("owner_id") or 0) not in (0, int(uid)):
+                    return
+            except Exception:
+                pass
             if _is_expired(st):
                 try:
                     await _set_off(uid)
@@ -674,6 +686,13 @@ def register(client, owner_id: int | None = None) -> None:
             st = _active_for_chat(uid, event.chat_id)
             if not st:
                 return
+            # Extra isolation guard: only act if this state was enabled by
+            # THIS client's owner (never on behalf of another bot user).
+            try:
+                if int(st.get("owner_id") or 0) != int(uid):
+                    return
+            except Exception:
+                pass
 
             text = (event.raw_text or "").strip()
             if not text or text.startswith(p):
