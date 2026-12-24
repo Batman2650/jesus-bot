@@ -29,15 +29,33 @@ GEMINI_API_KEY = GEMINI_KEYS[0] if GEMINI_KEYS else ""
 XAI_API_KEY = XAI_KEYS[0] if XAI_KEYS else ""
 OPENAI_API_KEY = OPENAI_KEYS[0] if OPENAI_KEYS else ""
 
-# Per-provider rotation cursor (rotates on 429/403/5xx)
+# Per-provider rotation cursor + per-key cooldown (priority order preserved).
 _KEY_CURSOR = {"groq": 0, "gemini": 0, "xai": 0, "openai": 0}
+_KEY_COOLDOWN = {}  # (provider, key) -> expiry timestamp
 
 
 def _rotated(keys: list[str], name: str) -> list[str]:
+    """Return keys in PRIORITY order, skipping ones in cooldown.
+
+    Keys are tried in the order configured in env (first = highest priority).
+    A key that recently hit 429/401/403 is skipped until its cooldown expires.
+    """
     if not keys:
         return []
-    i = _KEY_CURSOR.get(name, 0) % len(keys)
-    return keys[i:] + keys[:i]
+    now = time.time()
+    alive = [k for k in keys if _KEY_COOLDOWN.get((name, k), 0) <= now]
+    return alive or keys  # if all cooling down, try all anyway
+
+
+def _mark_cooldown(name: str, key: str) -> None:
+    """Put a key in cooldown after a rate-limit/auth failure."""
+    status = _LAST_HTTP_STATUS.get("status")
+    if status == 429:
+        _KEY_COOLDOWN[(name, key)] = time.time() + 60
+    elif status in (401, 403):
+        _KEY_COOLDOWN[(name, key)] = time.time() + 3600
+    else:
+        _KEY_COOLDOWN[(name, key)] = time.time() + 30
 
 
 def _bump(name: str, n: int) -> None:
@@ -63,13 +81,18 @@ async def _get_session() -> aiohttp.ClientSession:
     return _session
 
 
+_LAST_HTTP_STATUS = {"status": None}
+
+
 async def _post_json(url: str, headers: dict, data: dict) -> dict | None:
     s = await _get_session()
     proxy = getattr(s, "_magnum_proxy", None)
+    _LAST_HTTP_STATUS["status"] = None
     # Try proxy first, then fall back to direct if proxy is dead
     for p in ([proxy, None] if proxy else [None]):
         try:
             async with s.post(url, headers=headers, json=data, proxy=p) as resp:
+                _LAST_HTTP_STATUS["status"] = resp.status
                 if resp.status == 200:
                     return await resp.json()
                 if resp.status >= 400:
@@ -101,6 +124,7 @@ async def get_grok_response(prompt: str, system: str = "") -> str | None:
                 return res["choices"][0]["message"]["content"]
             except (KeyError, IndexError):
                 pass
+        _mark_cooldown("xai", k)
         _bump("xai", len(XAI_KEYS))
     return None
 
@@ -123,6 +147,7 @@ async def get_groq_response(prompt: str, system: str = "") -> str | None:
                 return res["choices"][0]["message"]["content"]
             except (KeyError, IndexError):
                 pass
+        _mark_cooldown("groq", k)
         _bump("groq", len(GROQ_KEYS))
     return None
 
@@ -149,6 +174,7 @@ async def get_gemini_response(prompt: str, system: str = "") -> str | None:
                         return txt
                 except (KeyError, IndexError):
                     continue
+        _mark_cooldown("gemini", k)
         _bump("gemini", len(GEMINI_KEYS))
     return None
 
@@ -181,6 +207,7 @@ async def get_gemini_vision(image_bytes: bytes, mime: str, prompt: str, system: 
                         return txt
                 except (KeyError, IndexError):
                     continue
+        _mark_cooldown("gemini", k)
         _bump("gemini", len(GEMINI_KEYS))
     return None
 
@@ -212,6 +239,7 @@ async def get_openai_vision(image_bytes: bytes, mime: str, prompt: str, system: 
                 return res["choices"][0]["message"]["content"]
             except (KeyError, IndexError):
                 pass
+        _mark_cooldown("openai", k)
         _bump("openai", len(OPENAI_KEYS))
     return None
 
@@ -234,6 +262,7 @@ async def get_openai_response(prompt: str, system: str = "") -> str | None:
                 return res["choices"][0]["message"]["content"]
             except (KeyError, IndexError):
                 pass
+        _mark_cooldown("openai", k)
         _bump("openai", len(OPENAI_KEYS))
     return None
 
