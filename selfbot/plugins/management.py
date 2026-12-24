@@ -677,15 +677,9 @@ def register(client) -> None:
             if not persona:
                 return False
 
-            # ONLY reply when the owner is actually offline. If they are online
-            # right now, they will respond themselves — the secretary would
-            # just steal the conversation and make it feel robotic.
-            try:
-                if await _is_owner_recently_online(client, uid, window_seconds=300):
-                    log.debug(f"[SEC] owner {uid} is online; secretary will not reply")
-                    return False
-            except Exception as _oe:
-                log.debug(f"[SEC] online-gate check failed: {_oe}")
+            # Smart secretary ALWAYS replies in private — whether the owner is
+            # online or offline — using the user's configured persona. (Owner
+            # wanted this; the old online-gate was removed.)
 
             # Small human-like delay BEFORE typing so the reply does not look
             # instant/automated. 2-5s jitter.
