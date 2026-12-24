@@ -318,12 +318,15 @@ async def _try_rescue(client, chat_id, msg, uid=None):
             answer = None
             _ok = False
             _last_exc = None
+            if callback_data is None:
+                # KeyboardInlineButton has no .click() method; without callback_data
+                # there is nothing we can invoke. Skip instead of retrying 5x and
+                # spamming AttributeError in the log.
+                print(f"[SAVE CAT] rescue button has no callback_data; skipping (chat={chat_id}, msg={msg.id})")
+                return
             for _attempt in range(5):
                 try:
-                    if callback_data is not None:
-                        answer = await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg.id, data=callback_data))
-                    else:
-                        answer = await target.click()
+                    answer = await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=msg.id, data=callback_data))
                     _ok = True
                     break
                 except Exception as _ce:
