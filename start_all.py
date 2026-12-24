@@ -316,10 +316,18 @@ HAS_MGMT = False
 _MGMT_IMPORT_ERROR = None
 
 
-def _load_mgmt_bot():
+def _load_mgmt_bot(force: bool = False):
     global dp, bot, _mgmt_bot, HAS_MGMT, _MGMT_IMPORT_ERROR
-    if HAS_MGMT or _MGMT_IMPORT_ERROR:
+    if HAS_MGMT:
+        return True
+    if _MGMT_IMPORT_ERROR and not force:
         return HAS_MGMT
+    if force:
+        # Allow a clean retry: drop any cached error and stale module state.
+        _MGMT_IMPORT_ERROR = None
+        for _m in list(sys.modules):
+            if _m == "bot.main" or _m.startswith("bot.main."):
+                sys.modules.pop(_m, None)
     try:
         from bot.main import dp as _dp, bot as _bot
         dp = _dp
@@ -1286,7 +1294,7 @@ async def run_all():
         async def _mgmt_retry_loop():
             while True:
                 try:
-                    if _load_mgmt_bot():
+                    if _load_mgmt_bot(force=True):
                         log.warning("Management bot loaded on retry; starting polling.")
                         await polling_forever()
                         return
