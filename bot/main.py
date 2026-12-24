@@ -579,8 +579,8 @@ def _panel_landing(user_id):
         f"<blockquote expandable>{_tg('sparkles')} <i>Jesus Self • Panel</i></blockquote>"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("ورود به پنل", "cat_home", user_id, style="primary", color="primary", icon="rocket")],
-        [_btn("بستن پنل", "feat_close", user_id, style="danger", color="danger", icon="cancel")],
+        [_btn("🚀 ورود به پنل", "cat_home", user_id, style="primary", color="primary", icon="rocket")],
+        [_btn("❌ بستن پنل", "feat_close", user_id, style="danger", color="danger", icon="cancel")],
     ])
     return text, kb
 
@@ -613,11 +613,11 @@ def _panel_main(user_id, balance):
         f"<blockquote expandable>{_tg('sparkles')} <i>Jesus Self • Control Panel</i></blockquote>"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("بازی ها", "cat_games", user_id, style="tab", color="primary", icon="star"), _btn("ابزار ها", "cat_tools", user_id, style="tab", color="success", icon="settings")],
-        [_btn("مدیریت", "cat_manage", user_id, style="tab", color="primary", icon="lock"), _btn("شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success", icon="edit")],
-        [_btn("امنیت", "cat_security", user_id, style="tab", color="primary", icon="shield"), _btn("تقلب", "cat_cheat", user_id, style="tab", color="success", icon="fire")],
-        [_btn("تبچی", "cat_tabchi", user_id, style="accent", color="primary", icon="chat")],
-        [_btn("بروزرسانی", "refresh_panel", user_id, style="primary", color="success", icon="refresh"), _btn("بستن", "feat_close", user_id, style="danger", color="danger", icon="cancel")]
+        [_btn("🎮 بازی ها", "cat_games", user_id, style="tab", color="primary", icon="star"), _btn("🛠 ابزار ها", "cat_tools", user_id, style="tab", color="success", icon="settings")],
+        [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary", icon="lock"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success", icon="edit")],
+        [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary", icon="shield"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success", icon="fire")],
+        [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary", icon="chat")],
+        [_btn("🔄 بروزرسانی", "refresh_panel", user_id, style="primary", color="success", icon="refresh"), _btn("❌ بستن", "feat_close", user_id, style="danger", color="danger", icon="cancel")]
     ])
     return text, kb
 

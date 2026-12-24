@@ -69,45 +69,20 @@ def register(client) -> None:
                 pass
         delete_task = asyncio.create_task(_del())
 
-        # Premium path: send the panel DIRECTLY via the Premium-owned bot.
-        # Telegram does not allow custom emojis in inline mode, so the old
-        # inline_query flow could never render premium emoji.
-        try:
-            from bot.panel_sender import send_panel as _send_panel
-            _uid = (await client.get_me()).id
-            _sent = await _send_panel(event.chat_id, _uid, landing=True)
-            if _sent:
-                # If we were in Saved Messages, the bot had to send the panel to
-                # the user's private chat with the premium bot. Tell the user
-                # where to look, then delete the .پنل command.
-                try:
-                    if int(event.chat_id) == int(_uid):
-                        _pu_hint = _prem_user or "helperJesusSelfBot"
-                        await event.edit(
-                            f"✅ پنل در چت خصوصی @{_pu_hint} ارسال شد. "
-                            f"برو همان‌جا و روی پیام پنل کار کن."
-                        )
-                        await asyncio.sleep(6)
-                except Exception:
-                    pass
-                await delete_task
-                return
-        except Exception as _pe:
-            print(f"[PANEL] direct premium send failed: {_pe}")
-        # Direct send failed → tell the user how to fix it (bot can't message
-        # Saved Messages or a chat where it isn't a member).
-        try:
-            _pu_hint = _prem_user or "helperJesusSelfBot"
-            await event.edit(
-                "⚠️ ارسال پنل مستقیم ناموفق بود.\n\n"
-                f"👉 یک‌بار ربات @{_pu_hint} را باز کن و دکمهٔ **Start** را بزن، "
-                "سپس دوباره `.پنل` را بفرست.\n\n"
-                "(ربات‌ها نمی‌توانند به Saved Messages پیام بدهند؛ باید یک‌بار /start بزنی.)"
-            )
-            await delete_task
-            return
-        except Exception:
-            pass
+        # Premium direct-send is READY but disabled by default. Set
+        # PANEL_USE_PREMIUM=1 in the environment to switch `.پنل` from the
+        # old inline bot to a direct message from the Premium bot.
+        _use_prem = (os.getenv("PANEL_USE_PREMIUM", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
+        if _use_prem:
+            try:
+                from bot.panel_sender import send_panel as _send_panel
+                _uid = (await client.get_me()).id
+                _sent = await _send_panel(event.chat_id, _uid, landing=True)
+                if _sent:
+                    await delete_task
+                    return
+            except Exception as _pe:
+                print(f"[PANEL] direct premium send failed: {_pe}")
         try:
             results = await client.inline_query(_bot_user, 'panel')
         except Exception as e:
