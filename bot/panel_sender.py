@@ -87,11 +87,15 @@ async def send_panel(chat_id: int, uid: int, landing: bool = True) -> bool:
     if _proxy and not any(_proxy.startswith(s) for s in ("http://", "https://", "socks5://", "socks4://")):
         _proxy = None
     try:
+        from aiogram.client.session.aiohttp import AiohttpSession as _AS
+        from bot.ssl_ctx import make_ssl_context as _msc
+        _ctx = _msc()
+        _kw = {"timeout": 20}
         if _proxy:
-            from aiogram.client.session.aiohttp import AiohttpSession as _AS
-            bot = Bot(token=token, session=_AS(proxy=_proxy, timeout=20))
-        else:
-            bot = Bot(token=token)
+            _kw["proxy"] = _proxy
+        if _ctx is not None:
+            _kw["ssl"] = _ctx
+        bot = Bot(token=token, session=_AS(**_kw))
     except Exception:
         bot = Bot(token=token)
     _last_err = None

@@ -76,16 +76,24 @@ elif _tg_proxy and not any(_tg_proxy.startswith(s) for s in ["http://", "https:/
     logging.warning(f"[BOT] Unsupported proxy scheme in TG_PROXY: {_tg_proxy}. Ignoring.")
     _tg_proxy = None
 
+try:
+    from bot.ssl_ctx import make_ssl_context as _msc
+    _ssl_ctx = _msc()
+except Exception:
+    _ssl_ctx = None
+_ai_kw = {"timeout": 60}
+if _ssl_ctx is not None:
+    _ai_kw["ssl"] = _ssl_ctx
 if _tg_proxy:
     try:
-        _ai_session = _AioSession(proxy=_tg_proxy, timeout=60)
+        _ai_session = _AioSession(proxy=_tg_proxy, **_ai_kw)
         bot = Bot(token=BOT_TOKEN, session=_ai_session)
         logging.info(f"Management bot using proxy: {_tg_proxy}")
     except Exception as e:
         logging.error(f"[BOT] Failed to init proxy session: {e}. Falling back to direct.")
-        bot = Bot(token=BOT_TOKEN)
+        bot = Bot(token=BOT_TOKEN, session=_AioSession(**_ai_kw))
 else:
-    bot = Bot(token=BOT_TOKEN)
+    bot = Bot(token=BOT_TOKEN, session=_AioSession(**_ai_kw))
 
 # Which proxy the CURRENT aiogram session was built with. The auto-proxy
 # refresh loop can pick a different proxy at runtime (or drop a dead one),
@@ -109,10 +117,18 @@ async def _refresh_bot_proxy() -> bool:
     logging.warning(f"[BOT] TG_PROXY changed ({_BOT_PROXY_USED!r} -> {cur!r}); rebuilding aiogram session")
     old = getattr(bot, "session", None)
     try:
+        try:
+            from bot.ssl_ctx import make_ssl_context as _msc2
+            _sc2 = _msc2()
+        except Exception:
+            _sc2 = None
+        _kw2 = {"timeout": 60}
+        if _sc2 is not None:
+            _kw2["ssl"] = _sc2
         if cur:
-            new_session = _AioSession(proxy=cur, timeout=60)
+            new_session = _AioSession(proxy=cur, **_kw2)
         else:
-            new_session = _AioSession(timeout=60)
+            new_session = _AioSession(**_kw2)
         bot.session = new_session
         _BOT_PROXY_USED = cur
         if old is not None:
