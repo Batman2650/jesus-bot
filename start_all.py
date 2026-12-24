@@ -1081,6 +1081,23 @@ async def run_all():
     _load_mgmt_bot()
 
     log.info("Starting Management Bot and Selfbot...")
+    # Diagnostics: make it obvious in logs whether the management bot is up,
+    # and which @username its BOT_TOKEN actually belongs to. This is the first
+    # thing to check when `.پنل` inline query times out.
+    if HAS_MGMT:
+        try:
+            _me = await bot.get_me()
+            log.warning(
+                "Management bot is @%s (id=%s); inline 'panel' queries will be answered by this bot.",
+                _me.username, _me.id,
+            )
+        except Exception as _gme:
+            log.error("Management bot getMe failed: %s: %s", type(_gme).__name__, _gme)
+    else:
+        log.error(
+            "Management bot NOT loaded — inline queries will NOT be answered! Error=%s",
+            _MGMT_IMPORT_ERROR,
+        )
     if ROLE in ("all", "manage"):
         if not HAS_MGMT:
             # The management bot is optional for the selfbot: if its import

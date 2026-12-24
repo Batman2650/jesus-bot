@@ -5,10 +5,40 @@ Premium direct-send work is parked for later; this keeps the selfbot working.
 """
 import asyncio
 import os
+import json as _json
 
 from telethon import events
 
 from selfbot.config import config
+
+_BOT_USERNAME_CACHE = {"value": None}
+
+
+def _resolve_bot_username_sync() -> str:
+    """Resolve the ACTUAL username of the bot whose BOT_TOKEN is configured.
+
+    PANEL_BOT_USERNAME can drift from the real BOT_TOKEN (e.g. leftover from
+    an old bot), which causes GetInlineBotResultsRequest timeouts because the
+    queried username does not match the bot that is actually polling.
+    """
+    cached = _BOT_USERNAME_CACHE.get("value")
+    if cached:
+        return cached
+    token = (os.getenv("BOT_TOKEN") or "").strip()
+    if not token:
+        return ""
+    try:
+        import urllib.request
+        url = f"https://api.telegram.org/bot{token}/getMe"
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            data = _json.loads(resp.read().decode("utf-8"))
+        uname = ((data.get("result") or {}).get("username") or "").strip()
+        if uname:
+            _BOT_USERNAME_CACHE["value"] = uname
+            return uname
+    except Exception as exc:
+        print(f"[PANEL] getMe failed: {type(exc).__name__}: {exc}")
+    return ""
 
 _BIDI_CHARS = (
     "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
@@ -28,13 +58,18 @@ def register(client) -> None:
     prefix = config.PREFIX or "."
     _cmds = {f"{prefix}پنل", "پنل", f"{prefix}panel", "panel"}
 
-    def _panel_bot_username():
+    async def _panel_bot_username() -> str:
         """Management bot that answers the `panel` inline query.
 
-        Everything (panel, premium resends, secure chat) is routed through
-        PANEL_BOT_USERNAME / @SelfJesusBot — the dedicated premium bot is no
-        longer used for inline.
+        Prefer the REAL username of BOT_TOKEN (via getMe) so it can never
+        drift from PANEL_BOT_USERNAME. Fall back to PANEL_BOT_USERNAME.
         """
+        try:
+            real = await asyncio.to_thread(_resolve_bot_username_sync)
+            if real:
+                return real
+        except Exception as exc:
+            print(f"[PANEL] resolving bot username failed: {exc}")
         name = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").strip().lstrip("@")
         return name or "SelfJesusBot"
 
@@ -82,7 +117,7 @@ def register(client) -> None:
             delete_task = asyncio.create_task(_del())
 
             # Inline path: always the management bot (@SelfJesusBot).
-            _bot_user = _panel_bot_username()
+            _bot_user = await _panel_bot_username()
             results = None
             _last_err = None
             try:
