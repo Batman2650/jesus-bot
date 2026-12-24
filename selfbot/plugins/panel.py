@@ -92,7 +92,28 @@ def register(client) -> None:
                     pass
             delete_task = asyncio.create_task(_del())
 
-            # ── Primary: direct message via Premium bot ──
+            try:
+                from bot.premium_emoji import prem_user as _pu
+                _bot_user = _pu() or "helperJesusSelfBot"
+            except Exception:
+                _bot_user = (os.getenv("PREMIUM_BOT_USERNAME") or "helperJesusSelfBot").lstrip("@")
+
+            # ── Primary: inline query on the Premium bot ──
+            # (a bot can't DM a user who never pressed Start; inline works
+            #  without Start, which is why the Premium bot exists.)
+            try:
+                results = await asyncio.wait_for(
+                    client.inline_query(_bot_user, "panel"), timeout=20.0
+                )
+                if results:
+                    await results[0].click(event.chat_id)
+                    await delete_task
+                    print("[PANEL] sent via inline")
+                    return
+            except Exception as _ie:
+                print(f"[PANEL] inline failed: {type(_ie).__name__}: {_ie}")
+
+            # ── Fallback: direct message (only works if user has /start'ed bot) ──
             _sent = False
             try:
                 from bot.panel_sender import send_panel as _send_panel
@@ -102,35 +123,15 @@ def register(client) -> None:
                 print(f"[PANEL] direct send -> {_sent}")
             except Exception as _pe:
                 print(f"[PANEL] direct send failed: {type(_pe).__name__}: {_pe}")
-
             if _sent:
                 await delete_task
                 return
 
-            # ── Fallback: inline query on Premium bot (fast inline handler) ──
-            try:
-                from bot.premium_emoji import prem_user as _pu
-                _bot_user = _pu() or "helperJesusSelfBot"
-            except Exception:
-                _bot_user = (os.getenv("PREMIUM_BOT_USERNAME") or "helperJesusSelfBot").lstrip("@")
-            try:
-                results = await asyncio.wait_for(
-                    client.inline_query(_bot_user, "panel"), timeout=15.0
-                )
-                if results:
-                    await results[0].click(event.chat_id)
-                    await delete_task
-                    print("[PANEL] sent via inline fallback")
-                    return
-            except Exception as _ie:
-                print(f"[PANEL] inline fallback failed: {type(_ie).__name__}: {_ie}")
-
-            # ── Both failed: tell the user what to do ──
+            # ── Both failed ──
             await delete_task
             hint = (
                 f"⚠️ ارسال پنل ناموفق بود.\n\n"
-                f"👉 یک‌بار ربات @{_bot_user} را باز کن و دکمهٔ Start را بزن، "
-                f"بعد دوباره `.پنل` را بفرست."
+                f"لطفاً مطمئن شو Inline Mode ربات @{_bot_user} فعال است و دوباره تلاش کن."
             )
             try:
                 await client.send_message(event.chat_id, hint)
