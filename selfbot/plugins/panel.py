@@ -21,7 +21,14 @@ def register(client) -> None:
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}پنل"))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
-        _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
+        # Prefer the dedicated Premium-owned inline bot when configured so the
+        # panel can carry real custom-emoji entities.
+        _prem_tok = (os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
+        _prem_user = (os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
+        if _prem_tok and _prem_user:
+            _bot_user = _prem_user
+        else:
+            _bot_user = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").lstrip("@")
 
         # ── Balance gate: 0 yaqoot → panel must not open at all. ──
         try:

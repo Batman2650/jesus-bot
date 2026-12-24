@@ -27,7 +27,7 @@ def register(client) -> None:
     _curse_cache = {}  # uid -> (list, ts)
     _ENEMY_CACHE = {}  # (uid, sender_id) -> (bool, ts)
     _CURSE_CACHE_TTL = 120
-    _ENEMY_CACHE_TTL = 30
+    _ENEMY_CACHE_TTL = 300
 
     async def _own_id():
         if _me_id["v"] is None:
@@ -307,10 +307,13 @@ def register(client) -> None:
     async def _reply_one_curse(event, uid, sender_id):
         """Full send pipeline with its own try/except — never kills the handler."""
         try:
-            if not await _is_enemy_cached(uid, sender_id):
-                return
+            # Check the (cheap, cached) curse list FIRST. If the user has no
+            # curses configured we must not hit the DB for every incoming
+            # message — that flooded the small shared pool and stalled the bot.
             curses = await _get_curses_cached(uid)
             if not curses:
+                return
+            if not await _is_enemy_cached(uid, sender_id):
                 return
             curse = random.choice(curses)
             await asyncio.sleep(random.uniform(0.05, 0.2))

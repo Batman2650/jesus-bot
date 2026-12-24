@@ -113,7 +113,7 @@ async def init_db():
                 print(f"[DB] ignoring non-numeric {name}={_raw!r}; using {default}")
                 return default
         _pmin = _int_env("DB_POOL_MIN", 0)
-        _pmax = _int_env("DB_POOL_MAX", 2)  # Lowered for Neon free tier
+        _pmax = _int_env("DB_POOL_MAX", 8)  # 2 wedged the shared pool; 8 keeps the bot responsive
         _candidates = [("primary", DB_URL)]
         if DB_FALLBACK_URL:
             _candidates.append(("fallback", DB_FALLBACK_URL))
@@ -127,7 +127,14 @@ async def init_db():
                     max_size=_pmax,
                     statement_cache_size=0,
                     command_timeout=15,
+                    max_inactive_connection_lifetime=120,
+                    max_queries=2000,
                 )
+                try:
+                    from bot.db_guard import install as _guard_install
+                    _guard_install(pool)
+                except Exception as _ge:
+                    print(f"[DB-GUARD] install skipped: {_ge}")
                 _active_db_url["url"] = _url
                 if _name == "fallback":
                     print(f"[DB] Using FALLBACK database (primary unavailable)")
@@ -1687,7 +1694,9 @@ async def try_acquire_poll_lock():
                 pass
             POLL_LOCK_CONN = None
     try:
-        conn = await asyncpg.connect(_active_db_url["url"])
+        conn = await asyncio.wait_for(
+            asyncpg.connect(_active_db_url["url"], timeout=15), timeout=20
+        )
         ok = await conn.fetchval("SELECT pg_try_advisory_lock($1)", POLL_LOCK_KEY)
         if ok:
             POLL_LOCK_CONN = conn

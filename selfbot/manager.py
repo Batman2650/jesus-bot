@@ -545,7 +545,7 @@ async def stop_user_client(user_id):
             pass
         log.info(f"Stopped selfbot for user {user_id}")
 
-async def manager_loop():
+async def _manager_loop_body():
     from selfbot.config import config
     import os as _os
     # Sharding: split user selfbots across hosts to avoid double-login and share load.
@@ -861,3 +861,36 @@ async def manager_loop():
             LOOP_STATS["last_error_at"] = _time.time()
 
         await asyncio.sleep(15) # Optimized: check every 15 seconds to reduce DB load
+
+
+async def manager_loop():
+    """Run the manager loop under a watchdog.
+
+    The loop touches the shared DB pool every cycle. If a DB call ever hangs,
+    the loop silently stops cycling and every selfbot goes dark while the
+    process still looks alive. This wrapper restarts the loop after 90s
+    without a completed cycle.
+    """
+    while True:
+        _task = asyncio.create_task(_manager_loop_body())
+        try:
+            while True:
+                await asyncio.wait({_task}, timeout=30)
+                if _task.done():
+                    _task.result()
+                    return
+                _last = float(LOOP_STATS.get("last_cycle_at") or 0)
+                if _last and (_time.time() - _last) > 90:
+                    log.error("[WATCHDOG] manager loop stalled for >90s — restarting it")
+                    _task.cancel()
+                    try:
+                        await asyncio.wait_for(_task, 10)
+                    except Exception:
+                        pass
+                    break
+        except asyncio.CancelledError:
+            _task.cancel()
+            raise
+        except Exception as _me:
+            log.error(f"[WATCHDOG] manager loop crashed: {type(_me).__name__}: {_me}", exc_info=True)
+        await asyncio.sleep(2)

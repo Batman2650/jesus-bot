@@ -1,0 +1,84 @@
+"""Telegram Premium (custom) emoji helpers for the panel.
+
+When a dedicated Premium-owned inline bot is configured (PREMIUM_BOT_TOKEN),
+text can embed real custom emojis via <tg-emoji emoji-id="...">fallback</tg-emoji>
+and inline buttons can use icon_custom_emoji_id (Bot API 9.4+).
+
+If the token is not set, every helper degrades to the plain emoji so the
+panel keeps working exactly as before.
+"""
+import os
+from typing import Optional
+
+# key -> (fallback emoji, custom_emoji_id)
+_MAP = {
+    "sparkles": ("✨", "5877318502947229960"),
+    "star": ("⭐️", "5874948844935974490"),
+    "settings": ("⚙️", "5258420634785947640"),
+    "refresh": ("🔄", "5260687119092817530"),
+    "delete": ("🗑", "5258130763148172425"),
+    "diamond": ("💎", "5807465992363710697"),
+    "lightning": ("⚡️", "5843553939672274145"),
+    "book": ("📖", "5258328383183396223"),
+    "search": ("🔍", "5260341314095947411"),
+    "question": ("❓", "5258503720928288433"),
+    "warning": ("⚠️", "5258474669769497337"),
+    "edit": ("✏️", "5839380464116175529"),
+    "lock": ("🔒", "5258476306152038031"),
+    "unlock": ("🔓", "5258514780469075716"),
+    "user": ("👤", "5258362837411045098"),
+    "users": ("👥", "5258513401784573443"),
+    "card": ("💳", "5258260149037965799"),
+    "coin": ("🪙", "5258368777350816286"),
+    "robot": ("🤖", "5258093637450866522"),
+    "calendar": ("📅", "5258105663359294787"),
+    "clock": ("⏰", "5985616167740379273"),
+    "fire": ("🔥", "5420315771991497307"),
+    "rocket": ("🚀", "5316571734604790521"),
+    "gift": ("🎁", "5773677501825945508"),
+    "location": ("📍", "6030399199030284183"),
+    "chat": ("💬", "6030784887093464891"),
+    "bell": ("🔔", "6039486778597970865"),
+    "shield": ("🛡", "6030537007350944596"),
+    "premium": ("💠", "5776023601941582822"),
+    "snowflake": ("❄️", "5316599316884766402"),
+    "skull": ("☠️", "5316560584869690299"),
+    "stop": ("⏹", "5319109106793986870"),
+    "play": ("▶️", "5316567469702264826"),
+    "link": ("🔗", "5769289093221454192"),
+    "forbidden": ("⛔", "5316653661105961462"),
+    "info": ("ℹ️", "5879785854284599288"),
+    "plus": ("➕", "5775937998948404844"),
+    "download": ("⬇️", "5258336354642697821"),
+    "upload": ("⬆️", "5260652420052032852"),
+    "folder": ("📁", "5875206779196935950"),
+    "document": ("📄", "5258477770735885832"),
+    "attach": ("📎", "5260730055880876557"),
+    "back": ("⬅️", "5877536313623711363"),
+    "home": ("🏠", "5807868868886009920"),
+    "check": ("✅", "5920052658743283381"),
+    "cancel": ("❌", "5258226313285607065"),
+}
+
+
+def enabled() -> bool:
+    return bool((os.getenv("PREMIUM_BOT_TOKEN") or "").strip())
+
+
+def icon(key: str):
+    """Return custom_emoji_id for a button icon, or None when disabled."""
+    if not enabled():
+        return None
+    try:
+        return _MAP.get(key, (None, None))[1]
+    except Exception:
+        return None
+
+
+def tg(key: str, fallback: Optional[str] = None, text: Optional[str] = None) -> str:
+    """Return an HTML <tg-emoji> tag, or the plain emoji when disabled."""
+    fb, cid = _MAP.get(key, (fallback or "✨", None))
+    label = text if text is not None else fb
+    if enabled() and cid:
+        return f'<tg-emoji emoji-id="{cid}">{label}</tg-emoji>'
+    return label

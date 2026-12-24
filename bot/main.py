@@ -388,8 +388,8 @@ def _is_otp_code(message: Message) -> bool:
         return False
 
 
-def _btn(label, data, user_id, style="normal", color=None, plain=False):
-    """Build an inline button with Telegram native button colors (Bot API 9.4+)."""
+def _btn(label, data, user_id, style="normal", color=None, plain=False, icon=None):
+    """Build an inline button with Telegram native button colors + premium icon (Bot API 9.4+)."""
     styles = {
         "primary": "◤▬ {label} ▬◥",
         "accent":  "✦ ▸ {label} ◂ ✦",
@@ -422,6 +422,18 @@ def _btn(label, data, user_id, style="normal", color=None, plain=False):
     kwargs = {"text": fmt, "callback_data": _cb(data, user_id)}
     if chosen_color:
         kwargs["style"] = chosen_color
+    if icon:
+        try:
+            from bot.premium_emoji import icon as _pe_icon
+            _cid = _pe_icon(icon)
+            if _cid:
+                try:
+                    return InlineKeyboardButton(**kwargs, icon_custom_emoji_id=_cid)
+                except TypeError:
+                    # Older aiogram without icon_custom_emoji_id — keep the button.
+                    pass
+        except Exception:
+            pass
 
     return InlineKeyboardButton(**kwargs)
 
@@ -523,11 +535,11 @@ def _apply_glass_styles(kb):
                         style = _pick_style_from_text(getattr(b, "text", "") or "")
                         if style is None:
                             style = _pick_glass_style(cb)
-                        new_row.append(InlineKeyboardButton(
-                            text=b.text,
-                            callback_data=cb,
-                            style=style,
-                        ))
+                        _kw2 = {"text": b.text, "callback_data": cb, "style": style}
+                        _ic2 = getattr(b, "icon_custom_emoji_id", None)
+                        if _ic2:
+                            _kw2["icon_custom_emoji_id"] = _ic2
+                        new_row.append(InlineKeyboardButton(**_kw2))
                         changed = True
                         continue
                     except Exception:
@@ -545,16 +557,18 @@ def _apply_glass_styles(kb):
 
 
 def _panel_landing(user_id):
+    from bot.premium_emoji import tg as _tg
     text = (
-        "╔════════════════════╗\n"
-        "     ✨ **𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭** ✨\n"
-        "╚════════════════════╝\n\n"
-        "🌟 به پنل کنترل خوش آمدی\n"
-        "🎯 روی دکمهٔ زیر بزن تا وارد شوی."
+        "╭──────────────────────────────╮\n"
+        f"     {_tg('sparkles')}  <b><i>𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  {_tg('sparkles')}\n"
+        "╰──────────────────────────────╯\n\n"
+        f"<blockquote>{_tg('star')} <b>به پنل کنترل خوش آمدی</b>\n"
+        f"{_tg('rocket')} روی دکمهٔ زیر بزن تا وارد شوی</blockquote>\n\n"
+        f"<blockquote expandable>{_tg('sparkles')} <i>Jesus Self • Panel</i></blockquote>"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("🚀 ورود به پنل", "cat_home", user_id, style="primary", color="primary")],
-        [_btn("❌ بستن پنل", "feat_close", user_id, style="danger", color="danger")],
+        [_btn("ورود به پنل", "cat_home", user_id, style="primary", color="primary", icon="rocket")],
+        [_btn("بستن پنل", "feat_close", user_id, style="danger", color="danger", icon="cancel")],
     ])
     return text, kb
 
@@ -575,22 +589,24 @@ def _panel_main(user_id, balance):
     except Exception:
         date_shamsi = date_miladi
 
+    from bot.premium_emoji import tg as _tg
     text = (
-        "╭──────────────────────────╮\n"
-        "   ✦  🤖 **پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭**  ✦\n"
-        "╰──────────────────────────╯\n\n"
-        f"💎 موجودی: **{balance}** یاقوت\n"
-        f"⏳ معادل: **{days}** روز، **{hours}** ساعت، **{minutes}** دقیقه، **{seconds}** ثانیه\n"
-        f"⏰ ساعت: `{time_str}`\n"
-        f"📅 تاریخ شمسی: `{date_shamsi}` | میلادی: `{date_miladi}`\n\n"
-        "✨ لطفاً یک قابلیت را از منوی زیر انتخاب کنید:"
+        "╭──────────────────────────────╮\n"
+        f"   {_tg('sparkles')}  <b><i>پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭</i></b>  {_tg('sparkles')}\n"
+        "╰──────────────────────────────╯\n\n"
+        f"<blockquote>{_tg('diamond')} <b>موجودی:</b> <b>{balance}</b> یاقوت\n"
+        f"{_tg('clock')} <b>معادل:</b> <b>{days}</b> روز، <b>{hours}</b> ساعت، <b>{minutes}</b> دقیقه، <b>{seconds}</b> ثانیه\n"
+        f"{_tg('calendar')} <b>ساعت:</b> <code>{time_str}</code>\n"
+        f"{_tg('calendar')} <b>شمسی:</b> <code>{date_shamsi}</code> | <b>میلادی:</b> <code>{date_miladi}</code></blockquote>\n\n"
+        f"<blockquote>{_tg('sparkles')} <i>لطفاً یک قابلیت را از منوی زیر انتخاب کنید</i></blockquote>\n\n"
+        f"<blockquote expandable>{_tg('sparkles')} <i>Jesus Self • Control Panel</i></blockquote>"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("🎮 بازی ها", "cat_games", user_id, style="tab", color="primary"), _btn("🛠 ابزار ها", "cat_tools", user_id, style="tab", color="success")],
-        [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success")],
-        [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success")],
-        [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary")],
-        [_btn("🔄 بروزرسانی", "refresh_panel", user_id, style="primary", color="success"), _btn("❌ بستن", "feat_close", user_id, style="danger", color="danger")]
+        [_btn("بازی ها", "cat_games", user_id, style="tab", color="primary", icon="star"), _btn("ابزار ها", "cat_tools", user_id, style="tab", color="success", icon="settings")],
+        [_btn("مدیریت", "cat_manage", user_id, style="tab", color="primary", icon="lock"), _btn("شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success", icon="edit")],
+        [_btn("امنیت", "cat_security", user_id, style="tab", color="primary", icon="shield"), _btn("تقلب", "cat_cheat", user_id, style="tab", color="success", icon="fire")],
+        [_btn("تبچی", "cat_tabchi", user_id, style="accent", color="primary", icon="chat")],
+        [_btn("بروزرسانی", "refresh_panel", user_id, style="primary", color="success", icon="refresh"), _btn("بستن", "feat_close", user_id, style="danger", color="danger", icon="cancel")]
     ])
     return text, kb
 
@@ -1041,11 +1057,15 @@ async def inline_panel(query: InlineQuery):
         for row in kb.inline_keyboard:
             clean_row = []
             for btn in row:
-                clean_row.append(InlineKeyboardButton(
-                    text=btn.text,
-                    callback_data=btn.callback_data if hasattr(btn, "callback_data") else None,
-                    url=btn.url if hasattr(btn, "url") else None
-                ))
+                _kw = {
+                    "text": btn.text,
+                    "callback_data": btn.callback_data if hasattr(btn, "callback_data") else None,
+                    "url": btn.url if hasattr(btn, "url") else None,
+                }
+                _ic = getattr(btn, "icon_custom_emoji_id", None)
+                if _ic:
+                    _kw["icon_custom_emoji_id"] = _ic
+                clean_row.append(InlineKeyboardButton(**_kw))
             clean_rows.append(clean_row)
         clean_kb = InlineKeyboardMarkup(inline_keyboard=clean_rows)
         clean_kb = _strip_live_buttons(clean_kb)
@@ -1054,7 +1074,7 @@ async def inline_panel(query: InlineQuery):
             id=hashlib.md5(text.encode()).hexdigest(),
             title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
             description="برای ارسال پنل کلیک کنید",
-            input_message_content=InputTextMessageContent(message_text=text, parse_mode="Markdown"),
+            input_message_content=InputTextMessageContent(message_text=text, parse_mode="HTML"),
             reply_markup=clean_kb
         )
         try:
@@ -1107,7 +1127,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
     balance = await get_yaqoot(user_id)
     text, kb = _panel_main(user_id, balance)
     try:
-        await _edit_panel(callback, text, kb, parse_mode="Markdown")
+        await _edit_panel(callback, text, kb, parse_mode="HTML")
         await callback.answer("✅ پنل بروزرسانی شد!")
     except Exception as e:
         if "message is not modified" in str(e).lower():
@@ -1632,7 +1652,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             _bal = 0
         try:
             _text, _kb = _panel_main(callback.from_user.id, _bal)
-            await _edit_panel(callback, _text, _kb, parse_mode="Markdown")
+            await _edit_panel(callback, _text, _kb, parse_mode="HTML")
             await callback.answer()
         except Exception as _e:
             try:
@@ -2569,7 +2589,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         balance = await _gy(callback.from_user.id)
         text, kb = _panel_main(callback.from_user.id, balance)
         try:
-            await _edit_panel(callback, text, kb, parse_mode="Markdown")
+            await _edit_panel(callback, text, kb, parse_mode="HTML")
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)

@@ -116,6 +116,16 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
     @dp2.inline_query()
     async def _on_premium_inline(query: InlineQuery) -> None:
         q = (query.query or "").strip()
+        # Panel: serve it from the Premium-owned bot so the panel message
+        # carries real custom-emoji entities. Delegate to the management
+        # bot's handler so there is exactly ONE panel renderer.
+        if q in ("panel", "پنل"):
+            try:
+                from bot.main import inline_panel as _main_inline_panel  # type: ignore
+                await _main_inline_panel(query)
+                return
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[premium-panel] delegation failed: %s", exc)
         # Delegate secure-chat inline results to the management bot's
         # handler so we don't duplicate the logic here.
         if q.startswith("secure:"):
@@ -148,6 +158,29 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
                 except Exception:
                     pass
             return
+        # Panel buttons from the Premium-owned bot: delegate to the same
+        # handler the management bot uses. callback.bot is the Premium bot,
+        # so edit_message_text/inline_message_id edits the premium panel.
+        _panel_prefixes = (
+            "cat_", "tool_", "tog_", "pers_", "toggle_", "enemy_del:",
+            "curse_", "back_to_panel", "feat_", "refresh_panel",
+            "date_", "game_", "copy_stalk", "otp_", "resend_",
+            "manage_", "cat_home", "refresh_manage", "back_to_main",
+        )
+        if data.startswith(_panel_prefixes) or data in (
+            "refresh_panel", "back_to_panel", "cat_home",
+        ):
+            try:
+                from bot.main import process_inline_panel_callback as _main_cb  # type: ignore
+                await _main_cb(callback)
+                return
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[premium-panel] callback delegation failed (%s): %s", data[:40], exc)
+                try:
+                    await callback.answer("خطای داخلی", show_alert=True)
+                except Exception:
+                    pass
+                return
         try:
             await callback.answer()
         except Exception:
