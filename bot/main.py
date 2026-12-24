@@ -1156,8 +1156,8 @@ async def inline_panel(query: InlineQuery):
             "<blockquote expandable>✨ <i>Jesus Self • Panel</i></blockquote>"
         )
         clean_kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🚀 ورود به پنل", callback_data=_cb("cat_home", user_id), style="primary")],
-            [InlineKeyboardButton(text="❌ بستن پنل", callback_data=_cb("feat_close", user_id), style="danger")],
+            [_btn("🚀 ورود به پنل", "cat_home", user_id, style="primary", color="primary", icon="rocket")],
+            [_btn("❌ بستن پنل", "feat_close", user_id, style="danger", color="danger", icon="cancel")],
         ])
         clean_kb = _strip_live_buttons(clean_kb)
 
