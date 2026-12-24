@@ -1,6 +1,7 @@
 import asyncpg
 import os
 import asyncio
+import time
 from cryptography.fernet import Fernet
 
 try:
@@ -1790,6 +1791,61 @@ async def release_poll_lock():
     except Exception:
         pass
     POLL_LOCK_CONN = None
+
+
+# ── Poller heartbeat + stale-lock recovery ─────────────────────────
+# The poller writes a timestamp every 15s. If another instance holds the
+# advisory lock but its heartbeat is stale, the holder is a dead/zombie
+# process: we terminate its DB backend so the lock is released and we can
+# take over. Prevents "Another instance holds the polling lock" from
+# wedging the bot forever after a hard crash/redeploy.
+POLLER_HEARTBEAT_KEY = 'poller_heartbeat'
+POLLER_STALE_SECONDS = 90
+
+
+async def write_poller_heartbeat():
+    try:
+        await set_global_setting(POLLER_HEARTBEAT_KEY, str(int(time.time())))
+    except Exception:
+        pass
+
+
+async def poller_heartbeat_age() -> float:
+    try:
+        val = await get_global_setting(POLLER_HEARTBEAT_KEY)
+        if val is None:
+            return 999999.0
+        return max(0.0, time.time() - int(val))
+    except Exception:
+        return 999999.0
+
+
+async def terminate_stale_poll_lock_holders() -> int:
+    """Terminate other Postgres backends currently holding the advisory lock.
+
+    Called only when we fail to acquire the lock AND the poller heartbeat is
+    stale. Returns the number of backends terminated.
+    """
+    n = 0
+    try:
+        await init_db()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT l.pid FROM pg_locks l "
+                "WHERE l.locktype = 'advisory' AND l.objid = $1 "
+                "AND l.pid <> pg_backend_pid()",
+                POLL_LOCK_KEY,
+            )
+            for row in rows:
+                pid = int(row['pid'])
+                try:
+                    await conn.execute("SELECT pg_terminate_backend($1)", pid)
+                    n += 1
+                except Exception:
+                    pass
+    except Exception as e:
+        print(f"[LOCK] terminate_stale_poll_lock_holders failed: {type(e).__name__}: {e}")
+    return n
 
 
 # 2) Selfbot ownership: only one host may run each user's session at a time.

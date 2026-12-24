@@ -1136,7 +1136,11 @@ async def run_all():
         """Auto-restart aiogram polling. ONLY the instance holding the DB advisory
         lock may poll — this prevents the TelegramConflictError storm (and the
         session-invalidation that two pollers cause)."""
-        from bot.database import try_acquire_poll_lock, release_poll_lock
+        from bot.database import (
+            try_acquire_poll_lock, release_poll_lock,
+            write_poller_heartbeat, poller_heartbeat_age,
+            terminate_stale_poll_lock_holders,
+        )
         conflict_attempts = 0
         while True:
             # Become the single poller (or wait until the current one dies).
@@ -1149,11 +1153,46 @@ async def run_all():
                 log.warning(f"poll lock check failed ({_le}); falling back to polling")
                 got_lock = True
             if not got_lock:
-                log.warning("Another instance holds the polling lock; this replica will NOT poll.")
+                # Another instance holds the lock. If its heartbeat is stale,
+                # it is a zombie — terminate its DB backend so we can take over.
+                try:
+                    _age = await poller_heartbeat_age()
+                except Exception:
+                    _age = 999999.0
+                if _age > 90:
+                    log.warning(
+                        "Poll lock held by a stale instance (heartbeat age %.0fs); terminating its backend.",
+                        _age,
+                    )
+                    try:
+                        _n = await terminate_stale_poll_lock_holders()
+                        log.warning("Terminated %d stale poll-lock backend(s).", _n)
+                    except Exception as _te:
+                        log.warning(f"stale lock termination failed: {_te}")
+                    await asyncio.sleep(2)
+                    continue
+                log.warning(
+                    "Another instance holds the polling lock (heartbeat age %.0fs); this replica will NOT poll.",
+                    _age,
+                )
                 await asyncio.sleep(15)
                 continue
             else:
                 log.warning("Polling lock acquired — this replica is the active poller.")
+                try:
+                    await write_poller_heartbeat()
+                except Exception:
+                    pass
+                # Keep refreshing the heartbeat while we are the poller, so
+                # other replicas can tell we are alive (and can't steal the lock).
+                async def _heartbeat_loop():
+                    while True:
+                        await asyncio.sleep(15)
+                        try:
+                            await write_poller_heartbeat()
+                        except Exception:
+                            pass
+                asyncio.create_task(_heartbeat_loop())
             try:
                 await bot.delete_webhook(drop_pending_updates=True)
             except Exception:
