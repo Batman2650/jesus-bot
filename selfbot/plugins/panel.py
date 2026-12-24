@@ -21,6 +21,9 @@ def register(client) -> None:
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}پنل"))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
+      try:
+        import logging as _lg
+        _lg.getLogger("selfbot.panel").info("[PANEL] command received chat=%s", event.chat_id)
         # Prefer the dedicated Premium-owned bot when configured so the panel
         # can carry real custom-emoji entities (sent as a DIRECT message).
         try:
@@ -101,5 +104,12 @@ def register(client) -> None:
         )
         try:
             await client.send_message(event.chat_id, _hint)
+        except Exception as _he:
+            print(f"[PANEL] hint send failed: {_he}")
+      except Exception as _top_err:
+        import logging as _lg
+        _lg.getLogger("selfbot.panel").exception("[PANEL] handler crashed: %s", _top_err)
+        try:
+            await client.send_message(event.chat_id, f"❌ خطای پنل: {type(_top_err).__name__}: {_top_err}")
         except Exception:
             pass
