@@ -20,7 +20,19 @@ def register(client) -> None:
     _ep = _re.escape(config.PREFIX)
     print(f"[PANEL] plugin registered — prefix={config.PREFIX!r} pattern=^\\s*{_ep}پ[\\u200c]?نل")
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^\s*{_ep}پ[\u200c]?نل"))
+    # Telegram clients sometimes insert bidi marks (RLM/LRM/embedding) around
+    # mixed RTL text like `.پنل` — allow them before the prefix.
+    _BIDI = "\\s\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069"
+    @client.on(events.NewMessage(outgoing=True))
+    async def _panel_debug_watch(event: events.NewMessage.Event) -> None:
+        try:
+            _rt = (event.raw_text or "")
+            if "پنل" in _rt or "panel" in _rt.lower():
+                print(f"[PANEL-DEBUG] raw_text={_rt!r} chat={event.chat_id} out={getattr(event.message,'out',None)}")
+        except Exception:
+            pass
+
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^[{_BIDI}]*{_ep}پ[\u200c]?نل"))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
       try:
         print(f"[PANEL] command received chat={event.chat_id}")
