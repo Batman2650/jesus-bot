@@ -22,8 +22,7 @@ def register(client) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}پنل"))
     async def panel_cmd(event: events.NewMessage.Event) -> None:
       try:
-        import logging as _lg
-        _lg.getLogger("selfbot.panel").info("[PANEL] command received chat=%s", event.chat_id)
+        print(f"[PANEL] command received chat={event.chat_id}")
         # Prefer the dedicated Premium-owned bot when configured so the panel
         # can carry real custom-emoji entities (sent as a DIRECT message).
         try:
@@ -91,6 +90,8 @@ def register(client) -> None:
                     return
             except Exception as _pe:
                 print(f"[PANEL] direct premium send failed: {type(_pe).__name__}: {_pe}")
+            else:
+                print(f"[PANEL] direct send returned {_sent!r} for chat={event.chat_id} uid={_uid}")
         # Direct-send failed (bot cannot message Saved Messages, or the user
         # hasn't /start'ed the Premium bot). Show a clear actionable message
         # instead of falling back to inline (which times out).
