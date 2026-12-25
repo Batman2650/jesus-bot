@@ -2046,6 +2046,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         _premium_enabled = bool(_prem_token and _prem_user)
         _tools_rows = [
             [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data=_cb("tool_ai_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="📰 دیده‌بان وب", callback_data=_cb("tool_web_watch_info", callback.from_user.id), style="primary", color="primary")],
             [InlineKeyboardButton(text="🤝 تعامل جیزس با دیگران", callback_data=_cb("tool_jesus_interact_info", callback.from_user.id), style="primary", color="primary")],
             [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🤖 منشی", callback_data=_cb("tool_secretary_info", callback.from_user.id))],
@@ -2723,6 +2724,57 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         text, kb = _panel_main(callback.from_user.id, balance)
         try:
             await _edit_panel(callback, text, kb, parse_mode="HTML")
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "tool_web_watch_info":
+        info_text = (
+            "📰 <b>دیده‌بان وب</b>\n\n"
+            "<blockquote>دیده‌بان وب یک دستیار تحقیق فوری است: هر موضوعی که بخواهی، همین لحظه در چندین منبع وب (DuckDuckGo، Bing، ویکی‌پدیا) جستجو می‌کند و یک گزارش کامل و دقیق به فارسی می‌دهد — بدون نیاز به ساعت‌بندی یا لیست.</blockquote>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🚀 <b>دستور اصلی:</b>\n"
+            "<code>.دیده بان &lt;موضوع&gt;</code>\n"
+            "<blockquote>هر موضوعی — قیمت لحظه‌ای، اخبار، توضیح مفهوم، هر چیزی. جستجو می‌کند و جواب کامل می‌دهد.</blockquote>\n\n"
+            "📌 <b>مثال‌ها:</b>\n"
+            "• <code>.دیده بان قیمت دلار</code>\n"
+            "• <code>.دیده بان مطرح‌ترین اخبار امروز</code>\n"
+            "• <code>.دیده بان هوش مصنوعی چیست</code>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "📅 <b>تحقیق دربارهٔ یک تاریخ خاص:</b>\n"
+            "<code>.دیده بان تاریخ 20 آذر 1405</code>\n"
+            "<code>.دیده بان تاریخ 2025-12-20</code>\n"
+            "<blockquote>یا حتی فقط بنویس: <code>.دیده بان 20 آذر 1405</code> — خودش تشخیص می‌دهد که تاریخ است و دربارهٔ همان روز تحقیق می‌کند.</blockquote>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "📰 <b>اخبار مطرح:</b>\n"
+            "وقتی موضوع خبری باشد، دیده‌بان اخبار مطرح را در دسته‌های جداگانه (سیاسی، اقتصادی، فناوری، ورزشی و ...) مرتب می‌کند.\n\n"
+            "📝 <b>دربارهٔ:</b>\n"
+            "<code>.دیده بان درباره &lt;موضوع&gt;</code> — همان کار دستور اصلی را می‌کند.\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<b>نکات:</b>\n"
+            "• بر اساس نتایج زندهٔ وب جواب می‌دهد و اگر چیزی پیدا نشد، صادقانه می‌گوید.\n"
+            "• لینک منابع را در انتها می‌آورد.\n"
+            "• به فارسی روان و تمیز پاسخ می‌دهد.\n\n"
+            "👇 برای کپی، روی هر دستور کلیک کن:"
+        )
+        rows = []
+        try:
+            from aiogram.types import CopyTextButton
+            _cp = lambda t, s="primary": InlineKeyboardButton(text=f"📋 {t}", copy_text=CopyTextButton(text=t), style=s)
+            rows = [
+                [_cp(".دیده بان قیمت دلار")],
+                [_cp(".دیده بان مطرح‌ترین اخبار امروز")],
+                [_cp(".دیده بان هوش مصنوعی چیست")],
+                [_cp(".دیده بان تاریخ 20 آذر 1405")],
+                [_cp(".دیده بان درباره ")],
+            ]
+        except Exception:
+            pass
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
+        try:
+            await _edit_panel(callback, info_text, kb)
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
