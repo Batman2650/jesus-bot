@@ -47,9 +47,14 @@ _CF_BASE = (
 )
 _CF_STEPS = 4
 
-# Per-USER daily cap (each Telegram user can request at most this many images
-# per day). Resets at midnight Tehran time.
-_USER_DAILY_LIMIT = 25
+# Per-USER daily cap. 0 = unlimited (temporarily disabled for testing).
+# Set env IMAGE_USER_DAILY_LIMIT to re-enable (e.g. 25).
+_USER_DAILY_LIMIT = int(os.getenv("IMAGE_USER_DAILY_LIMIT", "0") or "0")
+
+# In-memory image edit context: (chat_id, image_msg_id) -> {effective, original, ts, uid}
+_IMAGE_MEMORY: dict = {}
+_IMAGE_MEMORY_TTL = 3600  # 1 hour
+_IMAGE_MEMORY_MAX = 300
 
 # Key usage file (per UTC day -> {token_hash: count}) used only to mark keys
 # that returned 429/401/403 so the rest of the day they are skipped.
@@ -325,6 +330,82 @@ _NAMED_HINTS = (
 )
 
 
+def _local_expand(text: str) -> str:
+    """Fallback prompt expansion when AI enhancement is unavailable.
+
+    Prevents embarrassing character mix-ups (e.g. Batman → Joker) by injecting
+    canonical descriptions and translating common Persian expression words.
+    """
+    low = (text or "").lower()
+    expr_map = {
+        "خندان": "laughing", "می‌خنده": "laughing", "خنده": "laughing",
+        "عصبانی": "angry", "گریان": "crying", "ناراحت": "sad",
+        "ترسیده": "scared", "شاد": "happy", "جدی": "serious",
+        "smiling": "smiling", "laughing": "laughing", "angry": "angry",
+    }
+    expr = ""
+    for k, v in expr_map.items():
+        if k in low:
+            expr = v
+            break
+    subj = None
+    if "بتمن" in low or "batman" in low:
+        subj = (
+            "Batman from DC Comics: adult muscular man in a black dark-grey batsuit, "
+            "black cowl mask with pointed bat ears, white glowing eyes, exposed lower "
+            "face, black cape, bat emblem on the chest, utility belt"
+        )
+    elif "جوکر" in low or "joker" in low:
+        subj = (
+            "the Joker from DC Comics: pale white skin, green hair, red smeared lipstick "
+            "smile, purple suit, yellow/green vest, chaotic grin"
+        )
+    elif "سوپرمن" in low or "superman" in low:
+        subj = (
+            "Superman: man with black hair, blue suit, red cape, red boots, "
+            "S-shield emblem on chest, muscular build"
+        )
+    elif "اسپایدرمن" in low or "spiderman" in low or "spider-man" in low:
+        subj = (
+            "Spider-Man: red and blue webbed suit, red mask with large white eyes, "
+            "black spider emblem on chest, slim athletic build"
+        )
+    elif "آرتور مورگان" in low or "arthur morgan" in low:
+        subj = (
+            "Arthur Morgan from Red Dead Redemption 2: rugged 36-year-old man, "
+            "brown weathered cowboy hat, dark brown medium hair, short beard, "
+            "blue/grey shirt, leather vest, brown jacket, cowboy gun belt"
+        )
+    elif "کریتوس" in low or "kratos" in low:
+        subj = (
+            "Kratos from God of War: bald muscular man with pale ashen skin, "
+            "red tattoo across face and body, thick beard, Spartan warrior armor, "
+            "Leviathan axe"
+        )
+    elif "جرالت" in low or "geralt" in low:
+        subj = (
+            "Geralt of Rivia: white hair tied back, scarred face, yellow cat-like eyes, "
+            "black leather witcher armor, two swords on back"
+        )
+    elif "ناروتو" in low or "naruto" in low:
+        subj = (
+            "Naruto Uzumaki: spiky blond hair, blue eyes, whisker marks on cheeks, "
+            "orange and black ninja outfit, Hidden Leaf headband"
+        )
+    elif "گوکو" in low or "goku" in low:
+        subj = (
+            "Goku from Dragon Ball: spiky black hair, orange gi with blue undershirt, "
+            "blue wristbands, muscular build"
+        )
+    if not subj:
+        return text
+    parts = [subj]
+    if expr:
+        parts.append(f"with a {expr} expression")
+    parts.append("ultra detailed, high resolution, sharp focus, professional lighting, cinematic composition")
+    return ", ".join(parts)
+
+
 def _needs_research(prompt: str) -> bool:
     low = (prompt or "").lower()
     if any(h in low for h in _NAMED_HINTS):
@@ -336,8 +417,8 @@ def _needs_research(prompt: str) -> bool:
 
 
 async def _research_prompt(original: str, status_edit=None) -> str:
-    """ALWAYS research the subject, then build a precise high-quality English prompt."""
-    research = ""
+    """ALWAYS research the subject (web + Pinterest references), then build a precise English prompt."""
+    research_parts = []
     try:
         from selfbot.plugins import jesus_ai as _jai
         if status_edit:
@@ -345,10 +426,25 @@ async def _research_prompt(original: str, status_edit=None) -> str:
                 await status_edit("🔎 در حال تحقیق دربارهٔ سوژه ...")
             except Exception:
                 pass
-        research = await _jai._web_search(original) or ""
+        # 1) general search about the exact subject + appearance
+        queries = [
+            original,
+            f"{original} appearance costume character design description",
+            f"{original} pinterest reference",
+            f"site:pinterest.com {original}",
+        ]
+        for _q in queries:
+            try:
+                _r = await _jai._web_search(_q) or ""
+                if _r.strip():
+                    research_parts.append(f"[query: {_q}]\n{_r.strip()}")
+            except Exception:
+                pass
+            if len("".join(research_parts)) > 7000:
+                break
     except Exception as e:
         log.warning("[image_gen] research search failed: %s", e)
-        research = ""
+    research = "\n\n".join(research_parts)[:7000]
 
     if status_edit:
         try:
@@ -374,7 +470,13 @@ async def _research_prompt(original: str, status_edit=None) -> str:
             "- NEVER invent an unrelated subject; if the user asked for Batman, "
             "the prompt MUST describe Batman (dark cowl with pointed ears, "
             "cape, bat emblem, etc.), NOT a random person.\n"
+            "- NEVER change the character's identity because of an expression: "
+            "e.g. \"Batman laughing\" is still BATMAN (black cowl, bat emblem, cape) "
+            "with a laughing expression — it is NOT the Joker; do not give him "
+            "green hair, clown makeup, a purple suit, or a Joker grin.\n"
             "- Keep the user's intent, pose, scene and mood.\n"
+            "- Use the web/Pinterest research for accurate, canonical details "
+            "(costume, colours, face, props, art style).\n"
             "- Do not include any text, logo, watermark or caption in the image.\n"
             "- Add photographic/artistic quality terms: ultra detailed, high "
             "resolution, sharp focus, professional lighting, best composition.\n"
@@ -388,11 +490,20 @@ async def _research_prompt(original: str, status_edit=None) -> str:
         if enhanced and not enhanced.startswith("❌"):
             enhanced = enhanced.strip().strip('"').strip()
             if enhanced:
-                return enhanced[:1200]
+                # Ensure canonical identity is present even if AI omitted it.
+                try:
+                    _loc = _local_expand(original)
+                    if _loc != original:
+                        _key = _loc.split(",")[0].strip().lower()
+                        if _key and _key not in enhanced.lower():
+                            enhanced = _loc + ", " + enhanced
+                except Exception:
+                    pass
+                return enhanced[:1500]
     except Exception as e:
         log.warning("[image_gen] prompt enhancement failed: %s", e)
 
-    return original
+    return _local_expand(original)
 
 
 # ── JPEG conversion ─────────────────────────────────────────────────────────
@@ -425,16 +536,37 @@ def _to_jpeg(data: bytes) -> bytes | None:
         return None
 
 
-async def _generate(prompt: str, status_edit=None, user_id=None):
-    """Return (jpeg_bytes, error). Cloudflare-only, per-user daily cap."""
-    if user_id is not None:
+async def _generate(prompt: str, status_edit=None, user_id=None, base_prompt: str | None = None):
+    """Return (jpeg_bytes, error). Cloudflare-only. Daily cap is 0=unlimited."""
+    if user_id is not None and _USER_DAILY_LIMIT and _USER_DAILY_LIMIT > 0:
         used = _user_count(user_id)
         if used >= _USER_DAILY_LIMIT:
             return None, (
                 f"⛔ سهمیهٔ روزانهٔ شما تمام شده ({_USER_DAILY_LIMIT} عکس در روز). "
                 "فردا ساعت ۰۰:۰۰ به وقت تهران ریست می‌شود."
             )
-    effective = await _research_prompt(prompt, status_edit=status_edit)
+    if base_prompt:
+        # Iteration: user asked for a change on a previous image.
+        try:
+            from selfbot.plugins import jesus_ai as _jai
+            sys = (
+                "You edit an image-generation prompt. The user previously asked for "
+                "an image described by BASE_PROMPT and now wants a modification. "
+                "Return ONE updated English prompt (max 150 words) that applies the "
+                "requested change while preserving the subject's identity and all "
+                "unchanged details. Do not change the character to someone else. "
+                "Output only the prompt."
+            )
+            msg = f"BASE_PROMPT:\n{base_prompt}\n\nREQUESTED CHANGE:\n{prompt}"
+            upd = await _jai.get_ai_response(msg, system=sys)
+            if upd and not upd.startswith("❌"):
+                effective = upd.strip().strip('"')[:1500]
+            else:
+                effective = f"{base_prompt}. Modify: {prompt}"
+        except Exception:
+            effective = f"{base_prompt}. Modify: {prompt}"
+    else:
+        effective = await _research_prompt(prompt, status_edit=status_edit)
     # Append a compact quality booster for Cloudflare FLUX.
     try:
         _q = "ultra detailed, high resolution, sharp focus, professional lighting, best composition"
@@ -456,12 +588,47 @@ async def _generate(prompt: str, status_edit=None, user_id=None):
             "تصویر دریافت شد ولی تبدیل به JPG ممکن نشد "
             "(کتابخانهٔ Pillow نصب نیست). لطفاً `pip install pillow` را اجرا کن."
         )
-    if user_id is not None:
+    if user_id is not None and _USER_DAILY_LIMIT and _USER_DAILY_LIMIT > 0:
         try:
             _user_inc(user_id)
         except Exception:
             pass
     return jpg, None
+
+
+def _mem_set(chat_id, msg_id, effective, original, uid):
+    try:
+        now = time.time()
+        # prune expired
+        for k in list(_IMAGE_MEMORY.keys()):
+            if now - (_IMAGE_MEMORY[k].get("ts") or 0) > _IMAGE_MEMORY_TTL:
+                _IMAGE_MEMORY.pop(k, None)
+        if len(_IMAGE_MEMORY) > _IMAGE_MEMORY_MAX:
+            # drop oldest
+            oldest = sorted(_IMAGE_MEMORY.items(), key=lambda kv: kv[1].get("ts", 0))
+            for k, _ in oldest[: max(1, len(_IMAGE_MEMORY) - _IMAGE_MEMORY_MAX)]:
+                _IMAGE_MEMORY.pop(k, None)
+        _IMAGE_MEMORY[(int(chat_id), int(msg_id))] = {
+            "effective": effective,
+            "original": original,
+            "ts": now,
+            "uid": uid,
+        }
+    except Exception:
+        pass
+
+
+def _mem_get(chat_id, msg_id):
+    try:
+        ent = _IMAGE_MEMORY.get((int(chat_id), int(msg_id)))
+        if not ent:
+            return None
+        if time.time() - float(ent.get("ts") or 0) > _IMAGE_MEMORY_TTL:
+            _IMAGE_MEMORY.pop((int(chat_id), int(msg_id)), None)
+            return None
+        return ent
+    except Exception:
+        return None
 
 
 def register(client) -> None:
@@ -493,10 +660,11 @@ def register(client) -> None:
                 await event.edit(f"❌ {msg}", parse_mode="html")
                 return
             caption = f"🎨 <b>تولید شده با AI</b>\n\n<i>{prompt[:300]}</i>\n\n{SIG}"
+            _sent = None
             try:
                 _bio = _io.BytesIO(data)
                 _bio.name = "jesus_image.jpg"
-                await client.send_file(
+                _sent = await client.send_file(
                     event.chat_id,
                     file=_bio,
                     caption=caption,
@@ -507,6 +675,11 @@ def register(client) -> None:
                 await event.edit(f"❌ ارسال تصویر ناموفق: <code>{e}</code>", parse_mode="html")
                 return
             try:
+                if _sent is not None and getattr(_sent, "id", None):
+                    _mem_set(event.chat_id, _sent.id, prompt, prompt, uid)
+            except Exception:
+                pass
+            try:
                 await event.delete()
             except Exception:
                 pass
@@ -516,3 +689,56 @@ def register(client) -> None:
                 await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
             except Exception:
                 pass
+
+    @client.on(events.NewMessage(outgoing=True))
+    async def cmd_image_edit(event):
+        """If the owner replies to an image Jesus generated (within 1h), regenerate with the change."""
+        try:
+            text = (event.raw_text or "").strip()
+            if not text or text.startswith(p):
+                return
+            rep = getattr(event.message, "reply_to_msg_id", None)
+            if not rep:
+                return
+            ent = _mem_get(event.chat_id, rep)
+            if not ent:
+                return
+            uid = getattr(event, "sender_id", None) or getattr(getattr(event, "from_id", None), "user_id", None)
+            await event.edit("✏️ در حال اعمال تغییرات روی تصویر ...")
+
+            async def _status(msg):
+                try:
+                    await event.edit(msg)
+                except Exception:
+                    pass
+
+            data, err = await _generate(text, status_edit=_status, user_id=uid, base_prompt=ent.get("effective"))
+            if not data:
+                await event.edit(f"❌ {err or 'ساخت تصویر ناموفق بود.'}", parse_mode="html")
+                return
+            caption = f"🎨 <b>تولید شده با AI</b>\n\n<i>{text[:300]}</i>\n\n{SIG}"
+            _sent = None
+            try:
+                _bio = _io.BytesIO(data)
+                _bio.name = "jesus_image.jpg"
+                _sent = await client.send_file(
+                    event.chat_id,
+                    file=_bio,
+                    caption=caption,
+                    parse_mode="html",
+                    force_document=False,
+                )
+            except Exception as e:
+                await event.edit(f"❌ ارسال تصویر ناموفق: <code>{e}</code>", parse_mode="html")
+                return
+            try:
+                if _sent is not None and getattr(_sent, "id", None):
+                    _mem_set(event.chat_id, _sent.id, ent.get("effective"), ent.get("original"), uid)
+            except Exception:
+                pass
+            try:
+                await event.delete()
+            except Exception:
+                pass
+        except Exception as e:
+            log.exception("[image_gen] edit handler error: %s", e)
