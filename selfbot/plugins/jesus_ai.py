@@ -1851,18 +1851,11 @@ def register(client, owner_id: int | None = None) -> None:
             text = (event.raw_text or "").strip()
             if text.startswith(p):
                 return
-            # Never react to our own signed output — the hard guard against a
-            # Jesus↔Jesus reply loop.
+            # Never react to our own signed output (blocks a Jesus↔Jesus loop
+            # when the bot itself sends a signed message). Do NOT block replies
+            # to a signed message — that is exactly how the user continues the chat.
             if "🛡 Jesus Self" in text:
                 return
-            # Also never react when the replied-to message is our own signed
-            # message (covers messages sent before a restart, not in _JESUS_MSG_IDS).
-            try:
-                _rep_chk = await event.get_reply_message()
-                if _rep_chk is not None and "🛡 Jesus Self" in ((_rep_chk.raw_text or "")):
-                    return
-            except Exception:
-                pass
             # ── media on THIS message or on the message being replied to?
             _has_media = bool(
                 getattr(event.message, "photo", None)
