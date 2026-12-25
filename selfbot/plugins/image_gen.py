@@ -21,6 +21,7 @@ Commands:
 """
 import asyncio
 import io as _io
+import json as _json
 import logging
 import os
 import re
@@ -38,6 +39,12 @@ SIG = "🎨 Jesus Self | تولید عکس"
 _LEGACY_BASE = "https://image.pollinations.ai/prompt/"
 _GEN_BASE = "https://gen.pollinations.ai/image/"
 
+# Cloudflare Workers AI (primary engine) — free daily tier (10k neurons/day ≈ 170
+# FLUX.1-schnell images), NO credit card, NO watermark. Needs only Account ID +
+# API token (template "Workers AI").
+_CF_BASE = "https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+_CF_STEPS = 4
+
 # Models tried in order on the authenticated endpoint. `flux` is the highest
 # quality free-tier model; `sana` is the fast fallback.
 _AUTH_MODELS = ("flux", "zimage", "sana")
@@ -51,6 +58,19 @@ def _api_key() -> str:
         (os.getenv("POLLINATIONS_API_KEY", "") or "").strip()
         or (os.getenv("IMAGE_API_KEY", "") or "").strip()
     )
+
+
+def _cf_creds() -> tuple[str, str]:
+    """Cloudflare Workers AI credentials: (account_id, api_token)."""
+    acct = (
+        (os.getenv("CLOUDFLARE_ACCOUNT_ID", "") or "").strip()
+        or (os.getenv("CF_ACCOUNT_ID", "") or "").strip()
+    )
+    tok = (
+        (os.getenv("CLOUDFLARE_API_TOKEN", "") or "").strip()
+        or (os.getenv("CF_API_TOKEN", "") or "").strip()
+    )
+    return acct, tok
 
 
 def _legacy_url(prompt: str) -> str:
@@ -155,8 +175,81 @@ async def _fetch(url: str, headers: dict | None = None, timeout: int = 120):
     return None, last_err
 
 
+async def _generate_cloudflare(prompt: str):
+    """Cloudflare Workers AI FLUX.1-schnell. Returns (image_bytes, error)."""
+    acct, tok = _cf_creds()
+    if not acct or not tok:
+        return None, "کلید Cloudflare تنظیم نشده"
+    url = _CF_BASE.format(acct=acct)
+    proxy = (os.getenv("AI_PROXY", "") or "").strip() or None
+    last_err = "نامشخص"
+    for attempt in range(2):
+        try:
+            try:
+                connector = aiohttp.TCPConnector(ssl=False)
+            except Exception:
+                connector = None
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120),
+                connector=connector,
+            ) as session:
+                payload = {"prompt": prompt[:2048], "steps": _CF_STEPS}
+                async with session.post(
+                    url,
+                    json=payload,
+                    proxy=proxy,
+                    headers={
+                        "Authorization": f"Bearer {tok}",
+                        "Content-Type": "application/json",
+                    },
+                ) as resp:
+                    raw = await resp.read()
+                    if resp.status == 200:
+                        try:
+                            js = _json.loads(raw.decode("utf-8", "ignore"))
+                            img_b64 = (js.get("result") or {}).get("image")
+                            if img_b64:
+                                import base64 as _b64
+                                data = _b64.b64decode(img_b64)
+                                if _looks_like_image(data):
+                                    return data, None
+                            last_err = "پاسخ Cloudflare شامل تصویر نبود"
+                        except Exception as pe:
+                            last_err = f"پارس پاسخ Cloudflare ناموفق: {pe}"
+                    elif resp.status in (401, 403):
+                        return None, "توکن Cloudflare نامعتبر یا دسترسی Workers AI ندارد."
+                    elif resp.status == 429:
+                        return None, (
+                            "سهمیهٔ روزانهٔ Cloudflare Workers AI تمام شد (هر روز ۰۰:۰۰ UTC ریست می‌شود)."
+                        )
+                    else:
+                        last_err = f"Cloudflare HTTP {resp.status}: {raw[:150].decode('utf-8', 'ignore')}"
+                    log.warning("[image_gen] CF HTTP %s attempt %s", resp.status, attempt + 1)
+        except asyncio.TimeoutError:
+            last_err = "مهلت Cloudflare تمام شد"
+        except Exception as e:
+            last_err = f"{type(e).__name__}: {e}"
+            log.warning("[image_gen] CF attempt %s failed: %s", attempt + 1, last_err)
+        if attempt < 1:
+            await asyncio.sleep(2)
+    return None, last_err
+
+
 async def _generate_raw(prompt: str):
-    """Return (image_bytes, error). Uses auth endpoint if a key exists, else legacy."""
+    """Return (image_bytes, error).
+
+    Order: Cloudflare Workers AI (FLUX.1-schnell, no watermark) → Pollinations
+    authenticated (if a key exists) → Pollinations legacy anonymous.
+    """
+    # 1) Cloudflare Workers AI — primary
+    cf_acct, cf_tok = _cf_creds()
+    if cf_acct and cf_tok:
+        data, cf_err = await _generate_cloudflare(prompt)
+        if data:
+            return data, None
+        log.warning("[image_gen] Cloudflare failed (%s); falling back to Pollinations", cf_err)
+
+    # 2) Pollinations
     key = _api_key()
     if key:
         headers = {
@@ -276,8 +369,12 @@ async def _research_prompt(original: str, status_edit=None) -> str:
 
 # ── JPEG conversion ─────────────────────────────────────────────────────────
 
-def _to_jpeg(data: bytes) -> bytes | None:
-    """Convert image bytes to JPEG and crop off the Pollinations watermark strip."""
+def _to_jpeg(data: bytes, crop_watermark: bool = False) -> bytes | None:
+    """Convert image bytes to JPEG.
+
+    `crop_watermark=True` crops the bottom 7% (Pollinations anonymous logo).
+    Cloudflare output has no watermark so we don't crop it.
+    """
     try:
         from PIL import Image
     except Exception as e:
@@ -295,15 +392,16 @@ def _to_jpeg(data: bytes) -> bytes | None:
                 im = im.convert("RGB")
         else:
             im = im.convert("RGB")
-        # Pollinations draws a small `pollinations.ai` logo in the bottom-right
-        # corner of anonymous/free images. Crop the bottom strip to remove it.
-        try:
-            w, h = im.size
-            crop_h = int(h * 0.07)
-            if crop_h > 0 and h - crop_h > 200:
-                im = im.crop((0, 0, w, h - crop_h))
-        except Exception:
-            pass
+        if crop_watermark:
+            # Pollinations draws a small `pollinations.ai` logo in the bottom-right
+            # corner of anonymous/free images. Crop the bottom strip to remove it.
+            try:
+                w, h = im.size
+                crop_h = int(h * 0.07)
+                if crop_h > 0 and h - crop_h > 200:
+                    im = im.crop((0, 0, w, h - crop_h))
+            except Exception:
+                pass
         out = _io.BytesIO()
         im.save(out, format="JPEG", quality=92, optimize=True)
         return out.getvalue()
@@ -320,10 +418,13 @@ async def _generate(prompt: str, status_edit=None):
             await status_edit("🎨 در حال ساخت تصویر ...")
         except Exception:
             pass
+    cf_acct, cf_tok = _cf_creds()
+    _used_cf = bool(cf_acct and cf_tok)
     data, err = await _generate_raw(effective)
     if not data:
         return None, err
-    jpg = _to_jpeg(data)
+    # Only crop the watermark strip when the image likely came from Pollinations.
+    jpg = _to_jpeg(data, crop_watermark=not _used_cf)
     if not jpg:
         return None, (
             "تصویر دریافت شد ولی تبدیل به JPG ممکن نشد "
