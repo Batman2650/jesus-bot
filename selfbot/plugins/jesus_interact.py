@@ -23,6 +23,8 @@ from selfbot.plugins.jesus_ai import BASE_TONE
 
 log = logging.getLogger("selfbot.jesus_interact")
 SIG = "🛡 Jesus Self | تعامل جیزس"
+_SIG_MARK = "🛡 Jesus Self"  # any message containing this is our own output
+_ON_MSG_ID = {}  # (owner_uid, chat_id) -> id of the «جیزس روشن شد» message
 
 _ACTIVE = {} # owner_uid -> state dict
 _SENT_IDS = {} # (owner_uid, chat_id) -> [msg ids sent by Jesus]
@@ -169,6 +171,21 @@ async def _set_off(uid):
   )
 
 
+async def _clear(uid):
+ """Drop all interaction data for this owner so expired sessions don't bloat the DB."""
+ await _ensure_columns()
+ from bot.database import pool
+ async with pool.acquire() as conn:
+  await conn.execute(
+   "UPDATE user_config SET jesus_interact_on=0, jesus_interact_chat=NULL, "
+   "jesus_interact_mode=NULL, jesus_interact_target=NULL, "
+   "jesus_interact_target_name=NULL, jesus_interact_directive=NULL, "
+   "jesus_interact_family=0, jesus_interact_expires=NULL, jesus_interact_ttl=NULL "
+   "WHERE user_id=$1",
+   uid,
+  )
+
+
 async def _load(uid):
  await _ensure_columns()
  from bot.database import pool
@@ -184,7 +201,7 @@ async def _load(uid):
   return None
  exp = row["jesus_interact_expires"]
  if exp and time.time() > float(exp):
-  await _set_off(uid)
+  await _clear(uid)
   return None
  return {
   "on": True,
@@ -454,7 +471,7 @@ def register(client, owner_id: int | None = None) -> None:
                 return None
         return me_cache["id"]
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}جیزس\s+روشن\s+شو$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}جیزس\s+روشن(?:\s+شو)?$"))
     async def cmd_on(event):
         uid = await _own_id()
         if uid is None:
@@ -482,14 +499,25 @@ def register(client, owner_id: int | None = None) -> None:
                 pass
             return
         _ACTIVE[uid] = st
+        try:
+            _ON_MSG_ID[(uid, event.chat_id)] = getattr(event.message, "id", None)
+        except Exception:
+            pass
 
+        _ttl_h = int(float(st.get("ttl_seconds") or _DEFAULT_TTL) // 3600) or 2
         txt = (
             "✅ <b>جیزس روشن شد.</b>\n\n"
-            "<blockquote>هر دستوری که بگی دقیقاً همون رو در همین چت اجرا می‌کنم — بدون اضافه‌گویی.</blockquote>\n\n"
+            "<blockquote>روی همین پیام ریپلای کن و بگو چیکار کنم؛ دقیقاً همون رو در همین چت اجرا می‌کنم — بدون اضافه‌گویی.\n"
+            f"دستورت تا <b>{_ttl_h} ساعت</b> یادم می‌مونه.</blockquote>\n\n"
             "مثال:\n"
             "• «به همه فحش مودبانه بده»\n"
             "• «با اعضای چت تعامل کن»\n"
             "• «به @user بگو ...»\n\n"
+            f"📝 <b>یادداشت دائمی جیزس (همیشگی، نه {_ttl_h} ساعته):</b>\n"
+            f"<code>{p}جیزس یادت باشه در جواب سلام بگو علیک</code>\n"
+            f"<code>{p}جیزس به خاطر داشته باش ...</code>\n"
+            f"<code>{p}یادداشت جیزس</code> — دیدن یادداشت‌ها\n"
+            f"<code>{p}حذف یادداشت جیزس 1</code> — حذف یادداشت\n\n"
             f"برای خاموش کردن: <code>{p}جیزس خاموش شو</code>\n\n{SIG}"
         )
         try:
@@ -497,7 +525,7 @@ def register(client, owner_id: int | None = None) -> None:
         except Exception:
             log.debug("[interact] enable confirmation edit failed", exc_info=True)
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}جیزس\s+خاموش\s+شو$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}جیزس\s+(?:خاموش(?:\s+شو)?|خفه\s*شو|بیخیال|قطع|بس)$"))
     async def cmd_off(event):
         uid = await _own_id()
         if uid is None:
@@ -507,9 +535,7 @@ def register(client, owner_id: int | None = None) -> None:
         try:
             if st:
                 st["on"] = False
-                await _save(uid, st)
-            else:
-                await _set_off(uid)
+            await _clear(uid)
         except Exception:
             log.exception("[interact] failed to save disabled state")
             try:
@@ -522,6 +548,10 @@ def register(client, owner_id: int | None = None) -> None:
                     pass
                 return
         _ACTIVE.pop(uid, None)
+        try:
+            _ON_MSG_ID.pop((uid, event.chat_id), None)
+        except Exception:
+            pass
 
         try:
             await event.edit("🔴 <b>جیزس خاموش شد.</b>", parse_mode="html")
@@ -623,7 +653,7 @@ def register(client, owner_id: int | None = None) -> None:
                 pass
             if _is_expired(st):
                 try:
-                    await _set_off(uid)
+                    await _clear(uid)
                 except Exception:
                     log.exception("[interact] failed to persist expired state")
                 _ACTIVE.pop(uid, None)
@@ -631,7 +661,32 @@ def register(client, owner_id: int | None = None) -> None:
                 return
             if event.chat_id != st.get("chat_id"):
                 return
+            # HARD GUARD: never treat our own signed output as an owner directive.
+            # This is what caused the Jesus↔Jesus reply loop.
+            if _SIG_MARK in text:
+                return
+            try:
+                if _jai._is_jesus_msg(uid, event.chat_id, getattr(event.message, "id", None)):
+                    return
+            except Exception:
+                pass
             if _is_own(uid, event.chat_id, getattr(event.message, "id", None)):
+                return
+
+            # Owner replied to the «جیزس روشن شد» message → the reply IS the task.
+            _rep_id = getattr(event.message, "reply_to_msg_id", None)
+            _on_id = _ON_MSG_ID.get((uid, event.chat_id))
+            if _rep_id and _on_id and int(_rep_id) == int(_on_id):
+                st["owner_directive"] = text
+                try:
+                    await _save(uid, st)
+                except Exception:
+                    log.exception("[interact] failed to save directive from enable-reply")
+                _ttl_h = int(float(st.get("ttl_seconds") or _DEFAULT_TTL) // 3600) or 2
+                await _say(
+                    client, uid, event.chat_id,
+                    f"باشه، یادم موند ({_ttl_h} ساعت). حالا اجراش می‌کنم.",
+                )
                 return
 
             low = text.lower()
@@ -693,7 +748,7 @@ def register(client, owner_id: int | None = None) -> None:
             cached = _ACTIVE.get(uid)
             if cached and cached.get("on") and _is_expired(cached):
                 try:
-                    await _set_off(uid)
+                    await _clear(uid)
                 except Exception:
                     log.exception("[interact] failed to persist expired state")
                 _ACTIVE.pop(uid, None)
@@ -712,6 +767,9 @@ def register(client, owner_id: int | None = None) -> None:
 
             text = (event.raw_text or "").strip()
             if not text or text.startswith(p):
+                return
+            # Never react to our own signed output (e.g. forwarded/copied).
+            if _SIG_MARK in text:
                 return
 
             sender = event.sender_id

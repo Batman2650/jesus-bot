@@ -1278,6 +1278,15 @@ def register(client, owner_id: int | None = None) -> None:
         owner_uid = await _resolve_owner_uid()
         if not owner_uid:
             return
+        # Never process an empty prompt or our own signed output.
+        try:
+            _own_text = (event.raw_text or "").strip()
+        except Exception:
+            _own_text = ""
+        if not (prompt or "").strip():
+            return
+        if "🛡 Jesus Self" in _own_text:
+            return
         # Per-user memory: isolate each sender, regardless of chat.
         try:
             _sender = int(getattr(event, "sender_id", None) or 0)
@@ -1692,8 +1701,27 @@ def register(client, owner_id: int | None = None) -> None:
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}جیزس(?:\s+(.+))?$"))
     async def jesus_ai_cmd(event: events.NewMessage.Event) -> None:
         prompt = (event.pattern_match.group(1) or "").strip()
+        # Bare `.جیزس` with no question → show a short usage hint, never call the AI.
+        # (An empty prompt made the model echo its own system prompt into the chat.)
+        if not prompt:
+            try:
+                await event.edit(
+                    "🤖 <b>جیزس</b>\n\n"
+                    "بعد از <code>.جیزس</code> سوالت یا دستورت رو بنویس. مثال:\n"
+                    "• <code>.جیزس امروز چندمه؟</code>\n"
+                    "• <code>.جیزس یادت باشه در جواب سلام بگو علیک</code>\n"
+                    "• <code>.جیزس روشن شو</code> — تعامل در چت\n"
+                    "• <code>.جیزس وضعیت</code> — وضعیت تعامل",
+                    parse_mode="html",
+                )
+            except Exception:
+                pass
+            return
         # These belong to the Jesus-Interaction plugin, not to the AI chat.
-        if prompt in ("روشن شو", "خاموش شو", "وضعیت"):
+        _ilow = prompt.lower()
+        if prompt in ("روشن شو", "خاموش شو", "وضعیت") or _ilow.startswith((
+            "روشن", "خاموش", "خفه شو", "بیخیال", "قطع", "مدت", "وضعیت",
+        )):
             return
         # ── Permanent note commands ──
         _low = prompt.lower()
@@ -1805,6 +1833,18 @@ def register(client, owner_id: int | None = None) -> None:
             text = (event.raw_text or "").strip()
             if text.startswith(p):
                 return
+            # Never react to our own signed output — the hard guard against a
+            # Jesus↔Jesus reply loop.
+            if "🛡 Jesus Self" in text:
+                return
+            # Also never react when the replied-to message is our own signed
+            # message (covers messages sent before a restart, not in _JESUS_MSG_IDS).
+            try:
+                _rep_chk = await event.get_reply_message()
+                if _rep_chk is not None and "🛡 Jesus Self" in ((_rep_chk.raw_text or "")):
+                    return
+            except Exception:
+                pass
             # ── media on THIS message or on the message being replied to?
             _has_media = bool(
                 getattr(event.message, "photo", None)
