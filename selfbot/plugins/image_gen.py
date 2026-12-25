@@ -1,18 +1,22 @@
 """AI Image Generation — `.تولید عکس <prompt>`.
 
-Uses the Pollinations image API. Two routes are supported:
+Engine: **Cloudflare Workers AI** only — model `@cf/black-forest-labs/flux-1-schnell`
+(high quality, no watermark, free daily tier, no credit card).
 
-1) Authenticated (recommended) — `gen.pollinations.ai/image/{prompt}` with
-   `Authorization: Bearer $POLLINATIONS_API_KEY` (free key from
-   https://enter.pollinations.ai). Models: `flux`, `zimage`, `sana`, ...
-2) Legacy anonymous — `image.pollinations.ai/prompt/{prompt}` which no longer
-   requires a key but is rate-limited to ~1 image per 45s per IP and capped at
-   768x768. When it is rate-limited it returns HTTP 402 with a JSON body
-   `{"code":"FREE_LIMIT"}`.
+Multiple Cloudflare accounts/tokens are supported and rotated automatically.
+Each key has a daily cap of `_CF_DAILY_LIMIT` images (default 15, per account).
+Usage is tracked per UTC day in `.cf_img_usage.json` (persists across restarts)
+and keys that hit the cap (or return 429) are skipped until the next UTC day.
+
+Env vars (any number of pairs, 1..N; first pair listed is preferred):
+  CLOUDFLARE_ACCOUNT_ID_1 / CLOUDFLARE_API_TOKEN_1
+  CLOUDFLARE_ACCOUNT_ID_2 / CLOUDFLARE_API_TOKEN_2
+  ...
+  (fallback single pair: CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN)
 
 Before generating, we research the subject (when the prompt references a
-known character/person/brand, or on demand) and turn it into a precise visual
-description so the model draws the RIGHT subject instead of a random person.
+known character/person/brand) and turn it into a precise visual description
+so the model draws the RIGHT subject instead of a random person.
 The final image is always delivered as a real JPEG.
 
 Commands:
@@ -20,13 +24,14 @@ Commands:
   .تولید تصویر <prompt>    → alias
 """
 import asyncio
+import base64 as _b64
+import hashlib as _hashlib
 import io as _io
 import json as _json
 import logging
 import os
 import re
 import time
-import urllib.parse
 
 import aiohttp
 from telethon import events
@@ -36,32 +41,73 @@ from selfbot.config import config
 log = logging.getLogger("selfbot.image_gen")
 SIG = "🎨 Jesus Self | تولید عکس"
 
-_LEGACY_BASE = "https://image.pollinations.ai/prompt/"
-_GEN_BASE = "https://gen.pollinations.ai/image/"
-
-# Cloudflare Workers AI (primary engine) — free daily tier (10k neurons/day ≈ 170
-# FLUX.1-schnell images), NO credit card, NO watermark. Needs only Account ID +
-# API token (template "Workers AI").
-_CF_BASE = "https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+_CF_BASE = (
+    "https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/"
+    "@cf/black-forest-labs/flux-1-schnell"
+)
 _CF_STEPS = 4
+_CF_DAILY_LIMIT = 15  # per key per UTC day
 
-# Models tried in order on the authenticated endpoint. `flux` is the highest
-# quality free-tier model; `sana` is the fast fallback.
-_AUTH_MODELS = ("flux", "zimage", "sana")
-
-# Keep the legacy free tier within its hard 768px cap so it never 500s.
-_LEGACY_SIZE = 768
-
-
-def _api_key() -> str:
-    return (
-        (os.getenv("POLLINATIONS_API_KEY", "") or "").strip()
-        or (os.getenv("IMAGE_API_KEY", "") or "").strip()
-    )
+# Usage tracking file (per UTC day -> {token_hash: count})
+_USAGE_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    ".cf_img_usage.json",
+)
+_usage_lock = asyncio.Lock()
 
 
-def _cf_creds() -> tuple[str, str]:
-    """Cloudflare Workers AI credentials: (account_id, api_token)."""
+def _today_utc() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def _tok_hash(tok: str) -> str:
+    return _hashlib.sha256((tok or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _load_usage() -> dict:
+    try:
+        with open(_USAGE_FILE, "r", encoding="utf-8") as f:
+            data = _json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_usage(data: dict) -> None:
+    try:
+        # keep only today's bucket to avoid file growth
+        today = _today_utc()
+        trimmed = {today: data.get(today, {})}
+        tmp = _USAGE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(trimmed, f, ensure_ascii=False)
+        os.replace(tmp, _USAGE_FILE)
+    except Exception as e:
+        log.debug("[image_gen] usage save failed: %s", e)
+
+
+def _get_count(usage: dict, th: str) -> int:
+    return int((usage.get(_today_utc()) or {}).get(th, 0))
+
+
+def _set_count(usage: dict, th: str, value: int) -> None:
+    usage.setdefault(_today_utc(), {})[th] = int(value)
+
+
+def _cf_keys() -> list[tuple[str, str]]:
+    """Return ordered list of (account_id, api_token) pairs."""
+    pairs: list[tuple[str, str]] = []
+    seen = set()
+    # Numbered pairs: _1 .. _20
+    for i in range(1, 21):
+        acct = (os.getenv(f"CLOUDFLARE_ACCOUNT_ID_{i}", "") or "").strip()
+        tok = (os.getenv(f"CLOUDFLARE_API_TOKEN_{i}", "") or "").strip()
+        if acct and tok and (acct, tok) not in seen:
+            pairs.append((acct, tok))
+            seen.add((acct, tok))
+    # Single fallback pair
     acct = (
         (os.getenv("CLOUDFLARE_ACCOUNT_ID", "") or "").strip()
         or (os.getenv("CF_ACCOUNT_ID", "") or "").strip()
@@ -70,23 +116,17 @@ def _cf_creds() -> tuple[str, str]:
         (os.getenv("CLOUDFLARE_API_TOKEN", "") or "").strip()
         or (os.getenv("CF_API_TOKEN", "") or "").strip()
     )
-    return acct, tok
-
-
-def _legacy_url(prompt: str) -> str:
-    enc = urllib.parse.quote(prompt.strip(), safe="")
-    seed = int(time.time() * 1000) % 1000000
-    return (
-        f"{_LEGACY_BASE}{enc}"
-        f"?width={_LEGACY_SIZE}&height={_LEGACY_SIZE}"
-        f"&model=flux&nologo=true&seed={seed}"
-    )
-
-
-def _gen_url(prompt: str, model: str) -> str:
-    enc = urllib.parse.quote(prompt.strip(), safe="")
-    seed = int(time.time() * 1000) % 1000000
-    return f"{_GEN_BASE}{enc}?model={model}&width=1024&height=1024&nologo=true&seed={seed}"
+    if acct and tok and (acct, tok) not in seen:
+        pairs.append((acct, tok))
+        seen.add((acct, tok))
+    # Comma-separated tokens with a shared account id
+    toks_env = (os.getenv("CLOUDFLARE_API_TOKENS", "") or "").strip()
+    if acct and toks_env:
+        for t in [x.strip() for x in toks_env.split(",") if x.strip()]:
+            if (acct, t) not in seen:
+                pairs.append((acct, t))
+                seen.add((acct, t))
+    return pairs
 
 
 def _looks_like_image(data: bytes) -> bool:
@@ -104,174 +144,113 @@ def _looks_like_image(data: bytes) -> bool:
     return False
 
 
-async def _fetch(url: str, headers: dict | None = None, timeout: int = 120):
-    """Fetch a URL and return (image_bytes, error_message)."""
-    proxy = (os.getenv("AI_PROXY", "") or "").strip() or None
-    last_err = "نامشخص"
-    for attempt in range(3):
-        try:
-            # IMPORTANT: create a fresh connector per attempt. Reusing one
-            # connector across `ClientSession`s raises `RuntimeError: Session is
-            # closed` as soon as the previous session closed it.
-            try:
-                connector = aiohttp.TCPConnector(ssl=False)
-            except Exception:
-                connector = None
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=timeout),
-                connector=connector,
-            ) as session:
-                async with session.get(
-                    url,
-                    proxy=proxy,
-                    headers=headers or {"User-Agent": "Mozilla/5.0"},
-                ) as resp:
-                    ctype = (resp.headers.get("Content-Type") or "").lower()
-                    if resp.status == 200:
-                        data = await resp.read()
-                        if _looks_like_image(data) or ctype.startswith("image/"):
-                            return data, None
-                        snippet = ""
-                        try:
-                            snippet = data[:300].decode("utf-8", "ignore")
-                        except Exception:
-                            pass
-                        last_err = f"پاسخ سرور تصویر نبود: {snippet[:120]}"
-                        log.warning("[image_gen] non-image 200: %s", snippet[:200])
-                    elif resp.status in (401, 403):
-                        return None, "کلید Pollinations نامعتبر یا منقضی است."
-                    elif resp.status == 402:
-                        body = ""
-                        try:
-                            body = await resp.text()
-                        except Exception:
-                            pass
-                        if "FREE_LIMIT" in body:
-                            return None, (
-                                "محدودیت نرخ Pollinations فعال شد (هر ۴۵ ثانیه یک تصویر). "
-                                "کمی بعد دوباره امتحان کن، یا برای سرعت بیشتر "
-                                "`POLLINATIONS_API_KEY` را در .env بگذار."
-                            )
-                        last_err = f"HTTP 402 — {body[:120]}"
-                    elif resp.status == 429:
-                        return None, (
-                            "سرویس تصویر فعلاً شلوغ/محدود است. ۳۰–۶۰ ثانیه بعد دوباره امتحان کن."
-                        )
-                    elif resp.status >= 500:
-                        last_err = f"خطای موقت سرور (HTTP {resp.status})"
-                    else:
-                        last_err = f"HTTP {resp.status}"
-                    log.warning(
-                        "[image_gen] HTTP %s attempt %s (%s)",
-                        resp.status, attempt + 1, ctype or "no-ctype",
-                    )
-        except asyncio.TimeoutError:
-            last_err = "مهلت دریافت تصویر تمام شد (سرویس کند است)"
-        except Exception as e:
-            last_err = f"{type(e).__name__}: {e}"
-            log.warning("[image_gen] attempt %s failed: %s", attempt + 1, last_err)
-        if attempt < 2:
-            await asyncio.sleep(2 + attempt * 2)
-    return None, last_err
+async def _cf_one(acct: str, tok: str, prompt: str, proxy: str | None):
+    """Call Cloudflare Workers AI once. Returns (image_bytes, err, status)."""
+    url = _CF_BASE.format(acct=acct)
+    try:
+        connector = aiohttp.TCPConnector(ssl=False)
+    except Exception:
+        connector = None
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=120),
+            connector=connector,
+        ) as session:
+            payload = {"prompt": prompt[:2048], "steps": _CF_STEPS}
+            async with session.post(
+                url,
+                json=payload,
+                proxy=proxy,
+                headers={
+                    "Authorization": f"Bearer {tok}",
+                    "Content-Type": "application/json",
+                },
+            ) as resp:
+                raw = await resp.read()
+                if resp.status == 200:
+                    try:
+                        js = _json.loads(raw.decode("utf-8", "ignore"))
+                        img_b64 = (js.get("result") or {}).get("image")
+                        if img_b64:
+                            data = _b64.b64decode(img_b64)
+                            if _looks_like_image(data):
+                                return data, None, 200
+                        return None, "پاسخ Cloudflare شامل تصویر نبود", 200
+                    except Exception as pe:
+                        return None, f"پارس پاسخ Cloudflare ناموفق: {pe}", 200
+                if resp.status in (401, 403):
+                    return None, "توکن نامعتبر یا بدون دسترسی Workers AI", resp.status
+                if resp.status == 429:
+                    return None, "سهمیه روزانه این کلید تمام شد", 429
+                body = raw[:200].decode("utf-8", "ignore")
+                return None, f"Cloudflare HTTP {resp.status}: {body}", resp.status
+    except asyncio.TimeoutError:
+        return None, "مهلت Cloudflare تمام شد", None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}", None
 
 
 async def _generate_cloudflare(prompt: str):
-    """Cloudflare Workers AI FLUX.1-schnell. Returns (image_bytes, error)."""
-    acct, tok = _cf_creds()
-    if not acct or not tok:
-        return None, "کلید Cloudflare تنظیم نشده"
-    url = _CF_BASE.format(acct=acct)
+    """Try Cloudflare keys in rotation respecting the daily per-key cap."""
+    pairs = _cf_keys()
+    if not pairs:
+        return None, (
+            "هیچ کلید Cloudflare تنظیم نشده. در .env این‌ها را بگذار:\n"
+            "CLOUDFLARE_ACCOUNT_ID_1=... / CLOUDFLARE_API_TOKEN_1=..."
+        )
+
     proxy = (os.getenv("AI_PROXY", "") or "").strip() or None
-    last_err = "نامشخص"
-    for attempt in range(2):
-        try:
-            try:
-                connector = aiohttp.TCPConnector(ssl=False)
-            except Exception:
-                connector = None
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=120),
-                connector=connector,
-            ) as session:
-                payload = {"prompt": prompt[:2048], "steps": _CF_STEPS}
-                async with session.post(
-                    url,
-                    json=payload,
-                    proxy=proxy,
-                    headers={
-                        "Authorization": f"Bearer {tok}",
-                        "Content-Type": "application/json",
-                    },
-                ) as resp:
-                    raw = await resp.read()
-                    if resp.status == 200:
-                        try:
-                            js = _json.loads(raw.decode("utf-8", "ignore"))
-                            img_b64 = (js.get("result") or {}).get("image")
-                            if img_b64:
-                                import base64 as _b64
-                                data = _b64.b64decode(img_b64)
-                                if _looks_like_image(data):
-                                    return data, None
-                            last_err = "پاسخ Cloudflare شامل تصویر نبود"
-                        except Exception as pe:
-                            last_err = f"پارس پاسخ Cloudflare ناموفق: {pe}"
-                    elif resp.status in (401, 403):
-                        return None, "توکن Cloudflare نامعتبر یا دسترسی Workers AI ندارد."
-                    elif resp.status == 429:
-                        return None, (
-                            "سهمیهٔ روزانهٔ Cloudflare Workers AI تمام شد (هر روز ۰۰:۰۰ UTC ریست می‌شود)."
-                        )
-                    else:
-                        last_err = f"Cloudflare HTTP {resp.status}: {raw[:150].decode('utf-8', 'ignore')}"
-                    log.warning("[image_gen] CF HTTP %s attempt %s", resp.status, attempt + 1)
-        except asyncio.TimeoutError:
-            last_err = "مهلت Cloudflare تمام شد"
-        except Exception as e:
-            last_err = f"{type(e).__name__}: {e}"
-            log.warning("[image_gen] CF attempt %s failed: %s", attempt + 1, last_err)
-        if attempt < 1:
-            await asyncio.sleep(2)
-    return None, last_err
 
+    # Pick candidates sorted by usage today (least used first), skip exhausted.
+    usage = _load_usage()
+    indexed = []
+    for idx, (acct, tok) in enumerate(pairs):
+        th = _tok_hash(tok)
+        used = _get_count(usage, th)
+        if used < _CF_DAILY_LIMIT:
+            indexed.append((used, idx, acct, tok, th))
+    indexed.sort()
 
-async def _generate_raw(prompt: str):
-    """Return (image_bytes, error).
+    if not indexed:
+        return None, (
+            "سهمیهٔ روزانهٔ همهٔ کلیدهای Cloudflare تمام شده "
+            f"({len(pairs)} کلید × {_CF_DAILY_LIMIT} عکس). فردا ساعت ۰۰:۰۰ UTC ریست می‌شود."
+        )
 
-    Order: Cloudflare Workers AI (FLUX.1-schnell, no watermark) → Pollinations
-    authenticated (if a key exists) → Pollinations legacy anonymous.
-    """
-    # 1) Cloudflare Workers AI — primary
-    cf_acct, cf_tok = _cf_creds()
-    if cf_acct and cf_tok:
-        data, cf_err = await _generate_cloudflare(prompt)
+    errors = []
+    for used, idx, acct, tok, th in indexed:
+        data, err, status = await _cf_one(acct, tok, prompt, proxy)
         if data:
+            async with _usage_lock:
+                usage2 = _load_usage()
+                c = _get_count(usage2, th)
+                _set_count(usage2, th, c + 1)
+                _save_usage(usage2)
+            log.info(
+                "[image_gen] key#%s used (%s/%s today)",
+                idx + 1, _get_count(_load_usage(), th), _CF_DAILY_LIMIT,
+            )
             return data, None
-        log.warning("[image_gen] Cloudflare failed (%s); falling back to Pollinations", cf_err)
+        errors.append(f"کلید#{idx + 1}: {err}")
+        log.warning("[image_gen] CF key#%s failed: %s", idx + 1, err)
+        if status == 429:
+            # mark exhausted for today so other calls skip it
+            async with _usage_lock:
+                usage2 = _load_usage()
+                _set_count(usage2, th, _CF_DAILY_LIMIT)
+                _save_usage(usage2)
+        elif status in (401, 403):
+            # invalid key → also skip for the rest of the day
+            async with _usage_lock:
+                usage2 = _load_usage()
+                _set_count(usage2, th, _CF_DAILY_LIMIT)
+                _save_usage(usage2)
 
-    # 2) Pollinations
-    key = _api_key()
-    if key:
-        headers = {
-            "Authorization": f"Bearer {key}",
-            "User-Agent": "Mozilla/5.0",
-        }
-        last = "نامشخص"
-        for model in _AUTH_MODELS:
-            data, err = await _fetch(_gen_url(prompt, model), headers=headers)
-            if data:
-                return data, None
-            last = err or last
-            log.warning("[image_gen] model %s failed: %s", model, last)
-        return None, last
-
-    return await _fetch(_legacy_url(prompt))
+    return None, "همهٔ کلیدهای Cloudflare خطا دادند:\n" + "\n".join(errors[:4])
 
 
 # ── Research / prompt enhancement ───────────────────────────────────────────
 
-# Words that usually mean the user wants a specific, well-known subject rather
-# than a generic scene. If any of these appear, we research the subject first.
 _NAMED_HINTS = (
     "بتمن", "batman", "سوپرمن", "superman", "اسپایدرمن", "spiderman",
     "ایرون من", "iron man", "ironman", "هالک", "hulk", "تور", "thor",
@@ -292,8 +271,6 @@ def _needs_research(prompt: str) -> bool:
     low = (prompt or "").lower()
     if any(h in low for h in _NAMED_HINTS):
         return True
-    # Proper-noun-ish: Latin capitalised word (e.g. "Batman"), or a short prompt
-    # with only 1-2 words that sounds like a name.
     if re.search(r"\b[A-Z][a-zA-Z]{2,}\b", prompt or ""):
         return True
     words = [w for w in re.split(r"\s+", (prompt or "").strip()) if w]
@@ -301,13 +278,7 @@ def _needs_research(prompt: str) -> bool:
 
 
 async def _research_prompt(original: str, status_edit=None) -> str:
-    """Turn a short/ambiguous request into a precise English image prompt.
-
-    For named characters/people the model otherwise hallucinates a random
-    subject (e.g. asked for Batman → drew a random girl). We search the web
-    for the subject, then ask the LLM to write a detailed visual prompt
-    describing the correct appearance, costume, colours, and composition.
-    """
+    """Turn a short/ambiguous request into a precise English image prompt."""
     if not _needs_research(original):
         return original
 
@@ -369,17 +340,14 @@ async def _research_prompt(original: str, status_edit=None) -> str:
 
 # ── JPEG conversion ─────────────────────────────────────────────────────────
 
-def _to_jpeg(data: bytes, crop_watermark: bool = False) -> bytes | None:
-    """Convert image bytes to JPEG.
-
-    `crop_watermark=True` crops the bottom 7% (Pollinations anonymous logo).
-    Cloudflare output has no watermark so we don't crop it.
-    """
+def _to_jpeg(data: bytes) -> bytes | None:
+    """Convert image bytes to a real JPEG (Cloudflare output has no watermark)."""
+    if data[:3] == b"\xff\xd8\xff":
+        return data
     try:
         from PIL import Image
     except Exception as e:
         log.warning("[image_gen] Pillow not installed, cannot convert to JPEG: %s", e)
-        # Without Pillow we cannot crop the watermark; return raw if it's JPEG.
         return data if data[:3] == b"\xff\xd8\xff" else None
     try:
         im = Image.open(_io.BytesIO(data))
@@ -392,16 +360,6 @@ def _to_jpeg(data: bytes, crop_watermark: bool = False) -> bytes | None:
                 im = im.convert("RGB")
         else:
             im = im.convert("RGB")
-        if crop_watermark:
-            # Pollinations draws a small `pollinations.ai` logo in the bottom-right
-            # corner of anonymous/free images. Crop the bottom strip to remove it.
-            try:
-                w, h = im.size
-                crop_h = int(h * 0.07)
-                if crop_h > 0 and h - crop_h > 200:
-                    im = im.crop((0, 0, w, h - crop_h))
-            except Exception:
-                pass
         out = _io.BytesIO()
         im.save(out, format="JPEG", quality=92, optimize=True)
         return out.getvalue()
@@ -411,20 +369,17 @@ def _to_jpeg(data: bytes, crop_watermark: bool = False) -> bytes | None:
 
 
 async def _generate(prompt: str, status_edit=None):
-    """Return (jpeg_bytes, error)."""
+    """Return (jpeg_bytes, error). Cloudflare-only."""
     effective = await _research_prompt(prompt, status_edit=status_edit)
     if status_edit:
         try:
             await status_edit("🎨 در حال ساخت تصویر ...")
         except Exception:
             pass
-    cf_acct, cf_tok = _cf_creds()
-    _used_cf = bool(cf_acct and cf_tok)
-    data, err = await _generate_raw(effective)
+    data, err = await _generate_cloudflare(effective)
     if not data:
         return None, err
-    # Only crop the watermark strip when the image likely came from Pollinations.
-    jpg = _to_jpeg(data, crop_watermark=not _used_cf)
+    jpg = _to_jpeg(data)
     if not jpg:
         return None, (
             "تصویر دریافت شد ولی تبدیل به JPG ممکن نشد "
