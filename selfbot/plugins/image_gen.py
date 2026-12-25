@@ -544,7 +544,7 @@ async def _generate(prompt: str, status_edit=None, user_id=None, base_prompt: st
             return None, (
                 f"⛔ سهمیهٔ روزانهٔ شما تمام شده ({_USER_DAILY_LIMIT} عکس در روز). "
                 "فردا ساعت ۰۰:۰۰ به وقت تهران ریست می‌شود."
-            )
+            ), None
     if base_prompt:
         # Iteration: user asked for a change on a previous image.
         try:
@@ -581,19 +581,19 @@ async def _generate(prompt: str, status_edit=None, user_id=None, base_prompt: st
             pass
     data, err = await _generate_cloudflare(effective)
     if not data:
-        return None, err
+        return None, err, effective
     jpg = _to_jpeg(data)
     if not jpg:
         return None, (
             "تصویر دریافت شد ولی تبدیل به JPG ممکن نشد "
             "(کتابخانهٔ Pillow نصب نیست). لطفاً `pip install pillow` را اجرا کن."
-        )
+        ), effective
     if user_id is not None and _USER_DAILY_LIMIT and _USER_DAILY_LIMIT > 0:
         try:
             _user_inc(user_id)
         except Exception:
             pass
-    return jpg, None
+    return jpg, None, effective
 
 
 def _mem_set(chat_id, msg_id, effective, original, uid):
@@ -654,7 +654,7 @@ def register(client) -> None:
 
         try:
             uid = getattr(event, "sender_id", None) or getattr(getattr(event, "from_id", None), "user_id", None)
-            data, err = await _generate(prompt, status_edit=_status, user_id=uid)
+            data, err, _effective = await _generate(prompt, status_edit=_status, user_id=uid)
             if not data:
                 msg = err or "ساخت تصویر ناموفق بود. دوباره تلاش کن."
                 await event.edit(f"❌ {msg}", parse_mode="html")
@@ -676,7 +676,7 @@ def register(client) -> None:
                 return
             try:
                 if _sent is not None and getattr(_sent, "id", None):
-                    _mem_set(event.chat_id, _sent.id, prompt, prompt, uid)
+                    _mem_set(event.chat_id, _sent.id, _effective or prompt, prompt, uid)
             except Exception:
                 pass
             try:
@@ -712,7 +712,7 @@ def register(client) -> None:
                 except Exception:
                     pass
 
-            data, err = await _generate(text, status_edit=_status, user_id=uid, base_prompt=ent.get("effective"))
+            data, err, _effective = await _generate(text, status_edit=_status, user_id=uid, base_prompt=ent.get("effective"))
             if not data:
                 await event.edit(f"❌ {err or 'ساخت تصویر ناموفق بود.'}", parse_mode="html")
                 return
@@ -733,7 +733,7 @@ def register(client) -> None:
                 return
             try:
                 if _sent is not None and getattr(_sent, "id", None):
-                    _mem_set(event.chat_id, _sent.id, ent.get("effective"), ent.get("original"), uid)
+                    _mem_set(event.chat_id, _sent.id, _effective or ent.get("effective"), ent.get("original"), uid)
             except Exception:
                 pass
             try:
