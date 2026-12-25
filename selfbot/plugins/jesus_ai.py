@@ -362,6 +362,8 @@ SYSTEM_PROMPT = (
     "- No heavy bold, no markdown headers (#), no filler like 'البته', 'حتماً کمک می‌کنم', 'به عنوان یک هوش مصنوعی'."
     "\n"
     "WEB & ACCURACY:"
+    "- ACCURACY OVER SPEED: It is better to take an extra second and give the correct answer than to guess. NEVER guess. If web results are present, base your answer strictly on them."
+    "- CROSS-CHECK: When multiple sources are provided and they disagree, mention the discrepancy briefly and pick the most credible source; do not merge wrong info."
     "- When web results are provided, treat them as ground truth. If sources disagree, say which is more credible in one short line."
     "- Never invent numbers or URLs. If unsure and no data, say it honestly ('نمی‌دونم والا، بذار چک کنم')."
     "- ABSOLUTE RULE — NEVER JUST GIVE A LINK (read twice):"
@@ -655,7 +657,7 @@ async def _ddg_snippets(query: str, proxy) -> str | None:
         return h if h.startswith("http") else ""
     lines, srcs = [], []
     n = max(len(titles), len(snippets), len(hrefs))
-    for i in range(min(6, n)):
+    for i in range(min(10, n)):
         t = _clean(titles[i]) if i < len(titles) else ""
         sn = _clean(snippets[i]) if i < len(snippets) else ""
         if sn or t:
@@ -867,6 +869,38 @@ async def _weather(query: str, proxy) -> str | None:
     return None
 
 
+async def _bing_snippets(query: str, proxy) -> str | None:
+    """Scrape Bing search results for extra coverage (titles, links, snippets)."""
+    from urllib.parse import quote as _q
+    import re as _re
+    html = await _fetch("https://www.bing.com/search?q=" + _q(query) + "&setlang=fa", proxy, timeout=8)
+    if not html:
+        return None
+    items = _re.findall(r'<li class="b_algo".*?</li>', html, _re.S)
+    def _clean(x):
+        x = _re.sub(r'<[^>]+>', '', x)
+        return _re.sub(r'\s+', ' ', x).strip()
+    lines, srcs = [], []
+    for it in items[:8]:
+        m_t = _re.search(r'<h2[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', it, _re.S)
+        if not m_t:
+            continue
+        url = m_t.group(1)
+        title = _clean(m_t.group(2))
+        m_s = _re.search(r'<p[^>]*>(.*?)</p>', it, _re.S)
+        sn = _clean(m_s.group(1)) if m_s else ""
+        if title or sn:
+            lines.append(f"- {title}: {sn}" if sn else f"- {title}")
+        if url.startswith("http") and url not in srcs:
+            srcs.append(url)
+    out = ""
+    if lines:
+        out += "نتایج Bing:\n" + "\n".join(lines)
+    if srcs:
+        out += "\nلینک منابع Bing (فقط از این‌ها استفاده کن):\n" + "\n".join(srcs[:6])
+    return out or None
+
+
 async def _youtube_search(query: str, proxy) -> str | None:
     """Scrape YouTube results page for real video links/titles."""
     from urllib.parse import quote as _q
@@ -1007,13 +1041,14 @@ async def _web_search(query: str, status_update=None) -> str:
         jobs.append(asyncio.create_task(_weather(query, proxy)))
 
     jobs.append(asyncio.create_task(_ddg_snippets(query, proxy)))
+    jobs.append(asyncio.create_task(_bing_snippets(query, proxy)))
     jobs.append(asyncio.create_task(_wikipedia_summary(query, "fa")))
     jobs.append(asyncio.create_task(_wikipedia_summary(query, "en")))
     if any(w in ql for w in ("یوتیوب", "youtube", "لینک", "موزیک", "ویدیو", "آهنگ", "ترانه", "video", "music")):
         jobs.append(asyncio.create_task(_youtube_search(query, proxy)))
 
     try:
-        await _say("🌐 در حال تحقیق در چندین منبع (DuckDuckGo، ویکی‌پدیا، یوتیوب، منابع قیمت/هوا) ...")
+        await _say("🔍 در حال جستجو در duckduckgo.com، bing.com، wikipedia.org ...")
     except Exception:
         pass
 
@@ -1033,10 +1068,10 @@ async def _web_search(query: str, status_update=None) -> str:
     except Exception as e:
         print(f"[AI-web] search error: {e}")
     try:
-        await _say("✍️ در حال جمع‌بندی چکیده دقیق از منابع ...")
+        await _say("🔍 در حال بررسی و جمع‌بندی نتایج از منابع ...")
     except Exception:
         pass
-    return "\n\n".join(parts)[:3500]
+    return "\n\n".join(parts)[:4000]
 
 
 async def get_ai_response(prompt: str, system: str | None = None) -> str:
