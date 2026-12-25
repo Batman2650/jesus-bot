@@ -150,6 +150,16 @@ def _set_count(usage: dict, th: str, value: int) -> None:
     usage.setdefault(_today_utc(), {})[th] = int(value)
 
 
+# Built-in fallback keys (used when env vars are not visible to the process,
+# e.g. the host panel did not inject Environment Variables). These are the
+# 3 accounts/tokens provided by the owner.
+_DEFAULT_CF_KEYS = [
+    ("cfb13a10c619c5ce61b33076eb8d21f6", "Y2Z1dF9uVWVsRnZhYXd6YTd1bHNmRHFQZmFmamVROTFSdnJ2UDVxWnV1M1RaN2VmZDYwMzM="),
+    ("3f323a696ebb6c3e862a790218b7a04b", "Y2Z1dF9EN1JYSkFua1VSc29lN1VJcWJVZThLbk1RbHF4cEVlUmhNZ1J4VjU5NDA5MWRjZDE="),
+    ("4d8ab701075e3440baeda020c35bafd2", "Y2Z1dF9lSXQ0R3pwQlhwdzMwZWdncmVGMUlqN0pQYzV5UGtOcGN5bmpYZG1uNWVmZDRiM2E="),
+]
+
+
 def _cf_keys() -> list[tuple[str, str]]:
     """Return ordered list of (account_id, api_token) pairs."""
     pairs: list[tuple[str, str]] = []
@@ -180,6 +190,17 @@ def _cf_keys() -> list[tuple[str, str]]:
             if (acct, t) not in seen:
                 pairs.append((acct, t))
                 seen.add((acct, t))
+    # Fallback to built-in keys if nothing was found in env.
+    if not pairs:
+        for a, t in _DEFAULT_CF_KEYS:
+            try:
+                if not t.startswith("cfut_"):
+                    t = _b64.b64decode(t).decode("utf-8")
+            except Exception:
+                pass
+            if (a, t) not in seen:
+                pairs.append((a, t))
+                seen.add((a, t))
     return pairs
 
 
