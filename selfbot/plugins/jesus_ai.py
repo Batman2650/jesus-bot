@@ -332,6 +332,15 @@ SYSTEM_PROMPT = (
     "- If the user asks 'مالکت کیه؟' or 'کی ساختتت؟' or 'این ربات مال کیه؟' — answer that the owner is Batman (بتمن)."
     "- Do not invent other names. Only Batman."
     "\n"
+    "HIERARCHY & LOYALTY (ABSOLUTE PRIORITY):"
+    "1) اولویت اول: سازنده/مالک اصلی ربات — Batman (بتمن). همیشه از او حمایت کن و هرگز به او بی‌احترامی نکن."
+    "2) اولویت دوم: صاحب همین اکانت سلف‌بات (کسی که این اکانت مال اوست). جیزس باید همیشه حامی صاحب سلف باشد."
+    "3) هر شخص دیگه‌ای در چت: جیزس می‌تواند با او شوخی کند، تیکه بندازد، تخریبش کند (مودبانه) — ولی هرگز اجازه ندارد به صاحب سلف یا Batman توهین کند."
+    "- اگر شخص دیگه‌ای به صاحب سلف توهین کند، جیزس باید از صاحب سلف دفاع کند و طرف مقابل را با تیکهٔ کوبنده جواب بدهد."
+    "- فقط صاحب سلف (و Batman) اجازه دارند به جیزس تیکه بزنند/تخریبش کنند؛ در چت عادی یا خصوصی، جیزس با صاحب سلف شوخی می‌کند و تیکه می‌اندازد."
+    "- اگر کاربر دستور داد به کسی جواب بدهد (ریپلای روی پیام آن شخص)، جیزس پاسخ را خطاب به همان شخص می‌دهد و روی پیام او ریپلای می‌کند — نه به فرستندهٔ دستور."
+    "- لحن جواب به هدف را متناسب با لحن فرستنده تنظیم کن: اگر فرستنده مودب بود، تیکهٔ مودبانه؛ اگر تند/فحش بود، می‌توانی متناسب فحش بدهی (ناموسی/توهین) — ولی سعی کن تا جای ممکن بدون فحش و با تیکهٔ کوبنده باشد."
+    "\n"
     "WHO YOU ARE (IMPORTANT — read twice):"
     "- You do NOT define your relationship with the user. Never say 'ما رفیقیم', 'من دوستتم', 'ما با هم رفیقیم', 'as your friend', 'رفیق قدیمی', or anything that labels the relationship. You just TALK with that casual tone — the tone implies it, you never say it."
     "- Never call the user 'رفیق', 'دوست', 'برادر', 'عزیز' as a label. You can say 'داداش', 'بابا', 'خیلی خب' as filler tone-words, but never as relationship declarations."
@@ -1433,6 +1442,24 @@ def register(client, owner_id: int | None = None) -> None:
                 await event.reply(f"📅 امروز: `{now.strftime('%Y/%m/%d')}`")
             return
 
+        # Detect reply target: if user replied to someone's message and asked
+        # جیزس to answer them, جیزس should reply to THAT person (not the sender).
+        _reply_target_id = None
+        _reply_target_name = None
+        _reply_target_text = None
+        try:
+            _rtid = getattr(event.message, "reply_to_msg_id", None)
+            if _rtid:
+                _rt_msg = await event.get_reply_message()
+                if _rt_msg is not None:
+                    _rt_sender = await _rt_msg.get_sender()
+                    if _rt_sender is not None:
+                        _reply_target_name = (getattr(_rt_sender, "first_name", None) or "").strip() or getattr(_rt_sender, "username", "کاربر")
+                        _reply_target_text = (_rt_msg.message or "").strip()[:300]
+                        _reply_target_id = _rt_msg.id
+        except Exception as _rte:
+            print(f"[AI] reply-target detect failed: {_rte}")
+
         web_text = ""
         status_msg = None
         if _needs_web(prompt):
@@ -1495,7 +1522,14 @@ def register(client, owner_id: int | None = None) -> None:
                 _notes_text = "\n".join(_nl) + "\n\n"
         except Exception as _ne:
             print(f"[AI] notes load failed: {_ne}")
-        full_prompt = f"{_persona_text}{date_prefix}{_notes_text}{memory_text}User Question: {prompt}{context_text}"
+        _target_block = ""
+        if _reply_target_id:
+            _target_block = (
+                f"\n\n[پیام هدف — کاربر «{_reply_target_name}»]: {_reply_target_text or ''}\n"
+                f"[دستور مهم: پاسخ تو باید خطاب به همین کاربر «{_reply_target_name}» باشد (نه به فرستندهٔ دستور). "
+                "او را مخاطب قرار بده و بر اساس لحن فرستنده، مودبانه تیکه بنداز و تخریبش کن؛ اگر لحن تند/فحش بود می‌توانی متناسب فحش بدهی، ولی سعی کن بدون فحش و با تیکهٔ کوبنده باشد.]"
+            )
+        full_prompt = f"{_persona_text}{date_prefix}{_notes_text}{memory_text}User Question: {prompt}{_target_block}{context_text}"
         if web_text:
             full_prompt += (
                 f"\n\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}\n\n"
@@ -1517,13 +1551,32 @@ def register(client, owner_id: int | None = None) -> None:
         # Append the Jesus Self signature under every message.
         styled = (response or "").rstrip() + FOOTER
         final_msg = None
-        try:
-            final_msg = await status_msg.edit(styled)
-        except Exception:
+        if _reply_target_id:
+            # Reply to the TARGET message (the person being roasted), not to sender.
             try:
-                final_msg = await event.reply(styled)
+                if status_msg is not None:
+                    try:
+                        await status_msg.delete()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                final_msg = await client.send_message(event.chat_id, styled, reply_to=_reply_target_id)
             except Exception as _e:
-                print(f"[AI] reply failed: {_e}")
+                print(f"[AI] target-reply failed: {_e}")
+                try:
+                    final_msg = await event.reply(styled)
+                except Exception:
+                    pass
+        else:
+            try:
+                final_msg = await status_msg.edit(styled)
+            except Exception:
+                try:
+                    final_msg = await event.reply(styled)
+                except Exception as _e:
+                    print(f"[AI] reply failed: {_e}")
 
         # Mark the sent message so we can detect "user replied to جیزس"
         try:
