@@ -1042,6 +1042,32 @@ async def _web_search(query: str, status_update=None) -> str:
 
     jobs.append(asyncio.create_task(_ddg_snippets(query, proxy)))
     jobs.append(asyncio.create_task(_bing_snippets(query, proxy)))
+
+    # Extra English search for tech/product/version queries (better results).
+    _tech_map = {
+        "چت جی بی تی": "ChatGPT",
+        "چت‌جی‌پی‌تی": "ChatGPT",
+        "چت جی پی تی": "ChatGPT",
+        "جی پی تی": "GPT",
+        "جیمینای": "Gemini AI",
+        "جمنای": "Gemini AI",
+        "گراک": "Grok AI",
+        "کلود": "Claude AI",
+        "ویندوز": "Windows",
+        "اندروید": "Android",
+        "آیفون": "iPhone",
+        "تلگرام": "Telegram",
+    }
+    _eng_q = None
+    if any(k in ql for k in _tech_map):
+        _eng_q = query
+        for fa, en in _tech_map.items():
+            _eng_q = _eng_q.replace(fa, en)
+        if not any(w in _eng_q.lower() for w in ("latest", "newest", "version", "release", "current")):
+            _eng_q = _eng_q + " latest version"
+    if _eng_q and _eng_q != query:
+        jobs.append(asyncio.create_task(_ddg_snippets(_eng_q, proxy)))
+        jobs.append(asyncio.create_task(_bing_snippets(_eng_q, proxy)))
     jobs.append(asyncio.create_task(_wikipedia_summary(query, "fa")))
     jobs.append(asyncio.create_task(_wikipedia_summary(query, "en")))
     if any(w in ql for w in ("یوتیوب", "youtube", "لینک", "موزیک", "ویدیو", "آهنگ", "ترانه", "video", "music")):
@@ -1564,13 +1590,19 @@ def register(client, owner_id: int | None = None) -> None:
                 f"[دستور مهم: پاسخ تو باید خطاب به همین کاربر «{_reply_target_name}» باشد (نه به فرستندهٔ دستور). "
                 "او را مخاطب قرار بده و بر اساس لحن فرستنده، مودبانه تیکه بنداز و تخریبش کن؛ اگر لحن تند/فحش بود می‌توانی متناسب فحش بدهی، ولی سعی کن بدون فحش و با تیکهٔ کوبنده باشد.]"
             )
-        full_prompt = f"{_persona_text}{date_prefix}{_notes_text}{memory_text}User Question: {prompt}{_target_block}{context_text}"
         if web_text:
-            full_prompt += (
-                f"\n\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}\n\n"
-                "[قانون لینک — بسیار مهم]: اگر کاربر لینک/ویدیو/موزیک/منبع خواست، فقط URLهایی را بده که عیناً در «نتایج زنده از وب» بالا آمده‌اند. "
-                "هرگز لینک از خودت نساز و حدس نزن. اگر لینک درست در نتایج نبود، صادقانه بگو پیدا نشد و حدس نزن."
+            full_prompt = (
+                f"{_persona_text}{date_prefix}{_notes_text}{memory_text}"
+                f"[نتایج زنده از وب — منبع حقیقت — اول این‌ها را بخوان]:\n{web_text}\n\n"
+                "[قوانین سخت‌گیرانه — حتماً رعایت کن]:\n"
+                "۱) جوابت باید کاملاً بر اساس «نتایج زنده از وب» بالا باشه. اگر جواب در این نتایج نیست، صادقانه بگو «پیدا نکردم» — هرگز از حافظه/حدس جواب نده.\n"
+                "۲) برای سوالات «جدیدترین / آخرین / الان» (مثل نسخهٔ جدید یک محصول)، هرگز از حافظه جواب نده؛ فقط از نتایج وب استفاده کن.\n"
+                "۳) فقط URLهایی را بده که عیناً در نتایج بالا آمده‌اند؛ هرگز لینک نساز و حدس نزن.\n"
+                "۴) اگر چند منبع تناقض داشتن، معتبرترین رو انتخاب کن و کوتاه بگو.\n\n"
+                f"User Question: {prompt}{_target_block}{context_text}"
             )
+        else:
+            full_prompt = f"{_persona_text}{date_prefix}{_notes_text}{memory_text}User Question: {prompt}{_target_block}{context_text}"
 
         if status_msg is None:
             status_msg = await event.reply("⏳ یه لحظه...")
