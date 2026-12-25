@@ -1828,7 +1828,25 @@ def register(client, owner_id: int | None = None) -> None:
             if not rt:
                 return
             owner_uid = await _resolve_owner_uid()
-            if not owner_uid or not _is_jesus_msg(owner_uid, event.chat_id, rt):
+            if not owner_uid:
+                return
+            # Determine if the replied-to message is a Jesus message. The
+            # in-memory ID set is lost on restart, so also accept any outgoing
+            # message signed with our signature (covers messages from before a
+            # restart AND messages sent by the jesus_interact plugin).
+            _is_j = _is_jesus_msg(owner_uid, event.chat_id, rt)
+            if not _is_j:
+                try:
+                    _rep0 = await event.get_reply_message()
+                    if _rep0 is not None:
+                        _rtext = (_rep0.raw_text or "")
+                        if "🛡 Jesus Self" in _rtext:
+                            _is_j = True
+                        elif getattr(_rep0, "out", False):
+                            _is_j = True
+                except Exception:
+                    pass
+            if not _is_j:
                 return
             text = (event.raw_text or "").strip()
             if text.startswith(p):
