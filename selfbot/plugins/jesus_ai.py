@@ -645,11 +645,12 @@ async def _ddg_snippets(query: str, proxy) -> str | None:
             return _u(m2.group(1))
         return h if h.startswith("http") else ""
     lines, srcs = [], []
-    for i in range(min(5, len(snippets))):
+    n = max(len(titles), len(snippets), len(hrefs))
+    for i in range(min(6, n)):
         t = _clean(titles[i]) if i < len(titles) else ""
-        sn = _clean(snippets[i])
-        if sn:
-            lines.append(f"- {t}: {sn}" if t else f"- {sn}")
+        sn = _clean(snippets[i]) if i < len(snippets) else ""
+        if sn or t:
+            lines.append(f"- {t}: {sn}" if sn else f"- {t}")
         if i < len(hrefs):
             u = _real_url(hrefs[i])
             if u and u not in srcs:
@@ -658,7 +659,7 @@ async def _ddg_snippets(query: str, proxy) -> str | None:
     if lines:
         out += "نتایج جستجوی وب:\n" + "\n".join(lines)
     if srcs:
-        out += "\nلینک منابع:\n" + "\n".join(srcs[:3])
+        out += "\nلینک منابع (فقط از این‌ها استفاده کن):\n" + "\n".join(srcs[:5])
     return out or None
 
 
@@ -857,6 +858,55 @@ async def _weather(query: str, proxy) -> str | None:
     return None
 
 
+async def _youtube_search(query: str, proxy) -> str | None:
+    """Scrape YouTube results page for real video links/titles."""
+    from urllib.parse import quote as _q
+    import re as _re
+    import json as _json
+    html = await _fetch("https://www.youtube.com/results?search_query=" + _q(query), proxy, timeout=8)
+    if not html:
+        return None
+    out = []
+    try:
+        # YouTube embeds initial data in ytInitialData JSON
+        m = _re.search(r"var ytInitialData = (\{.*?\});</script>", html, _re.S)
+        if m:
+            data = _json.loads(m.group(1))
+            def walk(o):
+                if isinstance(o, dict):
+                    if "videoRenderer" in o:
+                        v = o["videoRenderer"]
+                        vid = v.get("videoId")
+                        title = ""
+                        try:
+                            title = v["title"]["runs"][0]["text"]
+                        except Exception:
+                            pass
+                        if vid:
+                            out.append(f"- {title}: https://www.youtube.com/watch?v={vid}")
+                    for val in o.values():
+                        walk(val)
+                elif isinstance(o, list):
+                    for it in o:
+                        walk(it)
+            walk(data)
+    except Exception:
+        pass
+    if not out:
+        # fallback regex on watch links
+        for vid in _re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', html)[:6]:
+            out.append(f"- https://www.youtube.com/watch?v={vid}")
+    seen = set()
+    uniq = []
+    for line in out:
+        if line not in seen:
+            seen.add(line)
+            uniq.append(line)
+    if uniq:
+        return "نتایج یوتیوب (لینک‌های واقعی):\n" + "\n".join(uniq[:6])
+    return None
+
+
 async def _web_search(query: str) -> str:
     """Fast parallel web digest: TGJU direct prices + FX + weather + DDG snippets."""
     s = await _get_session()
@@ -915,6 +965,8 @@ async def _web_search(query: str) -> str:
         jobs.append(asyncio.create_task(_weather(query, proxy)))
 
     jobs.append(asyncio.create_task(_ddg_snippets(query, proxy)))
+    if any(w in ql for w in ("یوتیوب", "youtube", "لینک", "موزیک", "ویدیو", "آهنگ", "ترانه", "video", "music")):
+        jobs.append(asyncio.create_task(_youtube_search(query, proxy)))
 
     parts = []
     try:
@@ -985,7 +1037,7 @@ async def get_ai_response(prompt: str, system: str | None = None) -> str:
 
 # ── Conversation memory (medium-term, per OWNER + CHAT) ─────────────
 # Each selfbot owner has an independent conversation, even in a shared group.
-_MEMORY_TTL = 14400  # 4 hours (longer context for follow-ups)
+_MEMORY_TTL = 3600  # 1 hour per-user memory (cleared after this)
 _MEMORY_MAX = 24    # last 24 messages (12 exchange pairs)
 
 # Track Jesus message IDs independently for each owner and chat.
@@ -1020,6 +1072,14 @@ def _memory_get(memory_key):
 
 def _memory_append(memory_key, role, content):
     now = time.time()
+    # Prune expired memory entries so old chats are freed after TTL (1h).
+    try:
+        for _k in list(_USER_MEMORY.keys()):
+            _ts = _USER_MEMORY.get(_k, (0, []))[0]
+            if now - _ts > _MEMORY_TTL:
+                _USER_MEMORY.pop(_k, None)
+    except Exception:
+        pass
     entry = _USER_MEMORY.get(memory_key)
     if not entry or now - entry[0] > _MEMORY_TTL:
         msgs = []
@@ -1072,7 +1132,17 @@ def register(client, owner_id: int | None = None) -> None:
         owner_uid = await _resolve_owner_uid()
         if not owner_uid:
             return
-        memory_key = (owner_uid, event.chat_id)
+        # Per-user memory: isolate each sender, regardless of chat.
+        try:
+            _sender = int(getattr(event, "sender_id", None) or 0)
+        except Exception:
+            _sender = 0
+        if not _sender:
+            try:
+                _sender = int(event.from_id.user_id)
+            except Exception:
+                _sender = int(event.chat_id)
+        memory_key = (owner_uid, _sender)
 
         # ── VISION: if the message itself has a photo, sticker, GIF, video, OR
         # is a reply to any of those, analyze the media (with prompt if any).
@@ -1372,7 +1442,11 @@ def register(client, owner_id: int | None = None) -> None:
             print(f"[AI] notes load failed: {_ne}")
         full_prompt = f"{_persona_text}{date_prefix}{_notes_text}{memory_text}User Question: {prompt}{context_text}"
         if web_text:
-            full_prompt += f"\n\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}"
+            full_prompt += (
+                f"\n\n[نتایج زنده از وب — منبع حقیقت]:\n{web_text}\n\n"
+                "[قانون لینک — بسیار مهم]: اگر کاربر لینک/ویدیو/موزیک/منبع خواست، فقط URLهایی را بده که عیناً در «نتایج زنده از وب» بالا آمده‌اند. "
+                "هرگز لینک از خودت نساز و حدس نزن. اگر لینک درست در نتایج نبود، صادقانه بگو پیدا نشد و حدس نزن."
+            )
 
         if not is_continuation:
             status_msg = await event.reply("⏳ یه لحظه..." if not web_text else "🌐 دارم چک می‌کنم...")
