@@ -187,6 +187,11 @@ _NAMED_HINTS = (
     "اینشتین", "einstein", "تسلا", "tesla", "ایلان ماسک", "elon musk",
     "ناروتو", "naruto", "گاتس", "guts", "لوفی", "luffy", "گوکو", "goku",
     "پیکاسو", "picasso", "ون گوگ", "van gogh",
+    "آرتور مورگان", "arthur morgan", "رد دد", "red dead", "rdr2",
+    "جوئل", "joel", "الی", "ellie", "لاست آو آس", "last of us",
+    "کریتوس", "kratos", "آتوس", "atreus", "گاد آو وار", "god of war",
+    "جرالت", "geralt", "ویچر", "witcher", "سیری", "ciri",
+    "تایلر", "tyler", "پیک", "peak",
 )
 
 
@@ -240,14 +245,20 @@ async def _research_prompt(original: str, status_edit=None) -> str:
             "prompt that accurately depicts the requested subject. "
             "Rules:\n"
             "- Identify the exact character/person/brand the user means and "
-            "describe their real, canonical visual appearance (costume, mask, "
-            "colours, emblem, physique, hair, art style).\n"
+            "describe their real, canonical visual appearance with EXTREME "
+            "facial specificity: face shape, jawline, beard/stubble, hair colour "
+            "and style, eye colour, eyebrows, age, ethnicity/skin tone, scars, "
+            "plus costume, mask, colours, emblem, physique and art style.\n"
+            "- Likeness matters: the face MUST match the character's real "
+            "appearance from the source material. Use the web research for "
+            "accurate facial and costume details.\n"
             "- NEVER invent an unrelated subject; if the user asked for Batman, "
             "the prompt MUST describe Batman (dark cowl with pointed ears, "
             "cape, bat emblem, etc.), NOT a random person.\n"
             "- Keep the user's intent, pose, scene and mood.\n"
+            "- Do not include any text, logo, watermark or caption in the image.\n"
             "- Output ONLY the English prompt, no explanations, no quotes, "
-            "max 120 words.\n"
+            "max 150 words.\n"
         )
         user_msg = f"User request: {original}"
         if research:
@@ -266,14 +277,13 @@ async def _research_prompt(original: str, status_edit=None) -> str:
 # ── JPEG conversion ─────────────────────────────────────────────────────────
 
 def _to_jpeg(data: bytes) -> bytes | None:
-    """Convert image bytes to JPEG. Returns JPEG bytes, or the input if already JPEG."""
-    if data[:3] == b"\xff\xd8\xff":
-        return data
+    """Convert image bytes to JPEG and crop off the Pollinations watermark strip."""
     try:
         from PIL import Image
     except Exception as e:
         log.warning("[image_gen] Pillow not installed, cannot convert to JPEG: %s", e)
-        return None
+        # Without Pillow we cannot crop the watermark; return raw if it's JPEG.
+        return data if data[:3] == b"\xff\xd8\xff" else None
     try:
         im = Image.open(_io.BytesIO(data))
         if im.mode in ("RGBA", "LA", "P"):
@@ -285,6 +295,15 @@ def _to_jpeg(data: bytes) -> bytes | None:
                 im = im.convert("RGB")
         else:
             im = im.convert("RGB")
+        # Pollinations draws a small `pollinations.ai` logo in the bottom-right
+        # corner of anonymous/free images. Crop the bottom strip to remove it.
+        try:
+            w, h = im.size
+            crop_h = int(h * 0.07)
+            if crop_h > 0 and h - crop_h > 200:
+                im = im.crop((0, 0, w, h - crop_h))
+        except Exception:
+            pass
         out = _io.BytesIO()
         im.save(out, format="JPEG", quality=92, optimize=True)
         return out.getvalue()
