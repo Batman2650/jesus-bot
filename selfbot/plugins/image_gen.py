@@ -46,14 +46,68 @@ _CF_BASE = (
     "@cf/black-forest-labs/flux-1-schnell"
 )
 _CF_STEPS = 4
-_CF_DAILY_LIMIT = 15  # per key per UTC day
 
-# Usage tracking file (per UTC day -> {token_hash: count})
+# Per-USER daily cap (each Telegram user can request at most this many images
+# per day). Resets at midnight Tehran time.
+_USER_DAILY_LIMIT = 25
+
+# Key usage file (per UTC day -> {token_hash: count}) used only to mark keys
+# that returned 429/401/403 so the rest of the day they are skipped.
 _USAGE_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     ".cf_img_usage.json",
 )
+# Per-user usage file (per Tehran day -> {user_id: count})
+_USER_USAGE_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    ".img_user_usage.json",
+)
 _usage_lock = asyncio.Lock()
+
+
+def _today_tehran() -> str:
+    try:
+        import datetime as _dt, pytz as _tz
+        now = _dt.datetime.now(_tz.timezone("Asia/Tehran"))
+        return now.strftime("%Y-%m-%d")
+    except Exception:
+        return time.strftime("%Y-%m-%d")
+
+
+def _load_user_usage() -> dict:
+    try:
+        with open(_USER_USAGE_FILE, "r", encoding="utf-8") as f:
+            data = _json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_user_usage(data: dict) -> None:
+    try:
+        today = _today_tehran()
+        trimmed = {today: data.get(today, {})}
+        tmp = _USER_USAGE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(trimmed, f, ensure_ascii=False)
+        os.replace(tmp, _USER_USAGE_FILE)
+    except Exception as e:
+        log.debug("[image_gen] user usage save failed: %s", e)
+
+
+def _user_count(uid) -> int:
+    data = _load_user_usage()
+    return int((data.get(_today_tehran()) or {}).get(str(uid), 0))
+
+
+def _user_inc(uid) -> int:
+    data = _load_user_usage()
+    bucket = data.setdefault(_today_tehran(), {})
+    bucket[str(uid)] = int(bucket.get(str(uid), 0)) + 1
+    _save_user_usage(data)
+    return bucket[str(uid)]
 
 
 def _today_utc() -> str:
@@ -201,49 +255,32 @@ async def _generate_cloudflare(prompt: str):
 
     proxy = (os.getenv("AI_PROXY", "") or "").strip() or None
 
-    # Pick candidates sorted by usage today (least used first), skip exhausted.
+    # Order keys; skip keys marked exhausted for today (429/401/403).
     usage = _load_usage()
+    exhausted = set((usage.get(_today_utc()) or {}).keys())
     indexed = []
     for idx, (acct, tok) in enumerate(pairs):
         th = _tok_hash(tok)
-        used = _get_count(usage, th)
-        if used < _CF_DAILY_LIMIT:
-            indexed.append((used, idx, acct, tok, th))
-    indexed.sort()
+        if th not in exhausted:
+            indexed.append((idx, acct, tok, th))
 
     if not indexed:
         return None, (
-            "سهمیهٔ روزانهٔ همهٔ کلیدهای Cloudflare تمام شده "
-            f"({len(pairs)} کلید × {_CF_DAILY_LIMIT} عکس). فردا ساعت ۰۰:۰۰ UTC ریست می‌شود."
+            "سهمیهٔ روزانهٔ همهٔ کلیدهای Cloudflare تمام شده. فردا ساعت ۰۰:۰۰ UTC ریست می‌شود."
         )
 
     errors = []
-    for used, idx, acct, tok, th in indexed:
+    for idx, acct, tok, th in indexed:
         data, err, status = await _cf_one(acct, tok, prompt, proxy)
         if data:
-            async with _usage_lock:
-                usage2 = _load_usage()
-                c = _get_count(usage2, th)
-                _set_count(usage2, th, c + 1)
-                _save_usage(usage2)
-            log.info(
-                "[image_gen] key#%s used (%s/%s today)",
-                idx + 1, _get_count(_load_usage(), th), _CF_DAILY_LIMIT,
-            )
+            log.info("[image_gen] key#%s used", idx + 1)
             return data, None
         errors.append(f"کلید#{idx + 1}: {err}")
         log.warning("[image_gen] CF key#%s failed: %s", idx + 1, err)
-        if status == 429:
-            # mark exhausted for today so other calls skip it
+        if status in (429, 401, 403):
             async with _usage_lock:
                 usage2 = _load_usage()
-                _set_count(usage2, th, _CF_DAILY_LIMIT)
-                _save_usage(usage2)
-        elif status in (401, 403):
-            # invalid key → also skip for the rest of the day
-            async with _usage_lock:
-                usage2 = _load_usage()
-                _set_count(usage2, th, _CF_DAILY_LIMIT)
+                _set_count(usage2, th, 1)
                 _save_usage(usage2)
 
     return None, "همهٔ کلیدهای Cloudflare خطا دادند:\n" + "\n".join(errors[:4])
@@ -368,8 +405,15 @@ def _to_jpeg(data: bytes) -> bytes | None:
         return None
 
 
-async def _generate(prompt: str, status_edit=None):
-    """Return (jpeg_bytes, error). Cloudflare-only."""
+async def _generate(prompt: str, status_edit=None, user_id=None):
+    """Return (jpeg_bytes, error). Cloudflare-only, per-user daily cap."""
+    if user_id is not None:
+        used = _user_count(user_id)
+        if used >= _USER_DAILY_LIMIT:
+            return None, (
+                f"⛔ سهمیهٔ روزانهٔ شما تمام شده ({_USER_DAILY_LIMIT} عکس در روز). "
+                "فردا ساعت ۰۰:۰۰ به وقت تهران ریست می‌شود."
+            )
     effective = await _research_prompt(prompt, status_edit=status_edit)
     if status_edit:
         try:
@@ -385,6 +429,11 @@ async def _generate(prompt: str, status_edit=None):
             "تصویر دریافت شد ولی تبدیل به JPG ممکن نشد "
             "(کتابخانهٔ Pillow نصب نیست). لطفاً `pip install pillow` را اجرا کن."
         )
+    if user_id is not None:
+        try:
+            _user_inc(user_id)
+        except Exception:
+            pass
     return jpg, None
 
 
@@ -410,7 +459,8 @@ def register(client) -> None:
                 pass
 
         try:
-            data, err = await _generate(prompt, status_edit=_status)
+            uid = getattr(event, "sender_id", None) or getattr(getattr(event, "from_id", None), "user_id", None)
+            data, err = await _generate(prompt, status_edit=_status, user_id=uid)
             if not data:
                 msg = err or "ساخت تصویر ناموفق بود. دوباره تلاش کن."
                 await event.edit(f"❌ {msg}", parse_mode="html")

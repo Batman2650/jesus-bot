@@ -6,6 +6,7 @@
 # Python
 __pycache__/
 .cf_img_usage.json
+.img_user_usage.json
 *.py[cod]
 .venv/
 venv/
