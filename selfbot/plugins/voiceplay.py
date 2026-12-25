@@ -34,9 +34,17 @@ MediaStream = None
 try:
     from pytgcalls import PyTgCalls
     from pytgcalls.types import MediaStream
+    try:
+        from pytgcalls.types import AudioQuality, VideoQuality
+    except Exception:
+        AudioQuality = None
+        VideoQuality = None
     HAS_CALLS = True
     log.info("py-tgcalls v2 (PyTgCalls) ready")
 except Exception as e:
+    HAS_CALLS = False
+    AudioQuality = None
+    VideoQuality = None
     log.warning(f"py-tgcalls not available ({e}); voice-call streaming disabled")
 
 FFMPEG_BIN = shutil.which("ffmpeg")
@@ -225,8 +233,25 @@ async def _play_current(client, uid, event=None):
         return
 
     try:
-        # v2: play() takes a MediaStream built from the file path
-        await app.play(chat_id, MediaStream(src))
+        # v2: play() takes a MediaStream built from the file path.
+        # Use HIGHEST quality for audio and video when available.
+        try:
+            _stream_kwargs = {}
+            if AudioQuality is not None:
+                _aq = getattr(AudioQuality, "HIGH", None) or getattr(AudioQuality, "STUDIO", None)
+                if _aq is not None:
+                    _stream_kwargs["audio_parameters"] = _aq
+            if track.get("kind") == "video" and VideoQuality is not None:
+                _vq = (getattr(VideoQuality, "HD_1080p", None)
+                       or getattr(VideoQuality, "FULL_HD", None)
+                       or getattr(VideoQuality, "HD_720p", None))
+                if _vq is not None:
+                    _stream_kwargs["video_parameters"] = _vq
+            _stream = MediaStream(src, **_stream_kwargs) if _stream_kwargs else MediaStream(src)
+        except Exception as _sq:
+            log.debug(f"[voiceplay] stream quality kwargs failed: {_sq}; using defaults")
+            _stream = MediaStream(src)
+        await app.play(chat_id, _stream)
         # give the call a moment to establish
         await asyncio.sleep(1.2)
         pl["playing"] = True
