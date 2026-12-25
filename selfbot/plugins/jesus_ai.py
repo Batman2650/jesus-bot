@@ -907,12 +907,45 @@ async def _youtube_search(query: str, proxy) -> str | None:
     return None
 
 
-async def _web_search(query: str) -> str:
-    """Fast parallel web digest: TGJU direct prices + FX + weather + DDG snippets."""
+async def _wikipedia_summary(query: str, lang: str = "fa") -> str | None:
+    """Fetch a concise Wikipedia summary for the query (fa or en)."""
+    from urllib.parse import quote as _q
+    import json as _json
+    try:
+        # search for best page title
+        sr = await _fetch(f"https://{lang}.wikipedia.org/w/api.php?action=opensearch&search={_q(query)}&limit=1&format=json", None, timeout=6)
+        if not sr:
+            return None
+        d = _json.loads(sr)
+        if not (d and len(d) > 1 and d[1]):
+            return None
+        title = d[1][0]
+        summ = await _fetch(f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{_q(title)}", None, timeout=6)
+        if not summ:
+            return None
+        sd = _json.loads(summ)
+        extract = (sd.get("extract") or "").strip()
+        if extract:
+            url = sd.get("content_urls", {}).get("desktop", {}).get("page") or f"https://{lang}.wikipedia.org/wiki/{_q(title)}"
+            return f"ویکی‌پدیا ({lang}): {extract[:600]} — منبع: {url}"
+    except Exception:
+        return None
+    return None
+
+
+async def _web_search(query: str, status_update=None) -> str:
+    """Parallel multi-source research: DDG + Wikipedia + TGJU/FX/weather + YouTube."""
     s = await _get_session()
     proxy = getattr(s, "_magnum_proxy", None)
     ql = query.lower()
     jobs = []
+
+    async def _say(msg):
+        if status_update:
+            try:
+                await status_update(msg)
+            except Exception:
+                pass
 
     # ── Direct TGJU price extraction for Iran-market metals/currency.
     # This is the ONLY reliable way to get a real number for gold/coin/dollar
@@ -965,8 +998,15 @@ async def _web_search(query: str) -> str:
         jobs.append(asyncio.create_task(_weather(query, proxy)))
 
     jobs.append(asyncio.create_task(_ddg_snippets(query, proxy)))
+    jobs.append(asyncio.create_task(_wikipedia_summary(query, "fa")))
+    jobs.append(asyncio.create_task(_wikipedia_summary(query, "en")))
     if any(w in ql for w in ("یوتیوب", "youtube", "لینک", "موزیک", "ویدیو", "آهنگ", "ترانه", "video", "music")):
         jobs.append(asyncio.create_task(_youtube_search(query, proxy)))
+
+    try:
+        await _say("🌐 در حال تحقیق در چندین منبع (DuckDuckGo، ویکی‌پدیا، یوتیوب، منابع قیمت/هوا) ...")
+    except Exception:
+        pass
 
     parts = []
     try:
@@ -983,7 +1023,11 @@ async def _web_search(query: str) -> str:
                     parts.append(r)
     except Exception as e:
         print(f"[AI-web] search error: {e}")
-    return "\n\n".join(parts)[:2800]
+    try:
+        await _say("✍️ در حال جمع‌بندی چکیده دقیق از منابع ...")
+    except Exception:
+        pass
+    return "\n\n".join(parts)[:3500]
 
 
 async def get_ai_response(prompt: str, system: str | None = None) -> str:
@@ -1390,8 +1434,19 @@ def register(client, owner_id: int | None = None) -> None:
             return
 
         web_text = ""
+        status_msg = None
         if _needs_web(prompt):
-            web_text = await _web_search(prompt)
+            try:
+                status_msg = await event.reply("🌐 در حال تحقیق در چندین منبع ...")
+            except Exception:
+                status_msg = None
+            async def _status_update(msg):
+                if status_msg is not None:
+                    try:
+                        await status_msg.edit(msg)
+                    except Exception:
+                        pass
+            web_text = await _web_search(prompt, status_update=_status_update)
 
         # Memory is isolated per account, even when multiple accounts share a chat.
         chat_id = event.chat_id
@@ -1448,10 +1503,8 @@ def register(client, owner_id: int | None = None) -> None:
                 "هرگز لینک از خودت نساز و حدس نزن. اگر لینک درست در نتایج نبود، صادقانه بگو پیدا نشد و حدس نزن."
             )
 
-        if not is_continuation:
-            status_msg = await event.reply("⏳ یه لحظه..." if not web_text else "🌐 دارم چک می‌کنم...")
-        else:
-            status_msg = await event.reply("⏳ یه لحظه..." if not web_text else "🌐 دارم چک می‌کنم...")
+        if status_msg is None:
+            status_msg = await event.reply("⏳ یه لحظه...")
         response = await get_ai_response(full_prompt)
         if len(response) > 4000:
             response = response[:4000] + "..."
