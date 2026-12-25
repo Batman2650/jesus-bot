@@ -408,6 +408,9 @@ SYSTEM_PROMPT = (
     "\n"
     "LANGUAGE — PERSIAN QUALITY (ABSOLUTE RULES):"
     "- Write in PERFECT standard Persian. No typos, no spelling mistakes, no invented words, no broken grammar — EVER."
+    "- QUOTES: always use Persian guillemets «...» for quoting. NEVER use straight ASCII double quotes (\"...\") or Latin quotes."
+    "- CONSISTENT TYPOGRAPHY: no mixing Arabic ي/ك with Persian ی/ک. Always Persian ی and ک. No stray Latin letters inside Persian words."
+    "- Keep wording natural and consistent; avoid random ALL-CAPS, avoid weird symbol spam."
     "- NO WEIRD SPACING. Never insert spaces inside words or between letters. Never break a word with a space. e.g. 'می خوام' is WRONG, 'می‌خوام' is RIGHT. 'کتاب ها' is WRONG, 'کتاب‌ها' is RIGHT."
     "- NO random spaces around punctuation. 'سلام ، خوبی ؟' is WRONG. 'سلام، خوبی؟' is RIGHT."
     "- Do NOT insert extra newlines between every phrase. Paragraphs are 1-3 lines; don't chop sentences into single-word lines."
@@ -1210,6 +1213,33 @@ def _memory_append(memory_key, role, content):
 _USER_MEMORY = {}  # memory_key -> (last_ts, [{"role", "content"}, ...])
 
 
+def _clean_response(text: str) -> str:
+    """Normalize Persian formatting: straight quotes → «», spacing, newlines."""
+    if not text:
+        return text
+    import re as _re
+    s = str(text)
+    # Strip markdown bold/headers that look bad in Telegram plain text
+    s = _re.sub(r'\*\*(.+?)\*\*', r'\1', s)
+    s = _re.sub(r'__(.+?)__', r'\1', s)
+    s = _re.sub(r'^#{1,6}\s*', '', s, flags=_re.M)
+    # Convert straight double quotes around Persian/English text to «»
+    # (simple heuristic: pair of "..." -> «...»)
+    s = _re.sub(r'"([^"]{1,200})"', r'«\1»', s)
+    # Collapse 3+ newlines into 2
+    s = _re.sub(r'\n{3,}', '\n\n', s)
+    # Remove spaces before Persian punctuation
+    s = _re.sub(r'\s+([،؛؟!؟])', r'\1', s)
+    # Normalize Arabic ي/ك to Persian ی/ک
+    s = s.replace('ي', 'ی').replace('ك', 'ک')
+    # Fix common ZWNJ spacing issues
+    s = _re.sub(r'می\s+([آ-ی])', r'می‌\1', s)
+    s = _re.sub(r'([آ-ی])\s+ها\b', r'\1‌ها', s)
+    # Trim
+    s = s.strip()
+    return s
+
+
 def _persian_day(dt):
     # 0=Saturday..6=Friday in Persian convention
     try:
@@ -1617,6 +1647,11 @@ def register(client, owner_id: int | None = None) -> None:
             _memory_append(memory_key, "user", prompt)
             _memory_append(memory_key, "assistant", response)
 
+        # Clean up formatting/font/spacing issues from the model output.
+        try:
+            response = _clean_response(response)
+        except Exception:
+            pass
         # Append the Jesus Self signature under every message.
         styled = (response or "").rstrip() + FOOTER
         final_msg = None
