@@ -464,6 +464,14 @@ async def is_user_admin(user_id):
             return False
 
 
+async def get_all_user_ids():
+    """Return user_id list of every registered user (for /خیرات broadcast)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch('SELECT user_id FROM users')
+        return [int(r['user_id']) for r in rows]
+
+
 async def get_all_users():
     """Return EVERY registered user (active or inactive, banned or not)."""
     await init_db()
@@ -590,6 +598,16 @@ async def add_yaqoot(user_id, amount):
             INSERT INTO users (user_id, yaqoot_balance) VALUES ($1, $2)
             ON CONFLICT (user_id) DO UPDATE SET yaqoot_balance = COALESCE(users.yaqoot_balance, 0) + $2
         ''', user_id, amount)
+
+
+async def set_yaqoot(user_id, amount):
+    """Set a user's yaqoot balance to an exact value (admin /sik)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            INSERT INTO users (user_id, yaqoot_balance) VALUES ($1, $2)
+            ON CONFLICT (user_id) DO UPDATE SET yaqoot_balance = $2
+        ''', int(user_id), int(amount))
 
 async def save_session(user_id, session_string):
     await init_db()

@@ -3357,6 +3357,157 @@ async def cmd_users(message: Message):
             await message.answer(chunk, reply_markup=_kb)
 
 
+@dp.message(Command("sik"))
+async def cmd_sik(message: Message):
+    """Main admin only: /sik <user_id> <amount> — SET user's yaqoot to exact amount."""
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 3:
+        await message.answer("⚠️ فرمت صحیح:\n`/sik <user_id> <amount>`\nمثال: `/sik 123456789 100`", parse_mode="Markdown")
+        return
+    try:
+        target_id = int(parts[1])
+        amount = int(parts[2])
+    except ValueError:
+        await message.answer("⚠️ آیدی و مقدار باید عدد باشند.")
+        return
+    from bot.database import set_yaqoot
+    await set_yaqoot(target_id, amount)
+    await message.answer(
+        f"✅ موجودی یاقوت کاربر `{target_id}` روی **{amount}** تنظیم شد.",
+        parse_mode="Markdown",
+    )
+    try:
+        await bot.send_message(
+            target_id,
+            f"💎 موجودی یاقوت شما به **{amount}** تنظیم شد.\n\n🛡 Jesus Self",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+
+
+@dp.message(Command("unadmin"))
+async def cmd_unadmin(message: Message):
+    """Main admin only: /unadmin <user_id> — remove limited admin rights."""
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ فقط مدیر اصلی می‌تواند ادمین را بردارد.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("⚠️ فرمت صحیح:\n`/unadmin <user_id>`\nمثال: `/unadmin 123456789`", parse_mode="Markdown")
+        return
+    try:
+        target_id = int(parts[1].strip())
+    except ValueError:
+        await message.answer("⚠️ آیدی باید عدد باشد.")
+        return
+    from bot.database import set_user_admin
+    await set_user_admin(target_id, False)
+    await message.answer(
+        f"✅ کاربر `{target_id}` از ادمینی خارج شد.",
+        parse_mode="Markdown",
+    )
+    try:
+        await bot.send_message(
+            target_id,
+            "⚠️ دسترسی ادمین شما لغو شد.\n\n🛡 Jesus Self",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+
+@dp.message(Command("خیرات"))
+async def cmd_kheyrat(message: Message):
+    """Main admin only: /خیرات <amount> <text> — gift yaqoot to ALL users with a note."""
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 2:
+        await message.answer(
+            "⚠️ فرمت صحیح:\n`/خیرات <amount> <توضیح>`\nمثال: `/خیرات 10 هدیه عید`",
+            parse_mode="Markdown",
+        )
+        return
+    try:
+        amount = int(parts[1])
+    except ValueError:
+        await message.answer("⚠️ مقدار باید عدد باشد.")
+        return
+    note = parts[2].strip() if len(parts) > 2 else ""
+    from bot.database import get_all_user_ids, add_yaqoot
+    ids = await get_all_user_ids()
+    if not ids:
+        await message.answer("هیچ کاربری ثبت نشده است.")
+        return
+    sent = 0
+    failed = 0
+    for uid in ids:
+        try:
+            await add_yaqoot(uid, amount)
+            sent += 1
+        except Exception:
+            failed += 1
+        try:
+            _msg = f"🎁 <b>هدیه از طرف مدیریت</b>\n\n💎 <b>{amount}</b> یاقوت به حساب شما اضافه شد."
+            if note:
+                _msg += f"\n\n<blockquote>{note}</blockquote>"
+            _msg += "\n\n🛡 Jesus Self"
+            await bot.send_message(uid, _msg, parse_mode="HTML")
+        except Exception:
+            pass
+        await asyncio.sleep(0.05)
+    await message.answer(
+        f"✅ خیرات انجام شد.\n\n💎 مقدار: <b>{amount}</b> یاقوت\n👥 کاربران: <b>{len(ids)}</b>\n📬 موفق: <b>{sent}</b>\n❌ ناموفق: <b>{failed}</b>",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("دستورات"))
+async def cmd_commands_list(message: Message):
+    """Main admin only: list all bot commands with descriptions + copy buttons."""
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
+        return
+    cmds = [
+        ("/start", "شروع و منوی اصلی"),
+        ("/admin <user_id>", "تعریف ادمین (دسترسی /charge و /users)"),
+        ("/unadmin <user_id>", "حذف ادمین"),
+        ("/charge <user_id> <amount>", "افزودن یاقوت به کاربر"),
+        ("/sik <user_id> <amount>", "تنظیم دقیق موجودی یاقوت کاربر (فقط مدیر اصلی)"),
+        ("/خیرات <amount> <متن>", "هدیه یاقوت به همه کاربران با متن (فقط مدیر اصلی)"),
+        ("/users", "نمایش لیست کاربران با آیدی قابل کپی"),
+        ("/ban <user_id> [دلیل]", "مسدود کردن کاربر"),
+        ("/unban <user_id>", "رفع مسدودی کاربر"),
+        ("/db", "نمایش وضعیت حافظه دیتابیس"),
+        ("/apology", "ارسال پیام عذرخواهی"),
+        ("/دستورات", "نمایش همین لیست"),
+    ]
+    lines = ["📋 <b>لیست دستورات ربات</b>\n"]
+    for c, d in cmds:
+        lines.append(f"• <code>{c}</code> — {d}")
+    text = "\n".join(lines)
+    kb_rows = []
+    try:
+        from aiogram.types import CopyTextButton
+        for c, _ in cmds:
+            kb_rows.append([InlineKeyboardButton(
+                text=f"📋 {c}",
+                copy_text=CopyTextButton(text=c),
+            )])
+    except Exception:
+        pass
+    _kb = InlineKeyboardMarkup(inline_keyboard=kb_rows) if kb_rows else None
+    try:
+        await message.answer(text, parse_mode="HTML", reply_markup=_kb)
+    except Exception:
+        await message.answer(text)
+
+
 @dp.message(Command("ban"))
 async def cmd_ban(message: Message):
     """Admin-only: /ban <user_id> [reason] — ban a user from the selfbot."""
