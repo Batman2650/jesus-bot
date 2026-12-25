@@ -3264,9 +3264,45 @@ async def cmd_start(message: Message):
     except Exception:
         logging.exception("[START] all welcome response attempts failed for user_id=%s", user.id)
 
+@dp.message(Command("admin"))
+async def cmd_admin(message: Message):
+    """Main admin only: /admin <user_id> — grant limited admin (/charge, /users)."""
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ فقط مدیر اصلی می‌تواند ادمین تعریف کند.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("⚠️ فرمت صحیح:\n`/admin <user_id>`\nمثال: `/admin 123456789`", parse_mode="Markdown")
+        return
+    try:
+        target_id = int(parts[1].strip())
+    except ValueError:
+        await message.answer("⚠️ آیدی باید عدد باشد.")
+        return
+    from bot.database import set_user_admin, get_user
+    await set_user_admin(target_id, True)
+    await message.answer(
+        f"✅ کاربر `{target_id}` به‌عنوان **ادمین** تعریف شد.\n"
+        "دسترسی‌ها: `/charge` و `/users`",
+        parse_mode="Markdown",
+    )
+    try:
+        await bot.send_message(
+            target_id,
+            "🎉 <b>شما ادمین شدید!</b>\n\n"
+            "از این پس به دستورات زیر دسترسی دارید:\n"
+            "• <code>/charge &lt;user_id&gt; &lt;amount&gt;</code> — شارژ یاقوت\n"
+            "• <code>/users</code> — مشاهده لیست کاربران\n\n"
+            "🛡 Jesus Self",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+
 @dp.message(Command("users"))
 async def cmd_users(message: Message):
-    if message.from_user.id != ADMIN_ID:
+    if not await _is_privileged(message.from_user.id):
         return
     from bot.database import get_all_users
     users = await get_all_users()
@@ -3277,26 +3313,48 @@ async def cmd_users(message: Message):
     header = f"👥 **لیست کاربران ({len(users)} نفر):**\n\n"
     chunks = []
     cur = header
+    user_ids_all = []
     for u in users:
         _banned = bool(u.get('is_banned')) if hasattr(u, 'get') else False
         _active = bool(u.get('is_active')) if hasattr(u, 'get') else False
+        _isadm = bool(u.get('is_admin')) if hasattr(u, 'get') else False
         status = "🚫 مسدود" if _banned else ("🟢 فعال" if _active else "⚪️ غیرفعال")
+        adm_badge = " | 🛡 ادمین" if _isadm else ""
         line = (
             f"👤 {u['first_name'] or '-'} | 🆔 `{u['user_id']}`\n"
-            f"📱 {u['phone_number'] or '-'} | 💎 {u['yaqoot_balance']} | {status}\n"
+            f"📱 {u['phone_number'] or '-'} | 💎 {u['yaqoot_balance']} | {status}{adm_badge}\n"
             "➖➖➖➖➖\n"
         )
         if len(cur) + len(line) > 3800:
             chunks.append(cur)
             cur = ""
         cur += line
+        try:
+            user_ids_all.append(int(u['user_id']))
+        except Exception:
+            pass
     if cur:
         chunks.append(cur)
-    for chunk in chunks:
+    # Add copy-text buttons for every user ID (in rows of 2).
+    kb_rows = []
+    try:
+        from aiogram.types import CopyTextButton
+        for i in range(0, len(user_ids_all), 2):
+            row = []
+            for uid in user_ids_all[i:i+2]:
+                row.append(InlineKeyboardButton(
+                    text=f"📋 {uid}",
+                    copy_text=CopyTextButton(text=str(uid)),
+                ))
+            kb_rows.append(row)
+    except Exception:
+        pass
+    for idx, chunk in enumerate(chunks):
+        _kb = InlineKeyboardMarkup(inline_keyboard=kb_rows) if (idx == len(chunks) - 1 and kb_rows) else None
         try:
-            await message.answer(chunk, parse_mode="Markdown")
+            await message.answer(chunk, parse_mode="Markdown", reply_markup=_kb)
         except Exception:
-            await message.answer(chunk)
+            await message.answer(chunk, reply_markup=_kb)
 
 
 @dp.message(Command("ban"))
@@ -3525,9 +3583,20 @@ async def cmd_broadcast(message: Message):
     )
 
 
+async def _is_privileged(user_id: int) -> bool:
+    """True for the main ADMIN_ID or any user flagged is_admin in DB."""
+    if user_id == ADMIN_ID:
+        return True
+    try:
+        from bot.database import is_user_admin as _iua
+        return await _iua(user_id)
+    except Exception:
+        return False
+
+
 @dp.message(Command("charge"))
 async def cmd_charge(message: Message):
-    if message.from_user.id != ADMIN_ID:
+    if not await _is_privileged(message.from_user.id):
         await message.answer("⛔ شما دسترسی به این دستور را ندارید.")
         return
     

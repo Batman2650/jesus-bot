@@ -182,6 +182,11 @@ async def init_db():
                 await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned INTEGER DEFAULT 0')
             except Exception:
                 pass
+            # Admin flag: users granted limited admin access (/charge, /users).
+            try:
+                await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin INTEGER DEFAULT 0')
+            except Exception:
+                pass
             # The old single wide `users` table is split by WRITE FREQUENCY.
             # Billing runs hourly and the selfbot heartbeat every minute; every
             # UPDATE rewrote the whole row, including the long text columns,
@@ -434,6 +439,31 @@ async def is_user_banned(user_id):
             return False
 
 
+async def set_user_admin(user_id, is_admin: bool = True):
+    """Grant/revoke limited admin rights (only /charge and /users)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin INTEGER DEFAULT 0')
+        except Exception:
+            pass
+        await conn.execute(
+            'UPDATE users SET is_admin = $2 WHERE user_id = $1',
+            int(user_id), 1 if is_admin else 0,
+        )
+    _invalidate_cache(user_id)
+
+
+async def is_user_admin(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow('SELECT is_admin FROM users WHERE user_id = $1', user_id)
+            return bool(row and row['is_admin'])
+        except Exception:
+            return False
+
+
 async def get_all_users():
     """Return EVERY registered user (active or inactive, banned or not)."""
     await init_db()
@@ -441,7 +471,7 @@ async def get_all_users():
         try:
             return await conn.fetch(
                 'SELECT user_id, username, first_name, phone_number, is_active, '
-                'is_banned, yaqoot_balance, created_at FROM users ORDER BY created_at DESC'
+                'is_banned, is_admin, yaqoot_balance, created_at FROM users ORDER BY created_at DESC'
             )
         except Exception:
             # is_banned column missing on very first boot
