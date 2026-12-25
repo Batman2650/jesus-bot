@@ -51,10 +51,16 @@ _CF_STEPS = 4
 # Set env IMAGE_USER_DAILY_LIMIT to re-enable (e.g. 25).
 _USER_DAILY_LIMIT = int(os.getenv("IMAGE_USER_DAILY_LIMIT", "0") or "0")
 
-# In-memory image edit context: (chat_id, image_msg_id) -> {effective, original, ts, uid}
+# Image edit context: (chat_id, image_msg_id) -> {effective, original, ts, uid}
+# Persisted to disk so it survives service restarts (host auto-updates).
 _IMAGE_MEMORY: dict = {}
 _IMAGE_MEMORY_TTL = 3600  # 1 hour
 _IMAGE_MEMORY_MAX = 300
+_MEM_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    ".img_memory.json",
+)
+_mem_lock = asyncio.Lock()
 
 # Key usage file (per UTC day -> {token_hash: count}) used only to mark keys
 # that returned 429/401/403 so the rest of the day they are skipped.
@@ -551,11 +557,14 @@ async def _generate(prompt: str, status_edit=None, user_id=None, base_prompt: st
             from selfbot.plugins import jesus_ai as _jai
             sys = (
                 "You edit an image-generation prompt. The user previously asked for "
-                "an image described by BASE_PROMPT and now wants a modification. "
-                "Return ONE updated English prompt (max 150 words) that applies the "
-                "requested change while preserving the subject's identity and all "
-                "unchanged details. Do not change the character to someone else. "
-                "Output only the prompt."
+                "an image described by BASE_PROMPT and now wants a modification "
+                "(REQUESTED CHANGE). You MUST visibly apply the requested change "
+                "(e.g. if they say 'make the cape red', the new prompt must describe "
+                "a RED cape; if they say 'remove the hat', the new prompt must not "
+                "mention the hat; if they say 'change background to forest', the "
+                "background must be a forest). Keep all unchanged details and the "
+                "character's identity. Return ONE updated English prompt (max 150 "
+                "words). Output only the prompt."
             )
             msg = f"BASE_PROMPT:\n{base_prompt}\n\nREQUESTED CHANGE:\n{prompt}"
             upd = await _jai.get_ai_response(msg, system=sys)
@@ -596,35 +605,73 @@ async def _generate(prompt: str, status_edit=None, user_id=None, base_prompt: st
     return jpg, None, effective
 
 
+def _mem_load() -> dict:
+    try:
+        with open(_MEM_FILE, "r", encoding="utf-8") as f:
+            data = _json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _mem_save(data: dict) -> None:
+    try:
+        now = time.time()
+        # drop expired
+        clean = {}
+        for k, v in data.items():
+            try:
+                if now - float(v.get("ts") or 0) <= _IMAGE_MEMORY_TTL:
+                    clean[k] = v
+            except Exception:
+                pass
+        if len(clean) > _IMAGE_MEMORY_MAX:
+            items = sorted(clean.items(), key=lambda kv: kv[1].get("ts", 0))
+            clean = dict(items[-_IMAGE_MEMORY_MAX:])
+        tmp = _MEM_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(clean, f, ensure_ascii=False)
+        os.replace(tmp, _MEM_FILE)
+    except Exception as e:
+        log.debug("[image_gen] mem save failed: %s", e)
+
+
 def _mem_set(chat_id, msg_id, effective, original, uid):
     try:
         now = time.time()
-        # prune expired
-        for k in list(_IMAGE_MEMORY.keys()):
-            if now - (_IMAGE_MEMORY[k].get("ts") or 0) > _IMAGE_MEMORY_TTL:
-                _IMAGE_MEMORY.pop(k, None)
-        if len(_IMAGE_MEMORY) > _IMAGE_MEMORY_MAX:
-            # drop oldest
-            oldest = sorted(_IMAGE_MEMORY.items(), key=lambda kv: kv[1].get("ts", 0))
-            for k, _ in oldest[: max(1, len(_IMAGE_MEMORY) - _IMAGE_MEMORY_MAX)]:
-                _IMAGE_MEMORY.pop(k, None)
-        _IMAGE_MEMORY[(int(chat_id), int(msg_id))] = {
+        data = _mem_load()
+        key = f"{int(chat_id)}:{int(msg_id)}"
+        data[key] = {
             "effective": effective,
             "original": original,
             "ts": now,
             "uid": uid,
+            "chat_id": int(chat_id),
+            "msg_id": int(msg_id),
         }
-    except Exception:
-        pass
+        _mem_save(data)
+        # mirror in memory
+        _IMAGE_MEMORY[(int(chat_id), int(msg_id))] = data[key]
+        log.info("[image_gen] mem_set chat=%s msg=%s", chat_id, msg_id)
+    except Exception as e:
+        log.debug("[image_gen] mem_set failed: %s", e)
 
 
 def _mem_get(chat_id, msg_id):
     try:
-        ent = _IMAGE_MEMORY.get((int(chat_id), int(msg_id)))
+        key_t = (int(chat_id), int(msg_id))
+        ent = _IMAGE_MEMORY.get(key_t)
+        if not ent:
+            data = _mem_load()
+            ent = data.get(f"{int(chat_id)}:{int(msg_id)}")
+            if ent:
+                _IMAGE_MEMORY[key_t] = ent
         if not ent:
             return None
         if time.time() - float(ent.get("ts") or 0) > _IMAGE_MEMORY_TTL:
-            _IMAGE_MEMORY.pop((int(chat_id), int(msg_id)), None)
+            _IMAGE_MEMORY.pop(key_t, None)
             return None
         return ent
     except Exception:
@@ -677,6 +724,7 @@ def register(client) -> None:
             try:
                 if _sent is not None and getattr(_sent, "id", None):
                     _mem_set(event.chat_id, _sent.id, _effective or prompt, prompt, uid)
+                    log.info("[image_gen] stored memory for image msg=%s", _sent.id)
             except Exception:
                 pass
             try:
@@ -701,6 +749,7 @@ def register(client) -> None:
             if not rep:
                 return
             ent = _mem_get(event.chat_id, rep)
+            log.info("[image_gen] edit? chat=%s rep=%s mem=%s text=%s", event.chat_id, rep, bool(ent), text[:40])
             if not ent:
                 return
             uid = getattr(event, "sender_id", None) or getattr(getattr(event, "from_id", None), "user_id", None)
