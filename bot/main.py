@@ -3474,18 +3474,18 @@ async def cmd_commands_list(message: Message):
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
         return
     cmds = [
-        ("/start", "شروع و منوی اصلی"),
-        ("/admin <user_id>", "تعریف ادمین (دسترسی /charge و /users)"),
-        ("/unadmin <user_id>", "حذف ادمین"),
-        ("/charge <user_id> <amount>", "افزودن یاقوت به کاربر"),
-        ("/sik <user_id> <amount>", "تنظیم دقیق موجودی یاقوت کاربر (فقط مدیر اصلی)"),
-        ("/خیرات <amount> <متن>", "هدیه یاقوت به همه کاربران با متن (فقط مدیر اصلی)"),
-        ("/users", "نمایش لیست کاربران با آیدی قابل کپی"),
-        ("/ban <user_id> [دلیل]", "مسدود کردن کاربر"),
-        ("/unban <user_id>", "رفع مسدودی کاربر"),
-        ("/db", "نمایش وضعیت حافظه دیتابیس"),
-        ("/apology", "ارسال پیام عذرخواهی"),
-        ("/دستورات", "نمایش همین لیست"),
+        ("/start", "شروع کار با ربات و نمایش منوی اصلی"),
+        ("/admin <user_id>", "تعریف یک کاربر به‌عنوان ادمین (فقط مدیر اصلی). ادمین فقط به /charge و /users دسترسی دارد"),
+        ("/unadmin <user_id>", "گرفتن دسترسی ادمین از یک کاربر (فقط مدیر اصلی)"),
+        ("/charge <user_id> <amount>", "اضافه کردن مقدار مشخصی یاقوت به حساب کاربر"),
+        ("/sik <user_id> <amount>", "تنظیم دقیق موجودی یاقوت کاربر روی عدد مشخص (فقط مدیر اصلی)"),
+        ("/خیرات <amount> <متن>", "هدیه دادن مقدار مشخصی یاقوت به همهٔ کاربران همراه با متن دلخواه (فقط مدیر اصلی)"),
+        ("/users", "نمایش لیست همهٔ کاربران همراه با آیدی قابل کپی"),
+        ("/ban <user_id> [دلیل]", "مسدود کردن کاربر و خاموش کردن سلف‌بات او"),
+        ("/unban <user_id>", "رفع مسدودی کاربر تا دوباره بتواند وارد شود"),
+        ("/db", "نمایش وضعیت حافظه و حجم جدول‌های دیتابیس فعال"),
+        ("/apology", "ارسال پیام عذرخواهی به کاربران"),
+        ("/دستورات", "نمایش همین لیست دستورات"),
     ]
     lines = ["📋 <b>لیست دستورات ربات</b>\n"]
     for c, d in cmds:
@@ -3586,7 +3586,7 @@ async def cmd_db_storage(message: Message):
         await message.answer(f"❌ خطا در خواندن وضعیت دیتابیس:\n`{_e}`", parse_mode="Markdown")
         return
     lines = [
-        "🗄 **وضعیت حافظه دیتابیس Neon**",
+        "🗄 **وضعیت حافظه دیتابیس**",
         "",
         f"📦 **حجم کل:** `{_fmt_bytes(_r['total_bytes'])}`",
         "",
@@ -3599,8 +3599,17 @@ async def cmd_db_storage(message: Message):
     for k, v in _r['counts'].items():
         if v is not None:
             lines.append(f"• `{k}`: {v}")
+    try:
+        from urllib.parse import urlparse as _urlparse
+        from bot.database import _active_db_url as _adbu, DB_FALLBACK_URL as _fburl
+        _cur = (_adbu.get("url") or "")
+        _host = _urlparse(_cur).hostname or "?"
+        _kind = "fallback" if (_fburl and _cur == _fburl) else "primary"
+        lines.insert(2, f"🔌 **دیتابیس فعال:** `{_host}` ({_kind})")
+    except Exception:
+        pass
     lines.append("")
-    lines.append("💡 _اگر حجم کل به ۵۰۰MB نزدیک شد، در کنسول Neon پلن را ارتقا بده._")
+    lines.append("💡 _اگر حجم کل به ۵۰۰MB نزدیک شد، در کنسول دیتابیس پلن را ارتقا بده._")
     await message.answer("\n".join(lines), parse_mode="Markdown")
 
 
