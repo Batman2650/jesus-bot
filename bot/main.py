@@ -2769,8 +2769,15 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 [_cp(".جیزس خاموش شو", "danger")],
                 [_cp(".جیزس وضعیت", "primary")],
                 [_cp(".جیزس مدت 6", "primary")],
+                [_cp(".جیزس یادت باشه در جواب سلام بگو علیک", "primary")],
+                [_cp(".جیزس به خاطر داشته باش ...", "primary")],
+                [_cp(".یادداشت جیزس", "primary")],
                 [_cp(".یادداشت ثبت شده برای جیزس", "primary")],
                 [_cp(".حذف یادداشت جیزس 1", "danger")],
+                [_cp("به همه فحش مودبانه بده", "primary")],
+                [_cp("با فلان کس دعوام شده، جوابش رو بده", "primary")],
+                [_cp("با اعضای چت تعامل کن", "primary")],
+                [_cp("جواب بچه‌های گپ رو بده", "primary")],
             ]
         except Exception:
             pass
