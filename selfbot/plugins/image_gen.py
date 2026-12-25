@@ -315,10 +315,7 @@ def _needs_research(prompt: str) -> bool:
 
 
 async def _research_prompt(original: str, status_edit=None) -> str:
-    """Turn a short/ambiguous request into a precise English image prompt."""
-    if not _needs_research(original):
-        return original
-
+    """ALWAYS research the subject, then build a precise high-quality English prompt."""
     research = ""
     try:
         from selfbot.plugins import jesus_ai as _jai
@@ -358,6 +355,8 @@ async def _research_prompt(original: str, status_edit=None) -> str:
             "cape, bat emblem, etc.), NOT a random person.\n"
             "- Keep the user's intent, pose, scene and mood.\n"
             "- Do not include any text, logo, watermark or caption in the image.\n"
+            "- Add photographic/artistic quality terms: ultra detailed, high "
+            "resolution, sharp focus, professional lighting, best composition.\n"
             "- Output ONLY the English prompt, no explanations, no quotes, "
             "max 150 words.\n"
         )
@@ -415,6 +414,13 @@ async def _generate(prompt: str, status_edit=None, user_id=None):
                 "فردا ساعت ۰۰:۰۰ به وقت تهران ریست می‌شود."
             )
     effective = await _research_prompt(prompt, status_edit=status_edit)
+    # Append a compact quality booster for Cloudflare FLUX.
+    try:
+        _q = "ultra detailed, high resolution, sharp focus, professional lighting, best composition"
+        if _q.split(",")[0].strip().lower() not in (effective or "").lower():
+            effective = (effective or "").rstrip(", ") + ", " + _q
+    except Exception:
+        pass
     if status_edit:
         try:
             await status_edit("🎨 در حال ساخت تصویر ...")
