@@ -1287,6 +1287,54 @@ def register(client, owner_id: int | None = None) -> None:
             return
         if "🛡 Jesus Self" in _own_text:
             return
+        # ── CHAT SUMMARY: «.جیزس خلاصه چت» / «خلاصه گپ» / «خلاصه گروه» ──
+        _low_p = (prompt or "").lower()
+        if any(k in _low_p for k in ("خلاصه چت", "خلاصهٔ چت", "خلاصه گپ", "خلاصهٔ گپ", "خلاصه گروه", "خلاصهٔ گروه", "summary")):
+            try:
+                status = await event.reply("📝 در حال خواندن ۱۰۰ پیام اخیر و خلاصه‌سازی ...")
+            except Exception:
+                status = None
+            try:
+                _lines = []
+                async for _m in client.iter_messages(event.chat_id, limit=100):
+                    _t = (_m.text or "").strip()
+                    if not _t:
+                        continue
+                    if _m.out:
+                        _nm = "جیزس"
+                    else:
+                        try:
+                            _s = await _m.get_sender()
+                            _nm = getattr(_s, "first_name", None) or getattr(_s, "username", None) or "کاربر"
+                        except Exception:
+                            _nm = "کاربر"
+                    _lines.append(f"{_nm}: {_t[:200]}")
+                _lines.reverse()
+                _ctx = "\n".join(_lines)[:8000]
+                _prompt = (
+                    "[گفتگوی ۱۰۰ پیام اخیر این گروه]\n" + _ctx + "\n\n"
+                    "این گفتگو را در یک چکیدهٔ کوتاه، تمیز و روان فارسی (حداکثر ۵-۶ خط) خلاصه کن: "
+                    "موضوعات اصلی، تصمیم‌ها و نکات مهم. از جزئیات بی‌اهمیت و اسم‌بردن‌های تکراری پرهیز کن. "
+                    "فقط خلاصه را بنویس، بدون مقدمه و بدون لینک."
+                )
+                _resp = await get_ai_response(_prompt)
+                if not _resp or _resp.startswith("❌"):
+                    _resp = "نتونستم خلاصه رو بسازم."
+                _out = _clean_response(_resp.strip()[:1500]) + FOOTER
+                if status is not None:
+                    try:
+                        await status.edit(_out)
+                    except Exception:
+                        await event.reply(_out)
+                else:
+                    await event.reply(_out)
+            except Exception as _se:
+                if status is not None:
+                    try:
+                        await status.edit(f"❌ خلاصه‌سازی ناموفق: {_se}")
+                    except Exception:
+                        pass
+            return
         # Per-user memory: isolate each sender, regardless of chat.
         try:
             _sender = int(getattr(event, "sender_id", None) or 0)
