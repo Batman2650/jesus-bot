@@ -24,6 +24,7 @@ import random
 
 from telethon import events
 from telethon.tl.custom import Button
+from telethon.tl.types import MessageActionChatAddUser, MessageActionChatJoinedByLink
 
 log = logging.getLogger("selfbot.mafia")
 SIG = "🎭 Jesus Self | مافیا"
@@ -402,6 +403,44 @@ def register(client) -> None:
     @client.on(events.NewMessage(pattern=r"^راهنما$"))
     async def cmd_guide(event):
         await event.reply(GUIDE_TEXT, parse_mode="html", link_preview=False)
+
+    @client.on(events.NewMessage(pattern=r"^/$"))
+    async def cmd_slash(event):
+        await event.reply(GUIDE_TEXT, parse_mode="html", link_preview=False)
+
+    @client.on(events.NewMessage(pattern=r"^/help$"))
+    async def cmd_help(event):
+        await event.reply(GUIDE_TEXT, parse_mode="html", link_preview=False)
+
+    @client.on(events.ChatAction())
+    async def on_chat_action(event):
+        """Welcome message when the selfbot is added to a group."""
+        try:
+            me = await client.get_me()
+            added_me = False
+            # user_added with our id
+            if getattr(event, "user_added", False):
+                if getattr(event, "user_id", None) == me.id:
+                    added_me = True
+            # user_joined with our id
+            if getattr(event, "user_joined", False):
+                if getattr(event, "user_id", None) == me.id:
+                    added_me = True
+            if not added_me:
+                return
+            chat_id = event.chat_id
+            await _send(
+                client, chat_id,
+                "👋 <b>سلام! من جیزس هستم (سلف‌بات).</b>\n\n"
+                "برای اجرای بازی مافیا و قابلیت‌های کامل، لطفاً مرا در این گروه <b>ادمین</b> کنید و حداقل این دسترسی‌ها را بدهید:\n"
+                "• 📌 پین کردن پیام\n"
+                "• 🗑 حذف پیام\n\n"
+                "سپس با ارسال <code>/</code> یا <code>/help</code> لیست دستورات را ببینید.\n"
+                "برای شروع بازی: <code>/start_game_mafia</code>\n\n"
+                "<i>🎭 Jesus Self | Mafia</i>"
+            )
+        except Exception as e:
+            log.debug(f"[mafia] chat_action error: {e}")
 
     @client.on(events.CallbackQuery(pattern=rb"^mf_"))
     async def on_cb(event):
