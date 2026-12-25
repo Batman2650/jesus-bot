@@ -2047,6 +2047,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         _tools_rows = [
             [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data=_cb("tool_ai_info", callback.from_user.id))],
             [InlineKeyboardButton(text="📰 دیده‌بان وب", callback_data=_cb("tool_web_watch_info", callback.from_user.id), style="primary", color="primary")],
+            [InlineKeyboardButton(text="🎨 تولید عکس", callback_data=_cb("tool_image_gen_info", callback.from_user.id), style="primary", color="primary")],
             [InlineKeyboardButton(text="🤝 تعامل جیزس با دیگران", callback_data=_cb("tool_jesus_interact_info", callback.from_user.id), style="primary", color="primary")],
             [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🤖 منشی", callback_data=_cb("tool_secretary_info", callback.from_user.id))],
@@ -2724,6 +2725,44 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         text, kb = _panel_main(callback.from_user.id, balance)
         try:
             await _edit_panel(callback, text, kb, parse_mode="HTML")
+            await callback.answer()
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "tool_image_gen_info":
+        info_text = (
+            "🎨 <b>تولید عکس با هوش مصنوعی</b>\n\n"
+            "<blockquote>یک پرامپت توصیفی بنویس؛ هوش مصنوعی (Flux) یک تصویر با کیفیت بالا و جزئیات کامل می‌سازد. جزئیات پرامپت شما عیناً حفظ می‌شود.</blockquote>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🚀 <b>دستور:</b>\n"
+            "<code>.تولید عکس &lt;پرامپت&gt;</code>\n"
+            "<blockquote>هر چیزی که می‌خوای رو دقیق توصیف کن — سوژه، محیط، نور، سبک، رنگ، جزئیات.</blockquote>\n\n"
+            "📌 <b>مثال‌ها:</b>\n"
+            "• <code>.تولید عکس یک گربه فضانورد با کلاه شفاف در فضا، نور نئون، سبک سینمایی</code>\n"
+            "• <code>.تولید عکس غروب خورشید روی دریا، آب طلایی، ابرها، کیفیت 4K</code>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "💡 <b>نکات برای بهترین نتیجه:</b>\n"
+            "• جزئیات را کامل بنویس (سوژه + محیط + نور + سبک).\n"
+            "• کلمات کلیدی مثل «سینمایی»، «واقع‌گرایانه»، «جزئیات بالا»، «4K» کمک می‌کنند.\n"
+            "• تولید ممکن است ۱۰ تا ۳۰ ثانیه طول بکشد.\n"
+            "• اگر خطا داد، دوباره تلاش کن.\n\n"
+            "👇 برای کپی، روی هر دستور کلیک کن:"
+        )
+        rows = []
+        try:
+            from aiogram.types import CopyTextButton
+            _cp = lambda t, s="primary": InlineKeyboardButton(text=f"📋 {t}", copy_text=CopyTextButton(text=t), style=s)
+            rows = [
+                [_cp(".تولید عکس یک گربه فضانورد با کلاه شفاف در فضا، نور نئون، سبک سینمایی")],
+                [_cp(".تولید عکس غروب خورشید روی دریا، آب طلایی، ابرها، کیفیت 4K")],
+            ]
+        except Exception:
+            pass
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
+        try:
+            await _edit_panel(callback, info_text, kb)
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
