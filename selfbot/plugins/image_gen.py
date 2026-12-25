@@ -87,14 +87,16 @@ def _looks_like_image(data: bytes) -> bool:
 async def _fetch(url: str, headers: dict | None = None, timeout: int = 120):
     """Fetch a URL and return (image_bytes, error_message)."""
     proxy = (os.getenv("AI_PROXY", "") or "").strip() or None
-    try:
-        connector = aiohttp.TCPConnector(ssl=False)
-    except Exception:
-        connector = None
-
     last_err = "نامشخص"
     for attempt in range(3):
         try:
+            # IMPORTANT: create a fresh connector per attempt. Reusing one
+            # connector across `ClientSession`s raises `RuntimeError: Session is
+            # closed` as soon as the previous session closed it.
+            try:
+                connector = aiohttp.TCPConnector(ssl=False)
+            except Exception:
+                connector = None
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=timeout),
                 connector=connector,
