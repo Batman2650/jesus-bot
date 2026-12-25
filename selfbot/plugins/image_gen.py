@@ -10,12 +10,17 @@ Uses the Pollinations image API. Two routes are supported:
    768x768. When it is rate-limited it returns HTTP 402 with a JSON body
    `{"code":"FREE_LIMIT"}`.
 
+Before generating, we research the subject (when the prompt references a
+known character/person/brand, or on demand) and turn it into a precise visual
+description so the model draws the RIGHT subject instead of a random person.
+The final image is always delivered as a real JPEG.
+
 Commands:
   .تولید عکس <prompt>      → generate an image from the prompt
   .تولید تصویر <prompt>    → alias
 """
 import asyncio
-import json as _json
+import io as _io
 import logging
 import os
 import re
@@ -68,27 +73,19 @@ def _looks_like_image(data: bytes) -> bool:
     if not data or len(data) < 1024:
         return False
     head = data[:16]
-    # JPEG
     if head[:3] == b"\xff\xd8\xff":
         return True
-    # PNG
     if head[:8] == b"\x89PNG\r\n\x1a\n":
         return True
-    # GIF
     if head[:6] in (b"GIF87a", b"GIF89a"):
         return True
-    # WebP: RIFF....WEBP
     if head[:4] == b"RIFF" and b"WEBP" in data[:32]:
         return True
     return False
 
 
 async def _fetch(url: str, headers: dict | None = None, timeout: int = 120):
-    """Fetch a URL and return (image_bytes, error_message).
-
-    - image_bytes is not None only when the response really is an image.
-    - error_message is a short human-readable Persian reason on failure.
-    """
+    """Fetch a URL and return (image_bytes, error_message)."""
     proxy = (os.getenv("AI_PROXY", "") or "").strip() or None
     try:
         connector = aiohttp.TCPConnector(ssl=False)
@@ -112,7 +109,6 @@ async def _fetch(url: str, headers: dict | None = None, timeout: int = 120):
                         data = await resp.read()
                         if _looks_like_image(data) or ctype.startswith("image/"):
                             return data, None
-                        # 200 but not an image — usually a JSON error body.
                         snippet = ""
                         try:
                             snippet = data[:300].decode("utf-8", "ignore")
@@ -123,7 +119,6 @@ async def _fetch(url: str, headers: dict | None = None, timeout: int = 120):
                     elif resp.status in (401, 403):
                         return None, "کلید Pollinations نامعتبر یا منقضی است."
                     elif resp.status == 402:
-                        # Rate limit / quota on the legacy free tier.
                         body = ""
                         try:
                             body = await resp.text()
@@ -158,7 +153,7 @@ async def _fetch(url: str, headers: dict | None = None, timeout: int = 120):
     return None, last_err
 
 
-async def _generate(prompt: str):
+async def _generate_raw(prompt: str):
     """Return (image_bytes, error). Uses auth endpoint if a key exists, else legacy."""
     key = _api_key()
     if key:
@@ -175,8 +170,145 @@ async def _generate(prompt: str):
             log.warning("[image_gen] model %s failed: %s", model, last)
         return None, last
 
-    # No key → legacy anonymous route.
     return await _fetch(_legacy_url(prompt))
+
+
+# ── Research / prompt enhancement ───────────────────────────────────────────
+
+# Words that usually mean the user wants a specific, well-known subject rather
+# than a generic scene. If any of these appear, we research the subject first.
+_NAMED_HINTS = (
+    "بتمن", "batman", "سوپرمن", "superman", "اسپایدرمن", "spiderman",
+    "ایرون من", "iron man", "ironman", "هالک", "hulk", "تور", "thor",
+    "جکر", "joker", "هارلی", "harley", "دونالد ترامپ", "ترامپ", "trump",
+    "مسی", "messi", "رونالدو", "ronaldo", "نیمار", "neymar",
+    "اینشتین", "einstein", "تسلا", "tesla", "ایلان ماسک", "elon musk",
+    "ناروتو", "naruto", "گاتس", "guts", "لوفی", "luffy", "گوکو", "goku",
+    "پیکاسو", "picasso", "ون گوگ", "van gogh",
+)
+
+
+def _needs_research(prompt: str) -> bool:
+    low = (prompt or "").lower()
+    if any(h in low for h in _NAMED_HINTS):
+        return True
+    # Proper-noun-ish: Latin capitalised word (e.g. "Batman"), or a short prompt
+    # with only 1-2 words that sounds like a name.
+    if re.search(r"\b[A-Z][a-zA-Z]{2,}\b", prompt or ""):
+        return True
+    words = [w for w in re.split(r"\s+", (prompt or "").strip()) if w]
+    return len(words) <= 2 and bool(words)
+
+
+async def _research_prompt(original: str, status_edit=None) -> str:
+    """Turn a short/ambiguous request into a precise English image prompt.
+
+    For named characters/people the model otherwise hallucinates a random
+    subject (e.g. asked for Batman → drew a random girl). We search the web
+    for the subject, then ask the LLM to write a detailed visual prompt
+    describing the correct appearance, costume, colours, and composition.
+    """
+    if not _needs_research(original):
+        return original
+
+    research = ""
+    try:
+        from selfbot.plugins import jesus_ai as _jai
+        if status_edit:
+            try:
+                await status_edit("🔎 در حال تحقیق دربارهٔ سوژه ...")
+            except Exception:
+                pass
+        research = await _jai._web_search(original) or ""
+    except Exception as e:
+        log.warning("[image_gen] research search failed: %s", e)
+        research = ""
+
+    if status_edit:
+        try:
+            await status_edit("🧠 در حال تبدیل توضیحات به پرامپت تصویری ...")
+        except Exception:
+            pass
+
+    try:
+        from selfbot.plugins import jesus_ai as _jai
+        sys_prompt = (
+            "You are an expert prompt engineer for an image-generation model "
+            "(Flux). Convert the user's request into ONE detailed English image "
+            "prompt that accurately depicts the requested subject. "
+            "Rules:\n"
+            "- Identify the exact character/person/brand the user means and "
+            "describe their real, canonical visual appearance (costume, mask, "
+            "colours, emblem, physique, hair, art style).\n"
+            "- NEVER invent an unrelated subject; if the user asked for Batman, "
+            "the prompt MUST describe Batman (dark cowl with pointed ears, "
+            "cape, bat emblem, etc.), NOT a random person.\n"
+            "- Keep the user's intent, pose, scene and mood.\n"
+            "- Output ONLY the English prompt, no explanations, no quotes, "
+            "max 120 words.\n"
+        )
+        user_msg = f"User request: {original}"
+        if research:
+            user_msg += f"\n\nWeb research (use for accurate visual details):\n{research[:2500]}"
+        enhanced = await _jai.get_ai_response(user_msg, system=sys_prompt)
+        if enhanced and not enhanced.startswith("❌"):
+            enhanced = enhanced.strip().strip('"').strip()
+            if enhanced:
+                return enhanced[:1200]
+    except Exception as e:
+        log.warning("[image_gen] prompt enhancement failed: %s", e)
+
+    return original
+
+
+# ── JPEG conversion ─────────────────────────────────────────────────────────
+
+def _to_jpeg(data: bytes) -> bytes | None:
+    """Convert image bytes to JPEG. Returns JPEG bytes, or the input if already JPEG."""
+    if data[:3] == b"\xff\xd8\xff":
+        return data
+    try:
+        from PIL import Image
+    except Exception as e:
+        log.warning("[image_gen] Pillow not installed, cannot convert to JPEG: %s", e)
+        return None
+    try:
+        im = Image.open(_io.BytesIO(data))
+        if im.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            try:
+                bg.paste(im, mask=im.split()[-1] if im.mode == "RGBA" else None)
+                im = bg
+            except Exception:
+                im = im.convert("RGB")
+        else:
+            im = im.convert("RGB")
+        out = _io.BytesIO()
+        im.save(out, format="JPEG", quality=92, optimize=True)
+        return out.getvalue()
+    except Exception as e:
+        log.warning("[image_gen] JPEG conversion failed: %s", e)
+        return None
+
+
+async def _generate(prompt: str, status_edit=None):
+    """Return (jpeg_bytes, error)."""
+    effective = await _research_prompt(prompt, status_edit=status_edit)
+    if status_edit:
+        try:
+            await status_edit("🎨 در حال ساخت تصویر ...")
+        except Exception:
+            pass
+    data, err = await _generate_raw(effective)
+    if not data:
+        return None, err
+    jpg = _to_jpeg(data)
+    if not jpg:
+        return None, (
+            "تصویر دریافت شد ولی تبدیل به JPG ممکن نشد "
+            "(کتابخانهٔ Pillow نصب نیست). لطفاً `pip install pillow` را اجرا کن."
+        )
+    return jpg, None
 
 
 def register(client) -> None:
@@ -193,19 +325,29 @@ def register(client) -> None:
             )
             return
         await event.edit("🎨 در حال ساخت تصویر ... (چند ثانیه صبر کن)")
+
+        async def _status(msg):
+            try:
+                await event.edit(msg)
+            except Exception:
+                pass
+
         try:
-            data, err = await _generate(prompt)
+            data, err = await _generate(prompt, status_edit=_status)
             if not data:
                 msg = err or "ساخت تصویر ناموفق بود. دوباره تلاش کن."
                 await event.edit(f"❌ {msg}", parse_mode="html")
                 return
             caption = f"🎨 <b>تولید شده با AI</b>\n\n<i>{prompt[:300]}</i>\n\n{SIG}"
             try:
+                _bio = _io.BytesIO(data)
+                _bio.name = "jesus_image.jpg"
                 await client.send_file(
                     event.chat_id,
-                    file=data,
+                    file=_bio,
                     caption=caption,
                     parse_mode="html",
+                    force_document=False,
                 )
             except Exception as e:
                 await event.edit(f"❌ ارسال تصویر ناموفق: <code>{e}</code>", parse_mode="html")
