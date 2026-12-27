@@ -376,6 +376,26 @@ async def init_db():
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
+            # Per-person, per-owner short-term conversation memory (1 hour).
+            # Isolated by (owner_id, sender_id) so every user's chat with Jesus
+            # stays private even when several self-bot accounts share a group.
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS jesus_chat_memory (
+                    id SERIAL PRIMARY KEY,
+                    owner_id BIGINT NOT NULL,
+                    sender_id BIGINT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            try:
+                await conn.execute(
+                    'CREATE INDEX IF NOT EXISTS idx_jesus_chat_memory_owner_sender '
+                    'ON jesus_chat_memory (owner_id, sender_id, id)'
+                )
+            except Exception:
+                pass
             await conn.execute('''
                 CREATE TABLE IF NOT EXISTS premium_emoji_map (
                     user_id BIGINT NOT NULL,
@@ -1542,6 +1562,72 @@ async def delete_jesus_note_by_index(user_id, index):
         except Exception:
             return False
 
+
+
+
+# ── Jesus short-term conversation memory (1 hour, per owner + per sender) ──
+async def jesus_memory_append(owner_id, sender_id, role, content, ttl_seconds=3600):
+    """Append one turn to the private 1-hour memory of a sender chatting with Jesus."""
+    if not owner_id or not sender_id:
+        return
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            'INSERT INTO jesus_chat_memory (owner_id, sender_id, role, content) '
+            'VALUES ($1, $2, $3, $4)',
+            int(owner_id), int(sender_id), str(role)[:16], str(content or '')[:4000],
+        )
+        # Prune everything older than the 1-hour window for this pair.
+        try:
+            await conn.execute(
+                "DELETE FROM jesus_chat_memory WHERE owner_id = $1 AND sender_id = $2 "
+                "AND created_at < NOW() - ($3 || ' seconds')::interval",
+                int(owner_id), int(sender_id), int(ttl_seconds),
+            )
+        except Exception:
+            pass
+
+
+async def jesus_memory_get(owner_id, sender_id, ttl_seconds=3600, limit=24):
+    """Return this sender's last turns (within 1 hour) with Jesus, oldest first."""
+    if not owner_id or not sender_id:
+        return []
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(
+                "SELECT role, content, created_at FROM jesus_chat_memory "
+                "WHERE owner_id = $1 AND sender_id = $2 "
+                "AND created_at >= NOW() - ($3 || ' seconds')::interval "
+                "ORDER BY id DESC LIMIT $4",
+                int(owner_id), int(sender_id), int(ttl_seconds), int(limit),
+            )
+        except Exception:
+            return []
+    out = []
+    for r in reversed(rows):
+        out.append({'role': r['role'], 'content': r['content']})
+    return out
+
+
+async def jesus_memory_clear(owner_id=None, sender_id=None):
+    """Wipe short-term memory (all, or for one owner / one sender pair)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            if owner_id and sender_id:
+                await conn.execute(
+                    'DELETE FROM jesus_chat_memory WHERE owner_id = $1 AND sender_id = $2',
+                    int(owner_id), int(sender_id),
+                )
+            elif owner_id:
+                await conn.execute(
+                    'DELETE FROM jesus_chat_memory WHERE owner_id = $1', int(owner_id),
+                )
+            else:
+                await conn.execute('DELETE FROM jesus_chat_memory')
+        except Exception:
+            pass
 
 
 

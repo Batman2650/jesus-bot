@@ -105,6 +105,8 @@ async def _ensure_columns():
    ("jesus_interact_family", "INTEGER DEFAULT 0"),
    ("jesus_interact_expires", "DOUBLE PRECISION"),
    ("jesus_interact_ttl", "DOUBLE PRECISION"),
+   ("jesus_interact_convo_target", "BIGINT"),
+   ("jesus_interact_convo_name", "TEXT"),
   ):
    try:
     await conn.execute(f"ALTER TABLE user_config ADD COLUMN IF NOT EXISTS {col} {decl}")
@@ -130,7 +132,8 @@ async def _save(uid, st):
    "UPDATE user_config SET jesus_interact_on=$1, jesus_interact_chat=$2, "
    "jesus_interact_mode=$3, jesus_interact_target=$4, jesus_interact_target_name=$5, "
    "jesus_interact_directive=$6, jesus_interact_family=$7, "
-   "jesus_interact_expires=$8, jesus_interact_ttl=$9 "
+   "jesus_interact_expires=$8, jesus_interact_ttl=$9, "
+   "jesus_interact_convo_target=$11, jesus_interact_convo_name=$12 "
    "WHERE user_id=$10",
    (1 if st.get("on") else 0), st.get("chat_id"), st.get("mode"),
    st.get("target_id"), st.get("target_name"),
@@ -138,6 +141,7 @@ async def _save(uid, st):
    (1 if st.get("allow_family_insults") else 0),
    float(st["expires_at"]), ttl,
    uid,
+   st.get("convo_target_id"), st.get("convo_target_name") or "",
   )
 
 
@@ -165,7 +169,8 @@ async def _clear(uid):
    "UPDATE user_config SET jesus_interact_on=0, jesus_interact_chat=NULL, "
    "jesus_interact_mode=NULL, jesus_interact_target=NULL, "
    "jesus_interact_target_name=NULL, jesus_interact_directive=NULL, "
-   "jesus_interact_family=0, jesus_interact_expires=NULL, jesus_interact_ttl=NULL "
+   "jesus_interact_family=0, jesus_interact_expires=NULL, jesus_interact_ttl=NULL, "
+   "jesus_interact_convo_target=NULL, jesus_interact_convo_name=NULL "
    "WHERE user_id=$1",
    uid,
   )
@@ -178,7 +183,8 @@ async def _load(uid):
   row = await conn.fetchrow(
    "SELECT jesus_interact_on, jesus_interact_chat, jesus_interact_mode, "
    "jesus_interact_target, jesus_interact_target_name, jesus_interact_directive, "
-   "jesus_interact_family, jesus_interact_expires, jesus_interact_ttl "
+   "jesus_interact_family, jesus_interact_expires, jesus_interact_ttl, "
+   "jesus_interact_convo_target, jesus_interact_convo_name "
    "FROM user_config WHERE user_id=$1",
    uid,
   )
@@ -198,6 +204,8 @@ async def _load(uid):
   "allow_family_insults": bool(row["jesus_interact_family"]),
   "ttl_seconds": float(row["jesus_interact_ttl"] or _DEFAULT_TTL),
   "expires_at": float(exp) if exp else (time.time() + _DEFAULT_TTL),
+  "convo_target_id": row["jesus_interact_convo_target"],
+  "convo_target_name": row["jesus_interact_convo_name"] or "",
   "owner_id": uid,
  }
 
@@ -394,8 +402,24 @@ async def _jesus_reply(client, event, st, text):
         if st.get("owner_directive"):
             owner_note += f"\n\n[دستور صاحب سلف: {st['owner_directive']}]"
 
+        # ── 1-hour per-person memory (DB-backed, isolated per owner+sender) ──
+        _mem_txt = ""
+        _sender_id = getattr(event, "sender_id", None)
+        try:
+            from bot.database import jesus_memory_get
+            _prev = await jesus_memory_get(owner_uid, _sender_id, ttl_seconds=3600)
+            if _prev:
+                _ml = ["[گفتگوی قبلی این شخص با تو — اگر مرتبط بود استفاده کن]"]
+                for _m in _prev[-8:]:
+                    _r = "کاربر" if _m["role"] == "user" else "جیزس"
+                    _ml.append(f"{_r}: {_m['content']}")
+                _mem_txt = "\n".join(_ml) + "\n\n"
+        except Exception:
+            pass
+
         prompt = (
-            "[گفتگوی اخیر این چت]\n"
+            _mem_txt
+            + "[گفتگوی اخیر این چت]\n"
             + "\n".join(ctx_lines)
             + f"\n\n[پیام جدید از {sender_name}]\n{text}\n\n"
             + "به عنوان عضوی از همین چت، دقیق، حساب‌شده و مؤدب به فارسی پاسخ بده. "
@@ -426,14 +450,27 @@ async def _jesus_reply(client, event, st, text):
         except Exception:
             msg = await client.send_message(event.chat_id, resp)
         _mark_sent(st.get("owner_id"), event.chat_id, msg)
+
+        # Persist this exchange to the 1-hour DB memory for this person.
+        try:
+            from bot.database import jesus_memory_append
+            await jesus_memory_append(owner_uid, _sender_id, "user", text)
+            await jesus_memory_append(owner_uid, _sender_id, "assistant", resp)
+        except Exception:
+            pass
     except Exception:
         log.exception("[interact] reply failed")
 
 
 async def _fight_first_attack(client, event, st, owner_text):
-    """When the owner starts a fight, immediately reply to the target's last message."""
-    tid = st.get("target_id")
-    tname = st.get("target_name") or "هدف"
+    """Immediately reply to the target/third-party's last message.
+
+    Works for both fight mode (aggressive reply) and third-party conversation
+    mode (enter the conversation and continue the topic).
+    """
+    _is_fight = (st.get("mode") == "fight")
+    tid = st.get("target_id") or st.get("convo_target_id")
+    tname = st.get("target_name") or st.get("convo_target_name") or "هدف"
     target_msg = None
     if tid:
         try:
@@ -446,10 +483,17 @@ async def _fight_first_attack(client, event, st, owner_text):
     if target_msg is None:
         return
     try:
+        if _is_fight:
+            _act = "همین حالا یک پاسخ تند و کوتاه به این پیام بده."
+        else:
+            _act = (
+                "صاحب سلف روی این پیام ریپلای کرده و می‌خواهد تو وارد این مکالمه بشوی. "
+                "به همین شخص پاسخ بده، موضوع را ادامه بده و طبیعی گفتگو کن."
+            )
         prompt = (
             f"[دستور صاحب سلف]\n{owner_text}\n\n"
-            f"[پیام آخر هدف «{tname}»]\n{(target_msg.raw_text or '')[:300]}\n\n"
-            "همین حالا یک پاسخ تند و کوتاه به این پیام بده."
+            f"[پیام آخر «{tname}»]\n{(target_msg.raw_text or '')[:300]}\n\n"
+            + _act
         )
         try:
             from bot.database import get_jesus_notes
@@ -490,7 +534,7 @@ def register(client, owner_id: int | None = None) -> None:
                 return None
         return me_cache["id"]
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}جیزس\s+روشن(?:\s+شو)?$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{ep}جیزس\s+(?:تعامل|روشن(?:\s+شو)?)$"))
     async def cmd_on(event):
         uid = await _own_id()
         if uid is None:
@@ -506,6 +550,8 @@ def register(client, owner_id: int | None = None) -> None:
             "allow_family_insults": False,
             "ttl_seconds": _DEFAULT_TTL,
             "expires_at": time.time() + _DEFAULT_TTL,
+            "convo_target_id": None,
+            "convo_target_name": "",
             "owner_id": uid,
         }
         try:
@@ -525,8 +571,9 @@ def register(client, owner_id: int | None = None) -> None:
 
         _ttl_h = int(float(st.get("ttl_seconds") or _DEFAULT_TTL) // 3600) or 2
         txt = (
-            "✅ <b>جیزس روشن شد.</b>\n\n"
-            "<blockquote>روی همین پیام ریپلای کن و بگو چیکار کنم؛ دقیقاً همون رو در همین چت اجرا می‌کنم — بدون اضافه‌گویی.\n"
+            "✅ <b>تعامل جیزس روشن شد.</b>\n\n"
+            "<blockquote>از این به بعد فقط به کسانی جواب می‌دم که از دستور <code>" + p + "جیزس تعامل</code> استفاده کنن یا روی پیام‌های جیزس ریپلای کنن.\n"
+            "روی همین پیام ریپلای کن و بگو چیکار کنم؛ دقیقاً همون رو در همین چت اجرا می‌کنم — بدون اضافه‌گویی.\n"
             f"دستورت تا <b>{_ttl_h} ساعت</b> یادم می‌مونه.</blockquote>\n\n"
             "مثال:\n"
             "• «به همه فحش مودبانه بده»\n"
@@ -715,6 +762,35 @@ def register(client, owner_id: int | None = None) -> None:
                 return
 
             low = text.lower()
+            # ── THIRD-PARTY CONVERSATION ──────────────────────────────
+            # If the owner replies to SOMEONE ELSE's message, Jesus enters
+            # that conversation: he replies to that person and keeps the
+            # topic going when they reply again.
+            try:
+                _rtid = getattr(event.message, "reply_to_msg_id", None)
+                if _rtid:
+                    _rt_msg = await event.get_reply_message()
+                    if _rt_msg is not None and not getattr(_rt_msg, "out", False) \
+                            and not _is_own(uid, event.chat_id, _rt_msg.id):
+                        _rt_sender = await _rt_msg.get_sender()
+                        if _rt_sender is not None and not getattr(_rt_sender, "is_self", False):
+                            _rt_name = (
+                                getattr(_rt_sender, "first_name", None)
+                                or getattr(_rt_sender, "username", None)
+                                or "کاربر"
+                            )
+                            st["convo_target_id"] = _rt_msg.sender_id
+                            st["convo_target_name"] = _rt_name
+                            if st.get("mode") == "idle":
+                                st["mode"] = "general"
+                            st["owner_directive"] = text
+                            await _save(uid, st)
+                            # Immediately engage: answer the third party's message.
+                            await _fight_first_attack(client, event, st, text)
+                            return
+            except Exception:
+                log.debug("[interact] third-party reply handling failed", exc_info=True)
+
             # The owner's message IS the directive. Do not guess a mode from
             # loose keywords (that caused «به همه فحش مودبانه بده» to become a
             # forced 'ناموسی' fight). Only switch to fight mode when the owner
@@ -807,14 +883,26 @@ def register(client, owner_id: int | None = None) -> None:
                 return
 
             low = text.lower()
-            mentioned = ("جیزس" in text) or ("jesus" in low)
+            # Interaction is intentionally SEPARATE from the normal `.جیزس` AI chat.
+            # A third person must explicitly use the command `.جیزس تعامل` (or
+            # reply to a Jesus message) to get an interaction reply — merely
+            # writing the word «جیزس» does NOT trigger it.
+            _uses_interact_cmd = bool(re.match(
+                rf"^{ep}جیزس\s+تعامل(?:\s|$)", text
+            ))
             reply_to = getattr(event.message, "reply_to_msg_id", None)
             reply_to_jesus = bool(reply_to and _is_own(uid, event.chat_id, reply_to))
             mode = st.get("mode") or "idle"
             target_id = st.get("target_id")
+            convo_target = st.get("convo_target_id")
             should_reply = False
 
-            if mentioned or reply_to_jesus:
+            if _uses_interact_cmd:
+                # Strip the command itself before passing the rest to the AI.
+                text = re.sub(rf"^{ep}جیزس\s+تعامل\s*", "", text).strip() or text
+                should_reply = True
+            elif reply_to_jesus:
+                # Replying to a Jesus message continues the conversation.
                 should_reply = True
             elif mode == "fight":
                 # Target lock: reply to EVERYTHING from the target,
@@ -825,7 +913,11 @@ def register(client, owner_id: int | None = None) -> None:
                 ):
                     should_reply = True
             elif mode == "general":
-                if "?" in text or "؟" in text:
+                # Third-party continuation: if the owner entered a conversation
+                # with this person, keep talking to them and continue the topic.
+                if convo_target and sender == convo_target:
+                    should_reply = True
+                elif "?" in text or "؟" in text:
                     should_reply = True
                 elif any(k in text for k in (
                     "چطوری", "کیه", "چیه", "چنده", "نظرت چیه", "بگو", "کمکم کن", "سؤال"

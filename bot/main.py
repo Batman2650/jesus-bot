@@ -2825,7 +2825,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<blockquote>جیزس را در چت روشن کن و هر دستوری که خواستی بده — دقیقاً همان را اجرا می‌کند، بدون اضافه‌گویی و بدون سانسور.</blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "🚀 <b>روشن کردن:</b>\n"
-            "<code>.جیزس روشن شو</code>\n"
+            "<code>.جیزس تعامل</code>\n"
             "<blockquote>در همان چت (گروه یا پیوی) بفرست. جیزس در همان چت فعال می‌شود و تا وقتی دستور نداده‌ای ساکت می‌ماند.</blockquote>\n\n"
             "🎯 <b>دادن دستور (دقیقاً همان اجرا می‌شود):</b>\n"
             "• «به همه فحش مودبانه بده» — هر چه گفتی همان را می‌گوید\n"
@@ -2856,7 +2856,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             from aiogram.types import CopyTextButton
             _cp = lambda t, s="primary": InlineKeyboardButton(text=f"📋 {t}", copy_text=CopyTextButton(text=t), style=s)
             rows = [
-                [_cp(".جیزس روشن شو", "success")],
+                [_cp(".جیزس تعامل", "success")],
                 [_cp(".جیزس خاموش شو", "danger")],
                 [_cp(".جیزس وضعیت", "primary")],
                 [_cp(".جیزس مدت 6", "primary")],
@@ -2885,7 +2885,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         info_text = (
             "🧠 <b>جیزس — دستیار هوشمند</b>\n\n"
             "<blockquote>یک هوش مصنوعی گرم، دقیق و سریع که وقتی لازم باشه خودش می‌ره تو اینترنت چک می‌کنه و بعد جواب می‌ده. "
-            "گفتگوی قبلی‌ت با خودش رو هم به یاد داره (تا ۲ ساعت).</blockquote>\n\n"
+            "گفتگوی قبلی‌ت با خودش رو هم به یاد داره (تا ۱ ساعت، ذخیره‌شده و امن).</blockquote>\n\n"
             "🎯 <b>دستور:</b>\n"
             "<code>.جیزس [سؤالت یا درخواستت]</code>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
@@ -2919,7 +2919,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<code>.جیزس تصویر امام خمینی نشون بده</code>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "<b>قابلیت‌های داخلی:</b>\n"
-            "🧠 <b>حافظه:</b> تا ۲ ساعت گفتگوی قبلی‌ت رو به یاد داره.\n"
+            "🧠 <b>حافظه:</b> تا ۱ ساعت گفتگوی قبلی‌ت رو به یاد داره (ذخیره در دیتابیس، جدا برای هر نفر).\n"
             "🌐 <b>وب:</b> برای سؤالات واقعی خودکار سرچ می‌کنه.\n"
             "📅 <b>تاریخ:</b> روز هفته و تاریخ شمسی رو دقیق می‌دونه.\n"
             "🔓 <b>بدون سانسور:</b> دربارهٔ هر موضوعی (جنسی، دارک‌وب، هک، امنیت و...) پاسخ کامل و بدون محدودیت می‌ده.\n"
