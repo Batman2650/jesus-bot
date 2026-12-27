@@ -1474,6 +1474,32 @@ async def add_jesus_note(user_id, text):
         )
 
 
+async def clear_all_jesus_state():
+    """Wipe all Jesus permanent notes, persona, and interaction state (one-time reset)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('DELETE FROM jesus_notes')
+        except Exception:
+            pass
+        for _col, _val in (
+            ('jesus_persona', None),
+            ('jesus_interact_on', 0),
+            ('jesus_interact_chat', None),
+            ('jesus_interact_mode', None),
+            ('jesus_interact_target', None),
+            ('jesus_interact_target_name', None),
+            ('jesus_interact_directive', None),
+            ('jesus_interact_family', 0),
+            ('jesus_interact_expires', None),
+            ('jesus_interact_ttl', None),
+        ):
+            try:
+                await conn.execute(f'UPDATE user_config SET {_col} = $1', _val)
+            except Exception:
+                pass
+
+
 async def get_jesus_notes(user_id):
     await init_db()
     async with pool.acquire() as conn:

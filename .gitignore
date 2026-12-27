@@ -8,6 +8,7 @@ __pycache__/
 .cf_img_usage.json
 .img_user_usage.json
 .img_memory.json
+.jesus_reset_v2
 *.py[cod]
 .venv/
 venv/
