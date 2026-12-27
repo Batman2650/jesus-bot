@@ -187,6 +187,19 @@ async def init_db():
                 await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin INTEGER DEFAULT 0')
             except Exception:
                 pass
+            # Persistent marker: user has built + logged in a selfbot at least once.
+            # Never cleared on logout/ban, so /users can list real selfbot users.
+            try:
+                await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS logged_in_once INTEGER DEFAULT 0')
+            except Exception:
+                pass
+            try:
+                await conn.execute(
+                    'UPDATE users SET logged_in_once = 1 '
+                    'WHERE logged_in_once = 0 AND session_string IS NOT NULL'
+                )
+            except Exception:
+                pass
             # The old single wide `users` table is split by WRITE FREQUENCY.
             # Billing runs hourly and the selfbot heartbeat every minute; every
             # UPDATE rewrote the whole row, including the long text columns,
@@ -492,21 +505,35 @@ async def get_all_user_ids():
         return [int(r['user_id']) for r in rows]
 
 
-async def get_all_users():
-    """Return EVERY registered user (active or inactive, banned or not)."""
+async def get_all_users(only_logged_in=False):
+    """Return registered users.
+
+    When `only_logged_in` is True, only users who have logged in / built a
+    selfbot at least once are returned (even if currently logged out or
+    inactive). Those who only pressed /start are excluded.
+    """
     await init_db()
     async with pool.acquire() as conn:
+        _where = ' WHERE logged_in_once = 1' if only_logged_in else ''
         try:
             return await conn.fetch(
                 'SELECT user_id, username, first_name, phone_number, is_active, '
-                'is_banned, is_admin, yaqoot_balance, created_at FROM users ORDER BY created_at DESC'
+                'is_banned, is_admin, yaqoot_balance, created_at FROM users'
+                + _where + ' ORDER BY created_at DESC'
             )
         except Exception:
-            # is_banned column missing on very first boot
-            return await conn.fetch(
-                'SELECT user_id, username, first_name, phone_number, is_active, '
-                'yaqoot_balance, created_at FROM users ORDER BY created_at DESC'
-            )
+            # is_banned / logged_in_once columns missing on very first boot
+            try:
+                return await conn.fetch(
+                    'SELECT user_id, username, first_name, phone_number, is_active, '
+                    'yaqoot_balance, created_at FROM users'
+                    + _where + ' ORDER BY created_at DESC'
+                )
+            except Exception:
+                return await conn.fetch(
+                    'SELECT user_id, username, first_name, phone_number, is_active, '
+                    'yaqoot_balance, created_at FROM users ORDER BY created_at DESC'
+                )
 
 async def get_user(user_id):
     import time
@@ -645,11 +672,12 @@ async def save_session(user_id, session_string):
     async with pool.acquire() as conn:
         # UPSERT: create row if it doesn't exist (common after 2FA login)
         await conn.execute('''
-            INSERT INTO users (user_id, session_string, is_active, last_deduction)
-            VALUES ($1, $2, 1, CURRENT_TIMESTAMP)
+            INSERT INTO users (user_id, session_string, is_active, logged_in_once, last_deduction)
+            VALUES ($1, $2, 1, 1, CURRENT_TIMESTAMP)
             ON CONFLICT (user_id) DO UPDATE
             SET session_string = EXCLUDED.session_string,
                 is_active = 1,
+                logged_in_once = 1,
                 last_deduction = COALESCE(users.last_deduction, CURRENT_TIMESTAMP)
         ''', user_id, encrypted_session)
     # CRITICAL: bust the 15s user cache so the panel immediately sees the new
