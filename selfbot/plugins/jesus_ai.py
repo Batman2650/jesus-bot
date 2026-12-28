@@ -2100,33 +2100,43 @@ def register(client, owner_id: int | None = None) -> None:
         web_text = ""
         status_msg = None
         _anim_task = None
-        _anim_state = {"label": "", "done": False}
+        # Stage-based animated status: search → collect → analyze (dots loop in every stage).
+        _anim_state = {"stage": "search", "label": "", "done": False}
+        _topic = (prompt or "").strip().replace("\n", " ")[:40]
+
+        def _hesc(x):
+            return (str(x).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'))
+
+        def _stage_text() -> str:
+            st = _anim_state.get("stage")
+            lbl = _hesc(_anim_state.get("label") or _topic)
+            if st == "search":
+                return f"🔍 در حال جستجو برای «<b>{lbl}</b>»"
+            if st == "collect":
+                return "📚 در حال جمع‌آوری منابع"
+            if st == "analyze":
+                return "🧠 در حال تحلیل و نوشتن پاسخ"
+            return "⏳ در حال پردازش"
+
         if _needs_web(prompt):
-            # Short topic label for the animated status (first ~40 chars of the question).
-            _topic = (prompt or "").strip().replace("\n", " ")[:40]
             _anim_state["label"] = _topic
-            def _hesc(x):
-                return (str(x).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'))
             try:
                 status_msg = await event.reply(
-                    f"🔍 در حال جستجو برای «<b>{_hesc(_topic)}</b>»",
+                    f"{_stage_text()}",
                     parse_mode="html",
                 )
             except Exception:
                 status_msg = None
-            # Animated dots — loops continuously until the final answer is ready.
+
             async def _animate_status():
-                _frames = [
-                    "", ".", "..", "...", "..", ".",
-                ]
+                _frames = ["", ".", "..", "...", "..", "."]
                 _i = 0
                 while True:
                     try:
                         if status_msg is not None and not _anim_state["done"]:
-                            _lbl = _anim_state["label"] or _topic
                             _dots = _frames[_i % len(_frames)]
                             await status_msg.edit(
-                                f"🔍 در حال جستجو برای «<b>{_hesc(_lbl)}</b>» {_dots}",
+                                f"{_stage_text()} {_dots}",
                                 parse_mode="html",
                             )
                     except Exception:
@@ -2136,8 +2146,7 @@ def register(client, owner_id: int | None = None) -> None:
 
             _anim_task = asyncio.create_task(_animate_status())
             try:
-                # Translate to a clean English query first (short timeout) so the
-                # status can show it and English engines get a good query.
+                # Translate to a clean English query first (short timeout).
                 _en_q = None
                 try:
                     _en_q = await _to_english_query(prompt)
@@ -2146,9 +2155,33 @@ def register(client, owner_id: int | None = None) -> None:
                 if _en_q:
                     _anim_state["label"] = _en_q
                 web_text = await _web_search(prompt, english_query=_en_q)
+                # Stage 2: collecting/curating sources.
+                _anim_state["stage"] = "collect"
+                await asyncio.sleep(0.6)
             except Exception as _wse:
                 print(f"[AI-web] search block error: {_wse}")
                 web_text = web_text or ""
+
+        # If no web search was needed, still show an animated 'thinking' status.
+        if status_msg is None:
+            try:
+                _anim_state["stage"] = "analyze"
+                status_msg = await event.reply(f"{_stage_text()}", parse_mode="html")
+                async def _animate_think():
+                    _frames = ["", ".", "..", "...", "..", "."]
+                    _i = 0
+                    while True:
+                        try:
+                            if status_msg is not None and not _anim_state["done"]:
+                                _dots = _frames[_i % len(_frames)]
+                                await status_msg.edit(f"{_stage_text()} {_dots}", parse_mode="html")
+                        except Exception:
+                            pass
+                        _i += 1
+                        await asyncio.sleep(0.45)
+                _anim_task = asyncio.create_task(_animate_think())
+            except Exception:
+                status_msg = None
 
         # Memory is isolated per account, even when multiple accounts share a chat.
         chat_id = event.chat_id
@@ -2225,15 +2258,26 @@ def register(client, owner_id: int | None = None) -> None:
                 f"User Question: {prompt}{_target_block}{context_text}{_lang_lock}"
             )
 
+        # Stage 3: analyzing / writing the answer.
+        _anim_state["stage"] = "analyze"
         if status_msg is None:
-            status_msg = await event.reply("🤔 در حال فکرم...")
-        # Keep the search animation looping while the AI thinks.
+            try:
+                status_msg = await event.reply(f"{_stage_text()}", parse_mode="html")
+            except Exception:
+                status_msg = None
+        # Keep the animation looping while the AI thinks.
         if _anim_task is not None and not _anim_task.done():
             try:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.4)
             except Exception:
                 pass
-        response = await get_ai_response(full_prompt, lang_source=prompt)
+        try:
+            response = await get_ai_response(full_prompt, lang_source=prompt)
+        except Exception as _gae:
+            print(f"[AI] get_ai_response failed: {type(_gae).__name__}: {_gae}")
+            response = "❌ متاسفانه در حال حاضر مشکلی در تولید پاسخ پیش آمد. چند لحظه بعد دوباره امتحان کن."
+        if not response or not str(response).strip():
+            response = "❌ پاسخی دریافت نشد. دوباره تلاش کن."
         # Stop the animation now that we have the final answer.
         _anim_state["done"] = True
         if _anim_task is not None:
@@ -2277,13 +2321,27 @@ def register(client, owner_id: int | None = None) -> None:
                 except Exception:
                     pass
         else:
-            try:
-                final_msg = await status_msg.edit(styled)
-            except Exception:
+            # Always deliver the answer. Try to edit the status message; if that
+            # fails, send a brand-new message so the user never sees a stuck
+            # 'searching...' status.
+            _delivered = False
+            if status_msg is not None:
+                try:
+                    final_msg = await status_msg.edit(styled)
+                    _delivered = True
+                except Exception as _e1:
+                    print(f"[AI] status edit failed: {_e1}")
+            if not _delivered:
                 try:
                     final_msg = await event.reply(styled)
-                except Exception as _e:
-                    print(f"[AI] reply failed: {_e}")
+                    _delivered = True
+                except Exception as _e2:
+                    print(f"[AI] reply failed: {_e2}")
+            if not _delivered:
+                try:
+                    final_msg = await client.send_message(event.chat_id, styled)
+                except Exception as _e3:
+                    print(f"[AI] send_message failed: {_e3}")
 
         # Mark the sent message so we can detect "user replied to جیزس"
         try:
