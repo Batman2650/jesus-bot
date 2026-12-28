@@ -1241,7 +1241,7 @@ async def _to_english_query(query: str) -> str | None:
     return None
 
 
-async def _web_search(query: str, status_update=None) -> str:
+async def _web_search(query: str, status_update=None, english_query: str | None = None) -> str:
     """Parallel multi-source research: DDG + Wikipedia + TGJU/FX/weather + YouTube."""
     s = await _get_session()
     proxy = getattr(s, "_magnum_proxy", None)
@@ -1345,14 +1345,16 @@ async def _web_search(query: str, status_update=None) -> str:
         _eng_q = f"latest {_tech_hit} model 2026" if _wants_model else f"{_tech_hit} latest version 2026"
         jobs.append(asyncio.create_task(_ddg_snippets(_eng_q, proxy)))
         jobs.append(asyncio.create_task(_bing_snippets(_eng_q, proxy)))
-    # General translation: convert ANY Persian question into an English query
-    # and search English engines (far better coverage for current info).
+    # English search: use the pre-translated query when given, else translate.
     if not _eng_q:
-        try:
-            _en = await _to_english_query(query)
-        except Exception:
-            _en = None
+        _en = english_query
+        if not _en:
+            try:
+                _en = await _to_english_query(query)
+            except Exception:
+                _en = None
         if _en:
+            _eng_q = _en
             jobs.append(asyncio.create_task(_ddg_snippets(_en, proxy)))
             jobs.append(asyncio.create_task(_bing_snippets(_en, proxy)))
             jobs.append(asyncio.create_task(_google_snippets(_en, proxy)))
@@ -2097,59 +2099,56 @@ def register(client, owner_id: int | None = None) -> None:
 
         web_text = ""
         status_msg = None
-        _anim_stop = None
+        _anim_task = None
+        _anim_state = {"label": "", "done": False}
         if _needs_web(prompt):
             # Short topic label for the animated status (first ~40 chars of the question).
             _topic = (prompt or "").strip().replace("\n", " ")[:40]
+            _anim_state["label"] = _topic
+            def _hesc(x):
+                return (str(x).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'))
             try:
-                status_msg = await event.reply(f"🔍 در حال جستجو برای «{_topic}»")
+                status_msg = await event.reply(
+                    f"🔍 در حال جستجو برای «<b>{_hesc(_topic)}</b>»",
+                    parse_mode="html",
+                )
             except Exception:
                 status_msg = None
-            # Animated dots so the user sees live progress (fast 0.45s cadence).
-            _frames = [
-                f"🔍 در حال جستجو برای «{_topic}»",
-                f"🔍 در حال جستجو برای «{_topic}» .",
-                f"🔍 در حال جستجو برای «{_topic}» ..",
-                f"🔍 در حال جستجو برای «{_topic}» ...",
-                f"🔍 در حال جستجو برای «{_topic}» ..",
-                f"🔍 در حال جستجو برای «{_topic}» .",
-            ]
-            _anim_ticks = {"n": 0}
-
+            # Animated dots — loops continuously until the final answer is ready.
             async def _animate_status():
+                _frames = [
+                    "", ".", "..", "...", "..", ".",
+                ]
                 _i = 0
                 while True:
                     try:
-                        if status_msg is not None:
-                            await status_msg.edit(_frames[_i % len(_frames)])
-                            _anim_ticks["n"] = _i + 1
+                        if status_msg is not None and not _anim_state["done"]:
+                            _lbl = _anim_state["label"] or _topic
+                            _dots = _frames[_i % len(_frames)]
+                            await status_msg.edit(
+                                f"🔍 در حال جستجو برای «<b>{_hesc(_lbl)}</b>» {_dots}",
+                                parse_mode="html",
+                            )
                     except Exception:
                         pass
                     _i += 1
                     await asyncio.sleep(0.45)
 
             _anim_task = asyncio.create_task(_animate_status())
-            _t_start = time.time()
             try:
-                web_text = await _web_search(prompt)
-            finally:
-                # Make sure the animation was visible for at least a moment.
-                _elapsed = time.time() - _t_start
-                if _elapsed < 1.0:
-                    try:
-                        await asyncio.sleep(1.0 - _elapsed)
-                    except Exception:
-                        pass
-                _anim_task.cancel()
+                # Translate to a clean English query first (short timeout) so the
+                # status can show it and English engines get a good query.
+                _en_q = None
                 try:
-                    await _anim_task
+                    _en_q = await _to_english_query(prompt)
                 except Exception:
-                    pass
-            if status_msg is not None:
-                try:
-                    await status_msg.edit(f"✅ جستجو تمام شد برای «{_topic}» — دارم جواب می‌دم...")
-                except Exception:
-                    pass
+                    _en_q = None
+                if _en_q:
+                    _anim_state["label"] = _en_q
+                web_text = await _web_search(prompt, english_query=_en_q)
+            except Exception as _wse:
+                print(f"[AI-web] search block error: {_wse}")
+                web_text = web_text or ""
 
         # Memory is isolated per account, even when multiple accounts share a chat.
         chat_id = event.chat_id
@@ -2228,7 +2227,21 @@ def register(client, owner_id: int | None = None) -> None:
 
         if status_msg is None:
             status_msg = await event.reply("🤔 در حال فکرم...")
+        # Keep the search animation looping while the AI thinks.
+        if _anim_task is not None and not _anim_task.done():
+            try:
+                await asyncio.sleep(0.5)
+            except Exception:
+                pass
         response = await get_ai_response(full_prompt, lang_source=prompt)
+        # Stop the animation now that we have the final answer.
+        _anim_state["done"] = True
+        if _anim_task is not None:
+            _anim_task.cancel()
+            try:
+                await _anim_task
+            except BaseException:
+                pass
         if len(response) > 4000:
             response = response[:4000] + "..."
 
