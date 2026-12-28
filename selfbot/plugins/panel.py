@@ -95,16 +95,27 @@ def register(client) -> None:
     async def _panel_bot_username() -> str:
         """Management bot (@SelfJesusBot) that answers the `panel` inline query.
 
-        Resolve the REAL username of BOT_TOKEN via getMe so it can never drift
-        from PANEL_BOT_USERNAME. Fall back to PANEL_BOT_USERNAME.
+        IMPORTANT: The panel MUST always open via the main management bot
+        (@SelfJesusBot, resolved from BOT_TOKEN). It must NEVER be routed to
+        the premium helper bot (@helperJesusSelfBot), which exists only for
+        premium-emoji inline resends.
         """
+        _prem = "helperjesusSelfBot"
+        try:
+            from bot.premium_emoji import prem_user as _pu
+            _prem = (_pu() or "").strip().lstrip("@").lower() or _prem.lower()
+        except Exception:
+            _prem = "helperjesusselfbot"
         try:
             real = await _resolve_bot_username_async()
-            if real:
+            if real and real.strip().lstrip("@").lower() != _prem:
                 return real
         except Exception as exc:
             print(f"[PANEL] resolving bot username failed: {exc}")
         name = (os.getenv("PANEL_BOT_USERNAME", "SelfJesusBot") or "SelfJesusBot").strip().lstrip("@")
+        # Guard: never fall back to the premium helper bot.
+        if not name or name.lower() == _prem:
+            return "SelfJesusBot"
         return name or "SelfJesusBot"
 
     async def _direct_send_panel_async(chat_ids) -> bool:

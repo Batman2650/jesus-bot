@@ -132,43 +132,16 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
     @dp2.inline_query()
     async def _on_premium_inline(query: InlineQuery) -> None:
         q = (query.query or "").strip()
-        # Panel: build and answer directly here (fast, no bot.main import)
-        # so Telegram never times out waiting for the inline answer.
+        # The premium helper bot NEVER serves the panel — the panel must always
+        # open via the main management bot (@SelfJesusBot). If the user queried
+        # `panel`/`پنل` here by mistake, return an empty list so no wrong panel
+        # is shown from the helper bot.
         if q in ("panel", "پنل"):
             try:
-                import hashlib as _hl
-                from aiogram.types import (
-                    InlineQueryResultArticle as _IQRA,
-                    InputTextMessageContent as _ITMC,
-                )
-                from bot.panel_sender import build_landing as _bl
-                _uid = int(query.from_user.id)
-                # ALWAYS the full-premium variant (<tg-emoji> tags in HTML).
-                # No plain fallback: the user wants the panel fully premium.
-                _text, _kb = _bl(_uid, plain=False)
-                _res = _IQRA(
-                    id=_hl.md5(_text.encode("utf-8", "ignore")).hexdigest(),
-                    title="پنل کنترل 𝑱𝑬𝑺𝑼𝑺 𝑺𝑬𝑳𝑭",
-                    description="برای ارسال پنل کلیک کنید",
-                    input_message_content=_ITMC(message_text=_text, parse_mode="HTML"),
-                    reply_markup=_kb,
-                )
-                try:
-                    await query.answer([_res], cache_time=0, is_personal=True)
-                except Exception as _prem_err:
-                    log.warning("[premium-panel] premium inline answer failed: %s", _prem_err)
-                    try:
-                        await query.answer([], cache_time=0, is_personal=True)
-                    except Exception:
-                        pass
-                return
-            except Exception as exc:  # noqa: BLE001
-                log.warning("[premium-panel] direct inline build failed: %s", exc)
-                try:
-                    await query.answer([], cache_time=0, is_personal=True)
-                except Exception:
-                    pass
-                return
+                await query.answer([], cache_time=0, is_personal=True)
+            except Exception:
+                pass
+            return
         # Delegate secure-chat inline results to the management bot's
         # handler so we don't duplicate the logic here.
         if q.startswith("secure:"):
