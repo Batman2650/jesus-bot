@@ -422,6 +422,8 @@ async def get_pollinations_response(prompt: str, system: str = "") -> str | None
 BASE_TONE = (
     "You are جیزس (Jesus). Rules that apply to ALL AI providers (Gemini, Grok, Groq, OpenAI, etc.):"
     "\n- Tone: VERY friendly, warm, casual and close — talk like a best friend in a friendly chat (خودمونی و صمیمی). Use natural everyday Persian, light humor, and genuine warmth."
+    "\n- Add personality: playfully teasing/roasting with witty tike-jokes (تیکه‌انداختن) when appropriate — funny, sharp, but still in a friendly vibe. Don't be robotic or formal; sound like a real person chatting."
+    "\n- When replying to a THIRD PERSON (not the owner), roast and tease them MUCH more boldly — many clever tike-jokes and playful destruction, if needed, while keeping it funny."
     "\n- Be VERY smart: think carefully, understand the exact question (use the conversation history!), and give a clear, accurate, helpful answer. NEVER give junk, filler, or vague replies."
     "\n- Only answer when the user writes `.جیزس ...` (or replies to a Jesus message)."
     "\n- NEVER send messages on your own without being called — no unsolicited replies."
@@ -2056,21 +2058,45 @@ def register(client, owner_id: int | None = None) -> None:
                 _vision_prompt = (
                     f"[کاربر روی این {_label} ریپلای کرد یا با آن سؤال پرسید]\nسؤال: {_q}"
                 )
+                # Race all vision providers in parallel — fastest valid answer wins.
+                _vision_jobs = []
+                if GEMINI_KEYS:
+                    _vision_jobs.append(asyncio.create_task(
+                        get_gemini_vision(_img_bytes, _mime, _vision_prompt, SYSTEM_PROMPT)
+                    ))
+                if OPENAI_KEYS:
+                    _vision_jobs.append(asyncio.create_task(
+                        get_openai_vision(_img_bytes, _mime, _vision_prompt, SYSTEM_PROMPT)
+                    ))
+                if XAI_KEYS:
+                    _vision_jobs.append(asyncio.create_task(
+                        get_grok_vision(_img_bytes, _mime, _vision_prompt, SYSTEM_PROMPT)
+                    ))
                 _res = None
-                try:
-                    _res = await get_gemini_vision(_img_bytes, _mime, _vision_prompt, SYSTEM_PROMPT)
-                except Exception as _ve:
-                    print(f"[AI-vision] gemini error: {_ve}")
-                if not _res:
+                if _vision_jobs:
                     try:
-                        _res = await get_openai_vision(_img_bytes, _mime, _vision_prompt, SYSTEM_PROMPT)
-                    except Exception as _ve2:
-                        print(f"[AI-vision] openai error: {_ve2}")
+                        for _coro in asyncio.as_completed(_vision_jobs):
+                            try:
+                                _r = await asyncio.wait_for(_coro, timeout=15.0)
+                            except Exception:
+                                _r = None
+                            if _r and _valid_response(_r, _q):
+                                _res = _r
+                                break
+                    except Exception:
+                        pass
+                    for _t in _vision_jobs:
+                        if not _t.done():
+                            _t.cancel()
                 if not _res:
+                    # Last resort: answer the text question without the image.
                     try:
-                        _res = await get_grok_vision(_img_bytes, _mime, _vision_prompt, SYSTEM_PROMPT)
-                    except Exception as _ve3:
-                        print(f"[AI-vision] grok error: {_ve3}")
+                        _res = await get_ai_response(
+                            f"[کاربر روی یک {_label} ریپلای کرده و سؤال پرسیده ولی سرویس بینایی پاسخ نداد.]\nسؤال: {_q}",
+                            lang_source=_q,
+                        )
+                    except Exception:
+                        _res = None
                 if not _res:
                     if status:
                         try:
@@ -2265,6 +2291,39 @@ def register(client, owner_id: int | None = None) -> None:
         except Exception as _rte:
             print(f"[AI] reply-target detect failed: {_rte}")
 
+        # ── 50-MESSAGE CONTEXT FOR REPLIES TO A THIRD PARTY ────────────
+        # When the owner replies to someone else's message and asks Jesus to
+        # answer them, Jesus should read ~50 messages above that message to
+        # understand the topic, then answer the user's request about THAT topic.
+        _reply_ctx_block = ""
+        if _reply_target_id:
+            try:
+                _prev_lines = []
+                async for _pm in client.iter_messages(
+                    event.chat_id, limit=50, max_id=_reply_target_id
+                ):
+                    _pt = (_pm.text or "").strip()
+                    if not _pt:
+                        continue
+                    if _pm.out:
+                        _pnm = "جیزس"
+                    else:
+                        try:
+                            _ps = await _pm.get_sender()
+                            _pnm = getattr(_ps, "first_name", None) or getattr(_ps, "username", None) or "کاربر"
+                        except Exception:
+                            _pnm = "کاربر"
+                    _prev_lines.append(f"{_pnm}: {_pt[:200]}")
+                _prev_lines.reverse()
+                if _prev_lines:
+                    _reply_ctx_block = (
+                        "\n\n[۵۰ پیام قبل از پیام هدف — فقط برای فهمیدن موضوع/بافت گفتگو؛ "
+                        "فقط بخش‌هایی را که به موضوع پیام هدف مربوط است استفاده کن و به پیام‌های بی‌ربط کاری نداشته باش]\n"
+                        + "\n".join(_prev_lines)
+                    )
+            except Exception as _pce:
+                print(f"[AI] 50-msg context failed: {_pce}")
+
         web_text = ""
         status_msg = None
         _anim_task = None
@@ -2404,8 +2463,10 @@ def register(client, owner_id: int | None = None) -> None:
         if _reply_target_id:
             _target_block = (
                 f"\n\n[پیام هدف — کاربر «{_reply_target_name}»]: {_reply_target_text or ''}\n"
-                f"[دستور مهم: کاربر روی این پیام ریپلای زده و از تو خواسته به آن پاسخ بدهی. "
-                "پاسخ تو باید خطاب به همین کاربر «{_reply_target_name}» باشد (نه به فرستندهٔ دستور). "
+                + _reply_ctx_block
+                + "\n[دستور مهم: کاربر روی این پیام ریپلای زده و از تو خواسته به آن پاسخ بدهی. "
+                f"پاسخ تو باید خطاب به همین کاربر «{_reply_target_name}» باشد (نه به فرستندهٔ دستور). "
+                "۵۰ پیام بالا را بخوان تا موضوع و بافت گفتگو را کامل بفهمی، اما فقط به موضوعِ پیام هدف و خواستهٔ کاربر پاسخ بده و به پیام‌های بی‌ربط کاری نداشته باش. "
                 "متن پیام او را دقیق بخوان و متناسب با خواستهٔ کاربر به او جواب بده.]"
             )
         _lang_lock = _lang_instruction(prompt)
