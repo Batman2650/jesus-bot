@@ -2162,26 +2162,9 @@ def register(client, owner_id: int | None = None) -> None:
                 print(f"[AI-web] search block error: {_wse}")
                 web_text = web_text or ""
 
-        # If no web search was needed, still show an animated 'thinking' status.
-        if status_msg is None:
-            try:
-                _anim_state["stage"] = "analyze"
-                status_msg = await event.reply(f"{_stage_text()}", parse_mode="html")
-                async def _animate_think():
-                    _frames = ["", ".", "..", "...", "..", "."]
-                    _i = 0
-                    while True:
-                        try:
-                            if status_msg is not None and not _anim_state["done"]:
-                                _dots = _frames[_i % len(_frames)]
-                                await status_msg.edit(f"{_stage_text()} {_dots}", parse_mode="html")
-                        except Exception:
-                            pass
-                        _i += 1
-                        await asyncio.sleep(0.45)
-                _anim_task = asyncio.create_task(_animate_think())
-            except Exception:
-                status_msg = None
+        # NOTE: For normal chat/greetings that do NOT need web search, we show
+        # NO status/animation at all — the answer is delivered directly.
+        _web_used = bool(_needs_web(prompt))
 
         # Memory is isolated per account, even when multiple accounts share a chat.
         chat_id = event.chat_id
@@ -2258,19 +2241,20 @@ def register(client, owner_id: int | None = None) -> None:
                 f"User Question: {prompt}{_target_block}{context_text}{_lang_lock}"
             )
 
-        # Stage 3: analyzing / writing the answer.
-        _anim_state["stage"] = "analyze"
-        if status_msg is None:
-            try:
-                status_msg = await event.reply(f"{_stage_text()}", parse_mode="html")
-            except Exception:
-                status_msg = None
-        # Keep the animation looping while the AI thinks.
-        if _anim_task is not None and not _anim_task.done():
-            try:
-                await asyncio.sleep(0.4)
-            except Exception:
-                pass
+        # Stage 3: analyzing / writing the answer (only when a web search ran).
+        if _web_used:
+            _anim_state["stage"] = "analyze"
+            if status_msg is None:
+                try:
+                    status_msg = await event.reply(f"{_stage_text()}", parse_mode="html")
+                except Exception:
+                    status_msg = None
+            # Keep the animation looping while the AI thinks.
+            if _anim_task is not None and not _anim_task.done():
+                try:
+                    await asyncio.sleep(0.4)
+                except Exception:
+                    pass
         try:
             response = await get_ai_response(full_prompt, lang_source=prompt)
         except Exception as _gae:
