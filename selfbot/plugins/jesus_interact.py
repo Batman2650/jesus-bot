@@ -47,6 +47,7 @@ INTERACT_SYSTEM = (
     "You are جیزس (Jesus), an AI assistant in a Telegram chat. Answer accurately, clearly and respectfully."
     "\n"
     + BASE_TONE
+    + _jai.BOT_KNOWLEDGE
 )
 
 
@@ -335,7 +336,7 @@ async def _summarize_chat(client, event, st, text=""):
             "موضوعات اصلی، تصمیم‌ها و نکات مهم. از جزئیات بی‌اهمیت و اسم‌بردن‌های تکراری پرهیز کن. "
             "فقط خلاصه را بنویس، بدون مقدمه و بدون لینک."
         )
-        resp = await _jai.get_ai_response(prompt, system=_build_system(st))
+        resp = await _jai.get_ai_response(prompt, system=_build_system(st), lang_source=text)
         if not resp or resp.startswith("❌"):
             resp = "نتونستم خلاصه رو بسازم."
         await _say(client, st.get("owner_id"), event.chat_id, resp.strip()[:1200])
@@ -502,7 +503,7 @@ async def _fight_first_attack(client, event, st, owner_text):
                 prompt += "\n\n[یادداشت‌های دائمی صاحب سلف — رعایت کن]\n" + "\n".join(f"• {n['text']}" for n in _notes[:50])
         except Exception:
             pass
-        resp = await _jai.get_ai_response(prompt, system=_build_system(st))
+        resp = await _jai.get_ai_response(prompt, system=_build_system(st), lang_source=owner_text)
         if not resp or resp.startswith("❌"):
             return
         resp = _sign(resp.strip()[:900])

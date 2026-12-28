@@ -438,11 +438,155 @@ BASE_TONE = (
 )
 
 
+BOT_KNOWLEDGE = (
+    "\n[شناخت کامل ربات JESUS SELF — اگر کاربر دربارهٔ خود ربات/امکانات/راهنما پرسید، دقیق و کامل راهنمایی کن]"
+    "\n- نام ربات: JESUS SELF (جیزس سلف) — ربات ساخت سلف‌بات تلگرام."
+    "\n- نحوهٔ ساخت سلف‌بات: /start ← دکمهٔ «✨ ساخت سلف» ← وارد کردن شمارهٔ تلفن ← کد تایید تلگرام ← سلف‌بات ساخته و لاگین می‌شود."
+    "\n- بخش‌ها و امکانات اصلی پنل: «هوش مصنوعی (جیزس)»، «تعامل جیزس با دیگران»، «تولید عکس»، «دیده‌بان وب»، «ماشین‌حساب»، «ترجمه»، «منشی (معمولی و هوشمند)»، «نگهبان چت»، «ایموجی پریمیوم»، «چت امن»، «دشمنان»، «پخش مدیا در کال»، «پینگ»، «یخچال میویی»، «ماهیگیری»، «شخصی‌سازی پروفایل»."
+    "\n- دستورات مهم جیزس: `.جیزس <سؤال>` (پرسش از هوش مصنوعی)، `.جیزس تعامل` (روشن کردن بخش تعامل در چت)، `.جیزس خاموش شو`، `.جیزس وضعیت`، `.جیزس مدت <ساعت>`، `.جیزس یادت باشه <متن>` (یادداشت دائمی)، `.یادداشت جیزس`، `.حذف یادداشت جیزس <شماره>`، `.شخصیت جیزس`."
+    "\n- جیزس می‌تواند عکس، استیکر، گیف، ویدیو و ویس را بخواند (ویس به متن تبدیل می‌شود)."
+    "\n- حافظهٔ جیزس: مکالمهٔ هر شخص تا ۱ ساعت در دیتابیس ذخیره می‌شود و در پاسخ‌های بعدی استفاده می‌شود."
+    "\n- بخش تعامل: فقط به کسانی جواب می‌دهد که دستور `.جیزس تعامل` را بزنند یا روی پیام‌های جیزس ریپلای کنند؛ اگر مالک روی پیام شخص سوم ریپلای کند، جیزس وارد مکالمه می‌شود و ادامه می‌دهد."
+    "\n- دیده‌بان وب: `.دیده بان <موضوع>` — تحقیق زنده در وب و پاسخ فارسی."
+    "\n- تولید عکس: `.تولید عکس <پرامپت>` — ساخت تصویر با هوش مصنوعی."
+    "\n- ترجمه: `.ترجمه <متن>` یا ریپلای + `.ترجمه`."
+    "\n- ماشین‌حساب: هر عبارت ریاضی مثل `5+3` خودکار حل می‌شود."
+    "\n- پخش مدیا: روی فایل صوتی/ویدیو ریپلای کن و `.پخش اهنگ` یا `.پخش ویدیو` بزن؛ `.توقف پخش` برای قطع."
+    "\n- یخچال میویی: `.تنظیم زمان یخچال <دقیقه:ثانیه>`، `.یخچال روشن` / `.یخچال خاموش`."
+    "\n- پینگ: `.پینگ` یا `.ping`."
+    "\n- دشمنان: `.تنظیم دشمن` (با ریپلای یا @username)، `.افزودن فحش <متن>`، `.اضافه کردن پک 1`، `.حذف دشمن`."
+    "\n- منشی: `.تنظیم متن منشی <متن>`، `.منشی روشن/خاموش`، `.تنظیم شخصیت منشی <شخصیت>`، `.منشی هوشمند روشن/خاموش`."
+    "\n- اگر کاربر پرسید «چیکار می‌تونی بکنی / راهنما / امکانات چیه»، همین‌ها را دوستانه و خلاصه توضیح بده."
+)
+
+
 SYSTEM_PROMPT = (
     "You are جیزس (Jesus), an AI assistant on Telegram. "
     "Answer accurately, helpfully, and in clean Persian. "
     + BASE_TONE
+    + BOT_KNOWLEDGE
 )
+
+
+# ── Language / response-quality helpers ─────────────────────────────
+# Reject answers that leak the system prompt, are gibberish, or are in the
+# wrong script (the root cause of replies like «من آماده‌ام ... .جیزس بنویس»
+# and mixed Tamil/Malayalam/Italian garbage).
+_SCRIPT_RANGES = {
+    'persian': (0x0600, 0x06FF),
+    'arabic_ext': (0x0750, 0x077F),
+    'latin': (0x0041, 0x024F),
+    'cyrillic': (0x0400, 0x04FF),
+    'greek': (0x0370, 0x03FF),
+    'hebrew': (0x0590, 0x05FF),
+    'devanagari': (0x0900, 0x097F),
+    'tamil': (0x0B80, 0x0BFF),
+    'malayalam': (0x0D00, 0x0D7F),
+    'thai': (0x0E00, 0x0E7F),
+    'cjk': (0x4E00, 0x9FFF),
+    'kana': (0x3040, 0x30FF),
+    'hangul': (0xAC00, 0xD7AF),
+}
+
+
+def _count_script(text: str) -> dict:
+    out = {k: 0 for k in _SCRIPT_RANGES}
+    for ch in (text or ''):
+        o = ord(ch)
+        for k, (lo, hi) in _SCRIPT_RANGES.items():
+            if lo <= o <= hi:
+                out[k] += 1
+                break
+    return out
+
+
+def _detect_lang(text: str) -> str:
+    """Return a coarse language code based on the dominant script."""
+    c = _count_script(text)
+    total = sum(c.values()) or 1
+    if c['persian'] + c['arabic_ext'] > 0 and (c['persian'] + c['arabic_ext']) / total >= 0.35:
+        return 'fa'
+    if c['cyrillic'] / total >= 0.35:
+        return 'ru'
+    if c['latin'] / total >= 0.35:
+        return 'en'
+    if c['greek'] / total >= 0.35:
+        return 'el'
+    if c['hebrew'] / total >= 0.35:
+        return 'he'
+    if c['devanagari'] / total >= 0.35:
+        return 'hi'
+    if c['cjk'] / total >= 0.35 or c['kana'] / total >= 0.35:
+        return 'zh'
+    if c['hangul'] / total >= 0.35:
+        return 'ko'
+    if c['thai'] / total >= 0.35:
+        return 'th'
+    return 'unknown'
+
+
+_LANG_NAMES = {
+    'fa': 'فارسی', 'en': 'English', 'ru': 'русский', 'el': 'ελληνικά',
+    'he': 'עברית', 'hi': 'हिन्दी', 'zh': '中文', 'ko': '한국어', 'th': 'ไทย',
+}
+
+
+# Phrases that indicate the model is echoing its own instructions instead of answering.
+_PROMPT_ECHO_CUES = (
+    '.جیزس', 'جیزس ...', 'دستورات کوتاه', 'STATUS ACTIVE', 'من آماده‌ام',
+    'آماده‌ام:', 'در خدمتی‌ام', 'بنویس تا من اجرا شوم', 'فقط وقتی که',
+    'سیستم پرامپت', 'system prompt', 'You are جیزس', 'Rules that apply',
+    'پاسخ‌دهی به سوالات مختلف', 'برای شروع کار، لطفاً دستور',
+    'من گوش می‌دم', 'بدون .جیزس', 'چطور کار می‌کنه',
+)
+
+
+def _valid_response(resp: str, user_prompt: str) -> bool:
+    """Return True only if the model answer is a real, on-language reply."""
+    if not resp:
+        return False
+    s = resp.strip()
+    if len(s) < 2:
+        return False
+    low = s.lower()
+    # Reject prompt-echo / self-description junk.
+    for cue in _PROMPT_ECHO_CUES:
+        if cue.lower() in low:
+            return False
+    # Reject if the answer is dominated by a script that doesn't match the user.
+    ul = _detect_lang(user_prompt)
+    rl = _detect_lang(s)
+    if ul in ('fa', 'ru', 'el', 'he', 'hi', 'zh', 'ko', 'th') and rl != 'unknown' and rl != ul:
+        # Allow some Latin (URLs/names) but not dominant foreign scripts.
+        rc = _count_script(s)
+        total = sum(rc.values()) or 1
+        foreign = 0
+        for k in ('tamil', 'malayalam', 'thai', 'cjk', 'kana', 'hangul', 'devanagari', 'cyrillic', 'greek', 'hebrew'):
+            if k == {'fa': 'persian', 'ru': 'cyrillic', 'el': 'greek', 'he': 'hebrew', 'hi': 'devanagari', 'zh': 'cjk', 'ko': 'hangul', 'th': 'thai'}.get(ul):
+                continue
+            foreign += rc[k]
+        if foreign / total >= 0.15:
+            return False
+    # Reject repetitive garbage (same short token repeated many times).
+    toks = s.split()
+    if len(toks) >= 6:
+        uniq = len(set(toks))
+        if uniq / len(toks) < 0.2:
+            return False
+    return True
+
+
+def _lang_instruction(user_prompt: str) -> str:
+    """Build a strict instruction forcing the model to answer in the user's language."""
+    ul = _detect_lang(user_prompt)
+    name = _LANG_NAMES.get(ul)
+    if not name:
+        return ''
+    return (
+        f"\n\n[LANGUAGE LOCK — CRITICAL]\n"
+        f"The user's message is in {name}. You MUST write your ENTIRE answer in {name}. "
+        f"Do NOT switch language or script. Do NOT mix other languages. Do NOT output any other alphabet.\n"
+    )
 
 
 FOOTER = "\n\n🛡 Jesus Self"
@@ -912,6 +1056,77 @@ async def _bing_snippets(query: str, proxy) -> str | None:
     return out or None
 
 
+async def _mojeek_snippets(query: str, proxy) -> str | None:
+    """Mojeek — independent crawler, good coverage, no key."""
+    from urllib.parse import quote as _q
+    import re as _re
+    html = await _fetch("https://www.mojeek.com/search?q=" + _q(query), proxy, timeout=8)
+    if not html:
+        return None
+    items = _re.findall(r'<li class="r\d*".*?</li>', html, _re.S)
+    def _clean(x):
+        x = _re.sub(r'<[^>]+>', '', x)
+        return _re.sub(r'\s+', ' ', x).strip()
+    lines, srcs = [], []
+    for it in items[:8]:
+        m_t = _re.search(r'<a[^>]*href="(https?://[^"]+)"[^>]*>(.*?)</a>', it, _re.S)
+        if not m_t:
+            continue
+        url = m_t.group(1)
+        title = _clean(m_t.group(2))
+        m_s = _re.search(r'<p[^>]*>(.*?)</p>', it, _re.S)
+        sn = _clean(m_s.group(1)) if m_s else ''
+        if title or sn:
+            lines.append(f"- {title}: {sn}" if sn else f"- {title}")
+        if url.startswith('http') and url not in srcs:
+            srcs.append(url)
+    out = ''
+    if lines:
+        out += 'نتایج Mojeek:\n' + '\n'.join(lines)
+    if srcs:
+        out += '\nلینک منابع Mojeek (فقط از این‌ها استفاده کن):\n' + '\n'.join(srcs[:5])
+    return out or None
+
+
+async def _google_snippets(query: str, proxy) -> str | None:
+    """Google search results (basic HTML scrape) — broad coverage."""
+    from urllib.parse import quote as _q
+    import re as _re
+    html = await _fetch(
+        "https://www.google.com/search?hl=fa&num=10&q=" + _q(query), proxy, timeout=8
+    )
+    if not html:
+        return None
+    lines, srcs = [], []
+    try:
+        # Each result block in Google HTML
+        blocks = _re.findall(r'<div class="[^"]*g[^"]*".*?</div>', html, _re.S)
+        for b in blocks[:10]:
+            m_t = _re.search(r'<a[^>]*href="(https?://[^"]+)"[^>]*>(.*?)</a>', b, _re.S)
+            if not m_t:
+                continue
+            url = m_t.group(1)
+            title = _re.sub(r'<[^>]+>', '', m_t.group(2))
+            title = _re.sub(r'\s+', ' ', title).strip()
+            sn = ''
+            m_s = _re.search(r'<span[^>]*>(.*?)</span>', b, _re.S)
+            if m_s:
+                sn = _re.sub(r'<[^>]+>', '', m_s.group(1))
+                sn = _re.sub(r'\s+', ' ', sn).strip()
+            if title or sn:
+                lines.append(f"- {title}: {sn}" if sn else f"- {title}")
+            if url.startswith('http') and 'google.com' not in url and url not in srcs:
+                srcs.append(url)
+    except Exception:
+        pass
+    out = ''
+    if lines:
+        out += 'نتایج Google:\n' + '\n'.join(lines)
+    if srcs:
+        out += '\nلینک منابع Google (فقط از این‌ها استفاده کن):\n' + '\n'.join(srcs[:5])
+    return out or None
+
+
 async def _youtube_search(query: str, proxy) -> str | None:
     """Scrape YouTube results page for real video links/titles."""
     from urllib.parse import quote as _q
@@ -1053,6 +1268,8 @@ async def _web_search(query: str, status_update=None) -> str:
 
     jobs.append(asyncio.create_task(_ddg_snippets(query, proxy)))
     jobs.append(asyncio.create_task(_bing_snippets(query, proxy)))
+    jobs.append(asyncio.create_task(_mojeek_snippets(query, proxy)))
+    jobs.append(asyncio.create_task(_google_snippets(query, proxy)))
     # Deep-research extra queries for broader reputable sources (up to 10+).
     try:
         jobs.append(asyncio.create_task(_ddg_snippets(query + " site:arxiv.org", proxy)))
@@ -1136,12 +1353,15 @@ async def _web_search(query: str, status_update=None) -> str:
     return "\n\n".join(parts)[:4000]
 
 
-async def get_ai_response(prompt: str, system: str | None = None) -> str:
-    """Race all configured providers; first non-empty answer wins.
+async def get_ai_response(prompt: str, system: str | None = None, lang_source: str | None = None) -> str:
+    """Race all configured providers; first VALID answer wins.
 
     `system` overrides SYSTEM_PROMPT when given (used by smart secretary).
+    `lang_source` is the raw user text used to enforce language consistency
+    and reject prompt-echo / gibberish answers.
     """
     sys_prompt = system if system is not None else SYSTEM_PROMPT
+    _lang_src = lang_source if lang_source is not None else prompt
     providers = []
     if GEMINI_API_KEY:
         providers.append(("gemini", get_gemini_response))
@@ -1168,17 +1388,25 @@ async def get_ai_response(prompt: str, system: str | None = None) -> str:
             return None
 
     tasks = [asyncio.create_task(try_one(n, f)) for n, f in providers]
+    _last_invalid = None
     for coro in asyncio.as_completed(tasks):
         result = await coro
         if result:
-            for t in tasks:
-                if not t.done():
-                    t.cancel()
-            return result
-
+            if _valid_response(result, _lang_src):
+                for t in tasks:
+                    if not t.done():
+                        t.cancel()
+                return result
+            _last_invalid = result
+            print("[AI] rejected invalid/gibberish provider answer")
     res = await get_pollinations_response(prompt, sys_prompt)
-    if res:
+    if res and _valid_response(res, _lang_src):
         return res
+    if _last_invalid:
+        # Nothing valid came back — return the least-bad one only if it is
+        # reasonably long (avoid returning pure garbage).
+        if len((_last_invalid or '').strip()) > 20:
+            return _last_invalid
     _st = _LAST_HTTP_STATUS.get("status")
     _detail = f" (آخرین وضعیت HTTP: {_st})" if _st else ""
     return ("❌ متاسفانه در حال حاضر سرویس‌های هوش مصنوعی پاسخ ندادن. "
@@ -1651,6 +1879,31 @@ def register(client, owner_id: int | None = None) -> None:
         is_chat_question = any(k in prompt for k in context_keywords)
 
         context_text = ""
+        # Always include the last few chat messages so Jesus can understand
+        # follow-ups like «جواب سوالو بده» by seeing the recent conversation.
+        try:
+            _recent = await client.get_messages(event.chat_id, limit=6)
+            _rl = []
+            for _m in reversed(_recent):
+                _mt = (_m.text or "").strip()
+                if not _mt:
+                    continue
+                if _m.out:
+                    _nm = "جیزس"
+                else:
+                    try:
+                        _s = await _m.get_sender()
+                        _nm = getattr(_s, "first_name", None) or getattr(_s, "username", None) or "کاربر"
+                    except Exception:
+                        _nm = "کاربر"
+                _rl.append(f"{_nm}: {_mt[:200]}")
+            if _rl:
+                context_text += (
+                    "\n\n[پیام‌های اخیر همین چت — برای فهم ادامهٔ گفتگو]:\n"
+                    + "\n".join(_rl)
+                )
+        except Exception:
+            pass
 
         # ── REPLIED MESSAGE CONTEXT ────────────────────────────────
         # When the user replies to SOMEONE ELSE's message and writes
@@ -1779,18 +2032,45 @@ def register(client, owner_id: int | None = None) -> None:
 
         web_text = ""
         status_msg = None
+        _anim_stop = None
         if _needs_web(prompt):
+            # Short topic label for the animated status (first ~40 chars of the question).
+            _topic = (prompt or "").strip().replace("\n", " ")[:40]
             try:
-                status_msg = await event.reply("🤔 در حال فکرم... (تحقیق در چندین منبع)")
+                status_msg = await event.reply(f"🔍 در حال جستجو برای «{_topic}»")
             except Exception:
                 status_msg = None
-            async def _status_update(msg):
-                if status_msg is not None:
+            # Animated dots so the user sees live progress.
+            async def _animate_status():
+                _frames = [
+                    f"🔍 در حال جستجو برای «{_topic}»",
+                    f"🔍 در حال جستجو برای «{_topic}» .",
+                    f"🔍 در حال جستجو برای «{_topic}» ..",
+                    f"🔍 در حال جستجو برای «{_topic}» ...",
+                ]
+                _i = 0
+                while True:
                     try:
-                        await status_msg.edit(msg)
+                        if status_msg is not None:
+                            await status_msg.edit(_frames[_i % len(_frames)])
                     except Exception:
                         pass
-            web_text = await _web_search(prompt, status_update=_status_update)
+                    _i += 1
+                    await asyncio.sleep(0.8)
+            _anim_task = asyncio.create_task(_animate_status())
+            try:
+                web_text = await _web_search(prompt)
+            finally:
+                _anim_task.cancel()
+                try:
+                    await _anim_task
+                except Exception:
+                    pass
+            if status_msg is not None:
+                try:
+                    await status_msg.edit(f"✅ جستجو تمام شد برای «{_topic}» — دارم جواب می‌دم...")
+                except Exception:
+                    pass
 
         # Memory is isolated per account, even when multiple accounts share a chat.
         chat_id = event.chat_id
@@ -1849,6 +2129,7 @@ def register(client, owner_id: int | None = None) -> None:
                 "پاسخ تو باید خطاب به همین کاربر «{_reply_target_name}» باشد (نه به فرستندهٔ دستور). "
                 "متن پیام او را دقیق بخوان و متناسب با خواستهٔ کاربر به او جواب بده.]"
             )
+        _lang_lock = _lang_instruction(prompt)
         if web_text:
             full_prompt = (
                 f"{_persona_text}{date_prefix}{_notes_text}{memory_text}"
@@ -1858,14 +2139,17 @@ def register(client, owner_id: int | None = None) -> None:
                 "۲) برای سوالات «جدیدترین / آخرین / الان» (مثل نسخهٔ جدید یک محصول)، هرگز از حافظه جواب نده؛ فقط از نتایج وب استفاده کن.\n"
                 "۳) فقط URLهایی را بده که عیناً در نتایج بالا آمده‌اند؛ هرگز لینک نساز و حدس نزن.\n"
                 "۴) اگر چند منبع تناقض داشتن، معتبرترین رو انتخاب کن و کوتاه بگو.\n\n"
-                f"User Question: {prompt}{_target_block}{context_text}"
+                f"User Question: {prompt}{_target_block}{context_text}{_lang_lock}"
             )
         else:
-            full_prompt = f"{_persona_text}{date_prefix}{_notes_text}{memory_text}User Question: {prompt}{_target_block}{context_text}"
+            full_prompt = (
+                f"{_persona_text}{date_prefix}{_notes_text}{memory_text}"
+                f"User Question: {prompt}{_target_block}{context_text}{_lang_lock}"
+            )
 
         if status_msg is None:
             status_msg = await event.reply("🤔 در حال فکرم...")
-        response = await get_ai_response(full_prompt)
+        response = await get_ai_response(full_prompt, lang_source=prompt)
         if len(response) > 4000:
             response = response[:4000] + "..."
 
