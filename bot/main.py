@@ -1534,7 +1534,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                         import time as _t
                         _until_demo = _t.time() + 0  # not entering quiet yet, just arming
                         # Inform the user that Anti-Rip is armed (not yet silent).
-                        from bot.anti_rip import _tg_emoji as _tg
+                        from bot.anti_rip import _tg_emoji as _tg_ar
                         from datetime import datetime as _dt
                         import pytz as _pytz
                         _now = _dt.now(_pytz.timezone('Asia/Tehran'))
@@ -1547,22 +1547,22 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                             _sh = _mil
                         _txt = (
                             "╭──────────────────────────────╮\n"
-                            f"   {_tg('shield', '🛡')}  <b><i>Anti-Rip | مسلح شد</i></b>  {_tg('shield', '🛡')}\n"
+                            f"   {_tg_ar('shield', '🛡')}  <b><i>Anti-Rip | مسلح شد</i></b>  {_tg_ar('shield', '🛡')}\n"
                             "╰──────────────────────────────╯\n\n"
                             "<blockquote>"
-                            f"{_tg('check', '✅')} <b>سیستم ضد ریپ با موفقیت روشن شد.</b>\n\n"
-                            f"{_tg('clock', '⏱')} <b>زمان فعال‌سازی:</b> <code>{_clk}</code>\n"
-                            f"{_tg('calendar', '📅')} <b>تاریخ:</b> شمسی <code>{_sh}</code> | میلادی <code>{_mil}</code>\n\n"
-                            f"{_tg('lock', '🔒')} <b>وضعیت:</b> در حالت آماده‌باش.\n"
+                            f"{_tg_ar('check', '✅')} <b>سیستم ضد ریپ با موفقیت روشن شد.</b>\n\n"
+                            f"{_tg_ar('clock', '⏱')} <b>زمان فعال‌سازی:</b> <code>{_clk}</code>\n"
+                            f"{_tg_ar('calendar', '📅')} <b>تاریخ:</b> شمسی <code>{_sh}</code> | میلادی <code>{_mil}</code>\n\n"
+                            f"{_tg_ar('lock', '🔒')} <b>وضعیت:</b> در حالت آماده‌باش.\n"
                             "اگر تلگرام سیگنال خطر (FloodWait/PeerFlood پشت‌سرهم) بدهد، "
                             "سلف‌بات به‌طور خودکار وارد حالت سایلنت می‌شود و همه‌ی فرایندها "
                             "موقتاً متوقف می‌شوند.\n\n"
-                            f"{_tg('unlock', '🔓')} <b>مدت سکوت:</b> تطبیقی بین <b>۵ تا ۶۰ دقیقه</b> بر اساس سطح خطر.\n"
-                            f"{_tg('clock', '⏱')} <b>زمان رفع محدودیت:</b> هنگام فعال شدن سایلنت در همین چت اعلام می‌شود.\n"
+                            f"{_tg_ar('unlock', '🔓')} <b>مدت سکوت:</b> تطبیقی بین <b>۵ تا ۶۰ دقیقه</b> بر اساس سطح خطر.\n"
+                            f"{_tg_ar('clock', '⏱')} <b>زمان رفع محدودیت:</b> هنگام فعال شدن سایلنت در همین چت اعلام می‌شود.\n"
                             "</blockquote>\n\n"
                             f"<blockquote>برای خاموش کردن دستی: <code>.پنیک خاموش</code>\n"
                             f"برای فعال‌سازی دستی فوری: <code>.پنیک</code> (مدت را AI تعیین می‌کند)</blockquote>\n\n"
-                            f"<blockquote expandable>{_tg('sparkles', '✨')} <i>Jesus Self • Anti-Rip</i></blockquote>"
+                            f"<blockquote expandable>{_tg_ar('sparkles', '✨')} <i>Jesus Self • Anti-Rip</i></blockquote>"
                         )
                         try:
                             await _cl.send_message("me", _txt, parse_mode="html")
