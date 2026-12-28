@@ -1268,7 +1268,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
         else:
             await callback.answer(f"❌ خطا در بروزرسانی: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("curse_pack_show:") | F.data.startswith("curse_pack_add:") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status") | F.data.startswith("date_"))
+@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("curse_pack_show:") | F.data.startswith("curse_pack_add:") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status") | F.data.startswith("date_") | F.data.startswith("antirip_toggle"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
     # ---- Panel ownership guard (extract owner from callback_data) ----
@@ -1466,13 +1466,18 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "4️⃣ <b>توقف کامل:</b> همه‌ی فرایندها (تبچی، میو، یخچال، فیشینگ، شخصی‌سازی، چرخش پروفایل) موقتاً خاموش می‌شن.\n"
             "5️⃣ <b>اعلان در Saved Messages:</b> زمان شروع، مدت سکوت، تاریخ شمسی/میلادی و زمان رفع محدودیت با اموجی پریمیوم برات ارسال می‌شه.\n"
             "6️⃣ <b>آزادسازی خودکار:</b> بعد از پایان مدت، همه‌ی فرایندها از سر گرفته می‌شن و پیام «آزاد شدی» برات میاد.\n\n"
-            "<b>🎮 کنترل دستی:</b>\n"
-            "• <code>.پنیک</code> — فعال‌سازی دستی فوری (مدت را AI تعیین می‌کند، نه تو)\n"
-            "• <code>.پنیک خاموش</code> — خاموش کردن دستی سایلنت\n"
-            "• <code>.ضد ریپ</code> — نمایش وضعیت و زمان باقی‌مانده\n\n"
+            "<b>🎮 دستورات:</b>\n"
+            "• <code>.ضد ریپ روشن</code> — روشن کردن قابلیت برای حساب تو\n"
+            "• <code>.ضد ریپ خاموش</code> — خاموش کردن کامل قابلیت\n"
+            "• <code>.ضد ریپ</code> — نمایش وضعیت و زمان باقی‌مانده\n"
+            "• <code>.پنیک</code> — فعال‌سازی دستی فوری سایلنت (مدت را AI تعیین می‌کند)\n"
+            "• <code>.پنیک خاموش</code> — خاموش کردن دستی سایلنت\n\n"
             "<b>🔒 نکته‌ی مهم:</b> این تنظیمات <b>اختصاصی حساب خودت</b> هست و روی بقیه‌ی کاربران تأثیری نداره. "
-                            "<b>مدت سایلنت کاملاً توسط AI تعیین می‌شود</b> و کاربر نمی‌تواند دستی زمان تنظیم کند. "
-                            "AI به‌طور دائم رفتار اکانت را رصد می‌کند و فقط وقتی خطر واقعی و پایدار تشخیص دهد وارد سایلنت می‌شود.\n\n"
+            "<b>مدت سایلنت کاملاً توسط AI تعیین می‌شود</b> و کاربر نمی‌تواند دستی زمان تنظیم کند. "
+            "AI به‌طور دائم رفتار اکانت را رصد می‌کند و فقط وقتی خطر واقعی و پایدار تشخیص دهد وارد سایلنت می‌شود؛ "
+            "یعنی در شرایط عادی هرگز بی‌دلیل متوقف نمی‌شوی.\n\n"
+            "<b>🛡 تضمین محافظت:</b> وقتی این قابلیت روشن است، AI قبل از اینکه نرخ ارسال به آستانه‌ی ریپورت تلگرام برسد، "
+            "خودش ریسک را تشخیص می‌دهد و با توقف موقت، احتمال ریپ شدن اکانت را به حداقل می‌رساند.\n\n"
             "<b>💡 توصیه:</b> همیشه روشن باشه تا اکانتت در امان باشه."
         )
         _toggle_label = "🔴 خاموش کردن Anti-Rip" if _ar_enabled else "🟢 روشن کردن Anti-Rip"
@@ -1581,12 +1586,15 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 "4️⃣ <b>توقف کامل:</b> همه‌ی فرایندها (تبچی، میو، یخچال، فیشینگ، شخصی‌سازی، چرخش پروفایل) موقتاً خاموش می‌شن.\n"
                 "5️⃣ <b>اعلان در Saved Messages:</b> زمان شروع، مدت سکوت، تاریخ شمسی/میلادی و زمان رفع محدودیت با اموجی پریمیوم برات ارسال می‌شه.\n"
                 "6️⃣ <b>آزادسازی خودکار:</b> بعد از پایان مدت، همه‌ی فرایندها از سر گرفته می‌شن و پیام «آزاد شدی» برات میاد.\n\n"
-                "<b>🎮 کنترل دستی:</b>\n"
-                "• <code>.پنیک 30</code> — فعال‌سازی دستی سایلنت برای ۳۰ دقیقه\n"
-                "• <code>.پنیک خاموش</code> — خاموش کردن دستی سایلنت\n"
-                "• <code>.ضد ریپ</code> — نمایش وضعیت و زمان باقی‌مانده\n\n"
+                "<b>🎮 دستورات:</b>\n"
+                "• <code>.ضد ریپ روشن</code> — روشن کردن قابلیت\n"
+                "• <code>.ضد ریپ خاموش</code> — خاموش کردن کامل قابلیت\n"
+                "• <code>.ضد ریپ</code> — نمایش وضعیت\n"
+                "• <code>.پنیک</code> — فعال‌سازی دستی فوری سایلنت (مدت را AI تعیین می‌کند)\n"
+                "• <code>.پنیک خاموش</code> — خاموش کردن دستی سایلنت\n\n"
                 "<b>🔒 نکته:</b> این تنظیمات اختصاصی حساب خودت هست و روی بقیه تأثیری نداره.\n"
                 "<b>مدت سایلنت کاملاً توسط AI تعیین می‌شود</b> و کاربر نمی‌تواند دستی زمان تنظیم کند.\n"
+                "<b>🛡 تضمین:</b> وقتی روشن است، AI قبل از رسیدن نرخ ارسال به آستانه‌ی ریپورت، ریسک را تشخیص می‌دهد و توقف موقت می‌کند.\n"
                 "<b>💡 توصیه:</b> همیشه روشن باشه تا اکانتت در امان باشه."
             )
             _lbl = "🔴 خاموش کردن Anti-Rip" if _en else "🟢 روشن کردن Anti-Rip"

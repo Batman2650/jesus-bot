@@ -103,16 +103,49 @@ def register(client) -> None:
             parse_mode="html",
         )
 
-    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:ضد ریپ|antirip)$"))
+    @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}(?:ضد ریپ|antirip)(?:\s+(.+))?$"))
     async def _status_cmd(event: events.NewMessage.Event) -> None:
         uid = await _uid()
         if not uid:
             return
+        arg = (event.pattern_match.group(1) or "").strip().lower()
+        # ── .ضد ریپ روشن / .ضد ریپ خاموش ──
+        if arg in ("روشن", "on", "1", "enable"):
+            try:
+                from bot.database import set_anti_rip_enabled as _sar
+                await _sar(uid, True)
+                await event.edit(
+                    f"✅ <b>Anti-Rip روشن شد.</b>\n\n"
+                    f"AI از این لحظه رفتار اکانت را رصد می‌کند و در صورت خطر واقعی، "
+                    f"همه‌ی فرایندها را موقتاً متوقف می‌کند.\n\n{SIG}",
+                    parse_mode="html",
+                )
+            except Exception as e:
+                await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
+            return
+        if arg in ("خاموش", "off", "0", "disable"):
+            try:
+                from bot.database import set_anti_rip_enabled as _sar
+                await _sar(uid, False)
+                try:
+                    await exit_quiet(uid, notify=False)
+                except Exception:
+                    pass
+                await event.edit(
+                    f"🔴 <b>Anti-Rip خاموش شد.</b>\n\n"
+                    f"دیگر هیچ توقف خودکاری انجام نمی‌شود.\n\n{SIG}",
+                    parse_mode="html",
+                )
+            except Exception as e:
+                await event.edit(f"❌ خطا: <code>{e}</code>", parse_mode="html")
+            return
+        # ── Status ──
         enabled = await is_enabled(uid)
         if not enabled:
             await event.edit(
                 f"🔴 <b>Anti-Rip خاموش است</b>\n\n"
-                f"برای فعال‌سازی به پنل → «🛡 ضد ریپ» برو.\n\n{SIG}",
+                f"برای روشن کردن: <code>{p}ضد ریپ روشن</code>\n"
+                f"یا از پنل → «🛡 ضد ریپ»\n\n{SIG}",
                 parse_mode="html",
             )
             return
@@ -122,13 +155,15 @@ def register(client) -> None:
             await event.edit(
                 f"🛑 <b>Anti-Rip فعال است (در حال سایلنت)</b>\n\n"
                 f"⏱ باقی‌مانده (AI): <b>{mm}:{ss:02d}</b>\n"
-                f"برای خاموش کردن: <code>{p}پنیک خاموش</code>\n\n{SIG}",
+                f"برای خاموش کردن دستی: <code>{p}پنیک خاموش</code>\n"
+                f"برای خاموش کردن کل قابلیت: <code>{p}ضد ریپ خاموش</code>\n\n{SIG}",
                 parse_mode="html",
             )
         else:
             await event.edit(
                 f"🟢 <b>Anti-Rip در حالت آماده‌باش</b>\n\n"
                 f"AI به‌طور دائم رفتار اکانت را رصد می‌کند.\n"
-                f"برای فعال‌سازی دستی فوری: <code>{p}پنیک</code>\n\n{SIG}",
+                f"• روشن/خاموش: <code>{p}ضد ریپ روشن</code> / <code>{p}ضد ریپ خاموش</code>\n"
+                f"• فعال‌سازی دستی فوری: <code>{p}پنیک</code>\n\n{SIG}",
                 parse_mode="html",
             )
