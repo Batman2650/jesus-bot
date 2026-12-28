@@ -1300,20 +1300,22 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         data_str = real_data
 
     # ── Balance gate: when the user has 0 yaqoot, NO panel button works. ──
-    try:
-        _bal_now = int(await get_yaqoot(callback.from_user.id) or 0)
-    except Exception:
-        _bal_now = 0
-    if _bal_now <= 0 and callback.from_user.id != ADMIN_ID:
+    # Skip for navigation-only callbacks so the panel opens instantly.
+    if data_str not in ("cat_home", "back_to_panel", "refresh_panel", "feat_close"):
         try:
-            await callback.answer("موجودی یاقوت شما به پایان رسیده است. لطفاً شارژ کنید.", show_alert=True)
+            _bal_now = int(await get_yaqoot(callback.from_user.id) or 0)
         except Exception:
-            pass
-        try:
-            await _edit_panel(callback, "💎 <b>موجودی یاقوت شما به پایان رسیده است.</b>\n\nبرای ادامهٔ استفاده، حساب خود را شارژ کنید.", None)
-        except Exception:
-            pass
-        return
+            _bal_now = 0
+        if _bal_now <= 0 and callback.from_user.id != ADMIN_ID:
+            try:
+                await callback.answer("موجودی یاقوت شما به پایان رسیده است. لطفاً شارژ کنید.", show_alert=True)
+            except Exception:
+                pass
+            try:
+                await _edit_panel(callback, "💎 <b>موجودی یاقوت شما به پایان رسیده است.</b>\n\nبرای ادامهٔ استفاده، حساب خود را شارژ کنید.", None)
+            except Exception:
+                pass
+            return
 
     if data_str == "tool_db_info":
         # Admin-only: DB size info must never be visible to regular users.
