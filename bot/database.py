@@ -1622,6 +1622,7 @@ async def jesus_memory_get(owner_id, sender_id, ttl_seconds=3600, limit=24):
         return []
     await init_db()
     async with pool.acquire() as conn:
+        rows = None
         try:
             rows = await conn.fetch(
                 "SELECT role, content, created_at FROM jesus_chat_memory "
@@ -1630,10 +1631,32 @@ async def jesus_memory_get(owner_id, sender_id, ttl_seconds=3600, limit=24):
                 "ORDER BY id DESC LIMIT $4",
                 int(owner_id), int(sender_id), int(ttl_seconds), int(limit),
             )
-        except Exception:
-            return []
+        except Exception as _e1:
+            # Fallback: no time filter — fetch recent rows and filter in Python.
+            try:
+                rows = await conn.fetch(
+                    "SELECT role, content, created_at FROM jesus_chat_memory "
+                    "WHERE owner_id = $1 AND sender_id = $2 "
+                    "ORDER BY id DESC LIMIT $3",
+                    int(owner_id), int(sender_id), int(limit),
+                )
+            except Exception as _e2:
+                print(f"[DB-mem] get failed: {_e1} / {_e2}")
+                return []
     out = []
+    import datetime as _dtm
+    _now = _dtm.datetime.now(_dtm.timezone.utc)
     for r in reversed(rows):
+        # Python-side TTL filter (handles naive timestamps too).
+        try:
+            _ca = r['created_at']
+            if _ca is not None:
+                if getattr(_ca, 'tzinfo', None) is None:
+                    _ca = _ca.replace(tzinfo=_dtm.timezone.utc)
+                if (_now - _ca).total_seconds() > int(ttl_seconds):
+                    continue
+        except Exception:
+            pass
         out.append({'role': r['role'], 'content': r['content']})
     return out
 

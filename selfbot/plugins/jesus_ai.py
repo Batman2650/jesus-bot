@@ -1877,6 +1877,13 @@ def register(client, owner_id: int | None = None) -> None:
                 _sender = int(event.from_id.user_id)
             except Exception:
                 _sender = int(event.chat_id)
+        # For outgoing messages the sender is the owner account itself; make sure
+        # the memory key is stable even if sender_id is missing/odd.
+        try:
+            if _sender <= 0:
+                _sender = int(owner_uid)
+        except Exception:
+            pass
         memory_key = (owner_uid, _sender)
 
         # ── VISION: if the message itself has a photo, sticker, GIF, video, OR
@@ -2350,13 +2357,16 @@ def register(client, owner_id: int | None = None) -> None:
 
         memory_text = ""
         if mem:
+            print(f"[AI-mem] loaded {len(mem)} turns for owner={owner_uid} sender={_sender}")
             _lines = [
-                "[تاریخچهٔ گفتگوی قبلی این کاربر با تو — این را کامل بخوان و برای فهمیدن سؤال فعلی و ادامهٔ مکالمه از آن استفاده کن؛ کلمه‌به‌کلمه تکرار نکن]"
+                "[تاریخچهٔ گفتگوی قبلی این کاربر با تو — این ادامهٔ همان مکالمه است. آن را کامل بخوان، به آن ارجاع بده و مثل ادامهٔ طبیعی گفتگو جواب بده. «سلام/خوش‌آمدگویی تازه» نکن و خودت را دوباره معرفی نکن؛ فقط اگر کاربر تازه سلام کرد جواب کوتاه بده و ادامه بده. کلمه‌به‌کلمه تکرار نکن.]"
             ]
             for m in mem[-16:]:
                 _role = "کاربر" if m["role"] == "user" else "جیزس"
                 _lines.append(f"{_role}: {m['content']}")
             memory_text = "\n".join(_lines) + "\n\n"
+        else:
+            print(f"[AI-mem] no memory rows for owner={owner_uid} sender={_sender}")
 
         try:
             from bot.database import get_jesus_persona
