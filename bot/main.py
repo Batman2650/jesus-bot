@@ -2188,71 +2188,57 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 pass
         return
     elif cat == "tools":
-        def _tbtn(text, cb_data, **kw):
-            """Safe button builder: never raises, drops unsupported style/color."""
-            try:
-                return InlineKeyboardButton(text=text, callback_data=cb_data, **kw)
-            except Exception:
-                # Drop style/color and retry plain
-                _kw2 = {k: v for k, v in kw.items() if k not in ("style", "color")}
-                return InlineKeyboardButton(text=text, callback_data=cb_data, **_kw2)
         tools_text = (
             f"{_tg('tools')} <b>بخش ابزارها</b>\n\n"
             "ابزار مورد نظر خود را انتخاب کنید:"
         )
-        # ── Premium-emoji feature visibility gate ────────────────────
-        # The premium-emoji panel entry is HIDDEN until the operator
-        # provides a dedicated inline bot (PREMIUM_BOT_TOKEN + PREMIUM_BOT_USERNAME).
-        # All handlers and DB tables stay intact; only the panel button
-        # is suppressed. Add both env vars → button appears automatically.
         _prem_token = (_os.getenv("PREMIUM_BOT_TOKEN") or "").strip()
         _prem_user = (_os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
         _premium_enabled = bool(_prem_token and _prem_user)
-        _tools_rows = [
-            [_tbtn("🧠 هوش مصنوعی (جیزس)", _cb("tool_ai_info", callback.from_user.id))],
-            [_tbtn("📰 دیده‌بان وب", _cb("tool_web_watch_info", callback.from_user.id), style="primary", color="primary")],
-            [_tbtn("🎨 تولید عکس", _cb("tool_image_gen_info", callback.from_user.id), style="primary", color="primary")],
-            [_tbtn("🤝 تعامل جیزس با دیگران", _cb("tool_jesus_interact_info", callback.from_user.id), style="primary", color="primary")],
-            [_tbtn("🧮 ماشین حساب", _cb("tool_calc_info", callback.from_user.id)), _tbtn("🌐 ترجمه", _cb("tool_translate_info", callback.from_user.id))],
-            [_tbtn("🤖 منشی", _cb("tool_secretary_info", callback.from_user.id))],
-            [_tbtn("🛡 نگهبان چت", _cb("tool_guardian_info", callback.from_user.id))],
+        _uid = callback.from_user.id
+        _items = [
+            ("🧠 هوش مصنوعی (جیزس)", "tool_ai_info", None),
+            ("📰 دیده‌بان وب", "tool_web_watch_info", "primary"),
+            ("🎨 تولید عکس", "tool_image_gen_info", "primary"),
+            ("🤝 تعامل جیزس با دیگران", "tool_jesus_interact_info", "primary"),
+            ("🧮 ماشین حساب", "tool_calc_info", None),
+            ("🌐 ترجمه", "tool_translate_info", None),
+            ("🤖 منشی", "tool_secretary_info", None),
+            ("🛡 نگهبان چت", "tool_guardian_info", None),
         ]
         if _premium_enabled:
-            _tools_rows.append([
-                _tbtn("🌟 ایموجی پریمیوم", _cb("tool_premium_info", callback.from_user.id))
-            ])
-        _tools_rows.extend([
-            [_tbtn("🔐 چت امن", _cb("tool_secure_chat_info", callback.from_user.id), style="primary", color="primary")],
-            [_tbtn("☠️ دشمنان", _cb("tool_enemies_info", callback.from_user.id))],
-            [_tbtn("🎧 پخش مدیا در کال", _cb("tool_voiceplay_info", callback.from_user.id))],
-            [_tbtn("🧹 فیلتر چت بی‌کاربرد", _cb("tool_useless_filter_info", callback.from_user.id), style="primary")],
-            [_tbtn("📡 پینگ", _cb("tool_ping_info", callback.from_user.id), style="primary")],
-            [_tbtn("🔙 بازگشت به پنل", _cb("back_to_panel", callback.from_user.id))],
+            _items.append(("🌟 ایموجی پریمیوم", "tool_premium_info", None))
+        _items.extend([
+            ("🔐 چت امن", "tool_secure_chat_info", "primary"),
+            ("☠️ دشمنان", "tool_enemies_info", None),
+            ("🎧 پخش مدیا در کال", "tool_voiceplay_info", None),
+            ("🧹 فیلتر چت بی‌کاربرد", "tool_useless_filter_info", "primary"),
+            ("📡 پینگ", "tool_ping_info", "primary"),
+            ("🔙 بازگشت به پنل", "back_to_panel", None),
         ])
+        _rows = []
+        for _lbl_txt, _cb_name, _st in _items:
+            _kw = {"text": _lbl_txt, "callback_data": _cb(_cb_name, _uid)}
+            if _st:
+                try:
+                    _kw["style"] = _st
+                    _rows.append([InlineKeyboardButton(**_kw)])
+                except Exception:
+                    _kw.pop("style", None)
+                    _rows.append([InlineKeyboardButton(**_kw)])
+            else:
+                _rows.append([InlineKeyboardButton(**_kw)])
         try:
-            kb = InlineKeyboardMarkup(inline_keyboard=_tools_rows)
-        except Exception as _kbe:
-            logging.exception(f"[TOOLS] keyboard build failed: {_kbe}")
-            # Fallback: rebuild plain (no style/color) to avoid any aiogram kwarg error
-            _plain_rows = []
-            for _row in _tools_rows:
-                _pr = []
-                for _b in _row:
-                    _kw = {"text": _b.text}
-                    if getattr(_b, "callback_data", None):
-                        _kw["callback_data"] = _b.callback_data
-                    if getattr(_b, "url", None):
-                        _kw["url"] = _b.url
-                    _pr.append(InlineKeyboardButton(**_kw))
-                _plain_rows.append(_pr)
-            kb = InlineKeyboardMarkup(inline_keyboard=_plain_rows)
+            kb = InlineKeyboardMarkup(inline_keyboard=_rows)
+        except Exception:
+            kb = None
         try:
             await _edit_panel(callback, tools_text, kb)
             await callback.answer()
-        except Exception as e:
-            logging.exception(f"[TOOLS] edit failed: {e}")
+        except Exception as _te:
+            logging.exception(f"[TOOLS] edit failed: {_te}")
             try:
-                await callback.answer(f"خطا: {e}", show_alert=True)
+                await callback.answer(f"خطا: {_te}", show_alert=True)
             except Exception:
                 pass
         return
