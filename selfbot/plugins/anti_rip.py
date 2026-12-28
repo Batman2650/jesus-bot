@@ -1,13 +1,11 @@
-"""Anti-Rip plugin: manual panic + flood watcher install + Saved Messages notices.
+"""Anti-Rip plugin — v3 (AI decides all timing, no manual minutes).
 
 Commands:
-- `.پنیک [minutes]`     → Enter Silent Mode immediately (default = AI risk-based)
-- `.پنیک خاموش`         → Exit Silent Mode immediately
-- `.ضد ریپ`              → Show current status / remaining time
+- `.پنیک`            → Force Silent Mode NOW (AI decides duration)
+- `.پنیک خاموش`      → Exit Silent Mode immediately
+- `.ضد ریپ`           → Show status
 
-The flood watcher is installed by the manager on client start. This plugin
-only wires the user-facing commands and a small background task that checks
-for silent-mode release to send the «آزاد شدی» message.
+The user cannot set a duration. Only on/off.
 """
 import asyncio
 import logging
@@ -16,7 +14,7 @@ from telethon import events
 
 from bot.anti_rip import (
     enter_quiet, exit_quiet, is_quiet, quiet_remaining,
-    install_flood_watcher, check_release, is_enabled,
+    install_flood_watcher, check_release, is_enabled, ai_monitor_loop,
 )
 from selfbot.config import config
 
@@ -40,18 +38,21 @@ def register(client) -> None:
                 return None
         return me_id["v"]
 
-    # Install watcher + start release-watcher task
+    # Boot: install watcher, start continuous AI monitor + release watcher.
     async def _boot():
         uid = await _uid()
         if not uid:
             return
+        try:
+            asyncio.get_event_loop().create_task(ai_monitor_loop(uid))
+        except Exception:
+            pass
         try:
             while True:
                 await asyncio.sleep(30)
                 try:
                     if is_quiet(uid):
                         continue
-                    # If quiet just ended, check_release sends the notification.
                     await check_release(uid)
                 except Exception:
                     pass
@@ -83,18 +84,21 @@ def register(client) -> None:
                 parse_mode="html",
             )
             return
-        minutes = None
         if arg:
-            try:
-                minutes = max(1, min(60, int(arg)))
-            except ValueError:
-                minutes = None
-        total = await enter_quiet(uid, minutes, reason="manual_panic")
+            # No manual time allowed — reject any numeric argument.
+            await event.edit(
+                f"⚠️ <b>تنظیم دستی زمان مجاز نیست.</b>\n\n"
+                f"مدت سایلنت کاملاً توسط هوش مصنوعی بر اساس سطح خطر تعیین می‌شود.\n"
+                f"فقط دستور <code>{p}پنیک</code> (بدون عدد) را بفرست.\n\n{SIG}",
+                parse_mode="html",
+            )
+            return
+        total = await enter_quiet(uid, reason="manual_panic")
         await event.edit(
-            f"🛑 <b>حالت سایلنت روشن شد</b>\n\n"
-            f"⏱ مدت: <b>{total}</b> دقیقه\n"
+            f"🛑 <b>حالت سایلنت روشن شد (AI)</b>\n\n"
+            f"⏱ مدت تعیین‌شده توسط AI: <b>{total}</b> دقیقه\n"
             f"🛡 همه‌ی فرایندها موقتاً متوقف شدند.\n"
-            f"📩 جزئیات کامل (زمان شروع، تاریخ شمسی/میلادی و زمان رفع محدودیت) به Saved Messages فرستاده شد.\n\n"
+            f"📩 جزئیات کامل به Saved Messages فرستاده شد.\n\n"
             f"برای خاموش کردن دستی: <code>{p}پنیک خاموش</code>\n\n{SIG}",
             parse_mode="html",
         )
@@ -117,14 +121,14 @@ def register(client) -> None:
             mm, ss = divmod(rem, 60)
             await event.edit(
                 f"🛑 <b>Anti-Rip فعال است (در حال سایلنت)</b>\n\n"
-                f"⏱ باقی‌مانده: <b>{mm}:{ss:02d}</b>\n"
+                f"⏱ باقی‌مانده (AI): <b>{mm}:{ss:02d}</b>\n"
                 f"برای خاموش کردن: <code>{p}پنیک خاموش</code>\n\n{SIG}",
                 parse_mode="html",
             )
         else:
             await event.edit(
                 f"🟢 <b>Anti-Rip در حالت آماده‌باش</b>\n\n"
-                f"اگر تلگرام خطای FloodWait/PeerFlood پشت‌سرهم بدهد، خودکار فعال می‌شود.\n"
-                f"برای فعال‌سازی دستی: <code>{p}پنیک 30</code>\n\n{SIG}",
+                f"AI به‌طور دائم رفتار اکانت را رصد می‌کند.\n"
+                f"برای فعال‌سازی دستی فوری: <code>{p}پنیک</code>\n\n{SIG}",
                 parse_mode="html",
             )
