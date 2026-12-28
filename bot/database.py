@@ -1609,7 +1609,7 @@ async def jesus_memory_append(owner_id, sender_id, role, content, ttl_seconds=36
         try:
             await conn.execute(
                 "DELETE FROM jesus_chat_memory WHERE owner_id = $1 AND sender_id = $2 "
-                "AND created_at < NOW() - ($3 || ' seconds')::interval",
+                "AND created_at < NOW() - ($3 * INTERVAL '1 second')",
                 int(owner_id), int(sender_id), int(ttl_seconds),
             )
         except Exception:
@@ -1626,7 +1626,7 @@ async def jesus_memory_get(owner_id, sender_id, ttl_seconds=3600, limit=24):
             rows = await conn.fetch(
                 "SELECT role, content, created_at FROM jesus_chat_memory "
                 "WHERE owner_id = $1 AND sender_id = $2 "
-                "AND created_at >= NOW() - ($3 || ' seconds')::interval "
+                "AND created_at >= NOW() - ($3 * INTERVAL '1 second') "
                 "ORDER BY id DESC LIMIT $4",
                 int(owner_id), int(sender_id), int(ttl_seconds), int(limit),
             )

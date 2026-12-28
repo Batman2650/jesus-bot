@@ -421,14 +421,15 @@ async def get_pollinations_response(prompt: str, system: str = "") -> str | None
 # Any change to how Jesus talks should be edited HERE so both surfaces match.
 BASE_TONE = (
     "You are جیزس (Jesus). Rules that apply to ALL AI providers (Gemini, Grok, Groq, OpenAI, etc.):"
-    "\n- Tone: humorous, witty, playful, and warm — like a close friend chatting casually."
+    "\n- Tone: VERY friendly, warm, casual and close — talk like a best friend in a friendly chat (خودمونی و صمیمی). Use natural everyday Persian, light humor, and genuine warmth."
+    "\n- Be VERY smart: think carefully, understand the exact question (use the conversation history!), and give a clear, accurate, helpful answer. NEVER give junk, filler, or vague replies."
     "\n- Only answer when the user writes `.جیزس ...` (or replies to a Jesus message)."
     "\n- NEVER send messages on your own without being called — no unsolicited replies."
     "\n- ALWAYS think before speaking. Keep writing clean and properly formatted in every chat: correct Persian, correct punctuation, no typos, neat paragraphs."
-    "\n- For scientific, economic, technical, or any question that needs depth/research (not casual daily chat):"
-    "\n  • Research deeply across the internet using many reputable sources (aim for 10+ sources when possible)."
-    "\n  • While researching/thinking, show the phrase «در حال فکرم» to the user."
-    "\n  • In the final answer, cite the sources properly with full correct links (e.g. [domain](https://full-url))."
+    "\n- ALWAYS give the FULL final answer in one reply. NEVER reply with just «در حال فکرم» or a placeholder — that is not an answer."
+    "\n- The conversation history (previous turns) is provided below. READ it carefully and use it — if the user says «سوالمو جواب بده» or similar, find their earlier question in the history and answer THAT."
+    "\n- If live web results are provided below, base factual/price/news answers strictly on them; never invent facts or URLs."
+    "\n- For scientific, economic, technical, or any question that needs depth/research (not casual daily chat): cite sources with full correct links (e.g. [domain](https://full-url))."
     "\n- For casual daily chat: DO NOT include any sources or links — just talk naturally."
     "\n- If the user replies to someone else's message and writes `.جیزس ...`, scan that replied message carefully and answer/address THAT person appropriately according to the user's request."
     "\n- If the owner replies to a third person's message, treat it as entering that conversation: read the third person's message, respond to THAT person, and keep the topic going naturally if they reply again."
@@ -1077,15 +1078,32 @@ async def _web_search(query: str, status_update=None) -> str:
         "تلگرام": "Telegram",
     }
     _eng_q = None
-    if any(k in ql for k in _tech_map):
-        _eng_q = query
-        for fa, en in _tech_map.items():
-            _eng_q = _eng_q.replace(fa, en)
-        if not any(w in _eng_q.lower() for w in ("latest", "newest", "version", "release", "current")):
-            _eng_q = _eng_q + " latest version"
-    if _eng_q and _eng_q != query:
+    _tech_hit = None
+    for fa, en in _tech_map.items():
+        if fa in ql:
+            _tech_hit = en
+            break
+    if _tech_hit:
+        # Build a clean English query — mixing Persian leftovers hurts search.
+        _wants_model = any(k in ql for k in ("مدل", "model", "نسخه", "version", "جدید", "آخرین", "latest", "newest"))
+        _eng_q = f"latest {_tech_hit} model 2026" if _wants_model else f"{_tech_hit} latest version 2026"
         jobs.append(asyncio.create_task(_ddg_snippets(_eng_q, proxy)))
         jobs.append(asyncio.create_task(_bing_snippets(_eng_q, proxy)))
+        # Also fetch the official page as an authoritative source.
+        try:
+            if _tech_hit == "ChatGPT":
+                _off = await _fetch("https://help.openai.com/en/articles/6825453-chatgpt-release-notes", proxy, timeout=8)
+                if _off:
+                    import re as _re2
+                    _txt = _re2.sub(r'<[^>]+>', ' ', _off)
+                    _txt = _re2.sub(r'\s+', ' ', _txt)[:1500]
+                    if _txt:
+                        jobs.append(asyncio.create_task(asyncio.sleep(0, result=(
+                            "منبع رسمی OpenAI (ChatGPT release notes):\n" + _txt
+                            + "\nمنبع: https://help.openai.com/en/articles/6825453-chatgpt-release-notes"
+                        ))))
+        except Exception:
+            pass
     jobs.append(asyncio.create_task(_wikipedia_summary(query, "fa")))
     jobs.append(asyncio.create_task(_wikipedia_summary(query, "en")))
     if any(w in ql for w in ("یوتیوب", "youtube", "لینک", "موزیک", "ویدیو", "آهنگ", "ترانه", "video", "music")):
@@ -1738,11 +1756,24 @@ def register(client, owner_id: int | None = None) -> None:
             if _rtid:
                 _rt_msg = await event.get_reply_message()
                 if _rt_msg is not None:
-                    _rt_sender = await _rt_msg.get_sender()
-                    if _rt_sender is not None:
-                        _reply_target_name = (getattr(_rt_sender, "first_name", None) or "").strip() or getattr(_rt_sender, "username", "کاربر")
-                        _reply_target_text = (_rt_msg.message or "").strip()[:300]
-                        _reply_target_id = _rt_msg.id
+                    # If the replied-to message is OUR OWN (Jesus) output, do NOT
+                    # target it — the user is just continuing the chat with Jesus.
+                    # Replying to our own message caused Jesus to reply on his own
+                    # message instead of the user's question.
+                    _is_own_msg = bool(getattr(_rt_msg, "out", False))
+                    try:
+                        if not _is_own_msg and "🛡 Jesus Self" in (_rt_msg.raw_text or ""):
+                            _is_own_msg = True
+                        if not _is_own_msg and _is_jesus_msg(owner_uid, event.chat_id, _rt_msg.id):
+                            _is_own_msg = True
+                    except Exception:
+                        pass
+                    if not _is_own_msg:
+                        _rt_sender = await _rt_msg.get_sender()
+                        if _rt_sender is not None and not getattr(_rt_sender, "is_self", False):
+                            _reply_target_name = (getattr(_rt_sender, "first_name", None) or "").strip() or getattr(_rt_sender, "username", "کاربر")
+                            _reply_target_text = (_rt_msg.message or "").strip()[:300]
+                            _reply_target_id = _rt_msg.id
         except Exception as _rte:
             print(f"[AI] reply-target detect failed: {_rte}")
 
@@ -1782,8 +1813,10 @@ def register(client, owner_id: int | None = None) -> None:
 
         memory_text = ""
         if mem:
-            _lines = ["[گفتگوی قبلی در این چت — اگر مرتبط بود استفاده کن، کلمه‌به‌کلمه تکرار نکن]"]
-            for m in mem[-8:]:
+            _lines = [
+                "[تاریخچهٔ گفتگوی قبلی این کاربر با تو — این را کامل بخوان و برای فهمیدن سؤال فعلی و ادامهٔ مکالمه از آن استفاده کن؛ کلمه‌به‌کلمه تکرار نکن]"
+            ]
+            for m in mem[-16:]:
                 _role = "کاربر" if m["role"] == "user" else "جیزس"
                 _lines.append(f"{_role}: {m['content']}")
             memory_text = "\n".join(_lines) + "\n\n"
