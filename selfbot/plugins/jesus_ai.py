@@ -776,7 +776,7 @@ async def _download_bytes(url: str) -> bytes | None:
     return None
 
 
-async def _fetch(url: str, proxy, retries: int = 1, timeout: float = 6.0) -> str | None:
+async def _fetch(url: str, proxy, retries: int = 1, timeout: float = 4.0) -> str | None:
     """Fast single-attempt fetch (proxy then direct). Keep timeouts short for speed."""
     s = await _get_session()
     for p in ([proxy, None] if proxy else [None]):
@@ -795,7 +795,7 @@ async def _fetch(url: str, proxy, retries: int = 1, timeout: float = 6.0) -> str
 async def _ddg_snippets(query: str, proxy) -> str | None:
     from urllib.parse import quote as _q
     import re as _re
-    html = await _fetch("https://html.duckduckgo.com/html/?q=" + _q(query), proxy)
+    html = await _fetch("https://html.duckduckgo.com/html/?q=" + _q(query), proxy, timeout=5)
     if not html:
         return None
     snippets = _re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, _re.S)
@@ -1028,7 +1028,7 @@ async def _bing_snippets(query: str, proxy) -> str | None:
     """Scrape Bing search results for extra coverage (titles, links, snippets)."""
     from urllib.parse import quote as _q
     import re as _re
-    html = await _fetch("https://www.bing.com/search?q=" + _q(query) + "&setlang=fa", proxy, timeout=8)
+    html = await _fetch("https://www.bing.com/search?q=" + _q(query) + "&setlang=fa", proxy, timeout=5)
     if not html:
         return None
     items = _re.findall(r'<li class="b_algo".*?</li>', html, _re.S)
@@ -1060,7 +1060,7 @@ async def _mojeek_snippets(query: str, proxy) -> str | None:
     """Mojeek — independent crawler, good coverage, no key."""
     from urllib.parse import quote as _q
     import re as _re
-    html = await _fetch("https://www.mojeek.com/search?q=" + _q(query), proxy, timeout=8)
+    html = await _fetch("https://www.mojeek.com/search?q=" + _q(query), proxy, timeout=5)
     if not html:
         return None
     items = _re.findall(r'<li class="r\d*".*?</li>', html, _re.S)
@@ -1093,7 +1093,7 @@ async def _google_snippets(query: str, proxy) -> str | None:
     from urllib.parse import quote as _q
     import re as _re
     html = await _fetch(
-        "https://www.google.com/search?hl=fa&num=10&q=" + _q(query), proxy, timeout=8
+        "https://www.google.com/search?hl=fa&num=10&q=" + _q(query), proxy, timeout=5
     )
     if not html:
         return None
@@ -1202,6 +1202,45 @@ async def _wikipedia_summary(query: str, lang: str = "fa") -> str | None:
     return None
 
 
+async def _to_english_query(query: str) -> str | None:
+    """Translate/expand a (possibly Persian) question into a short English search query.
+
+    Returns None if the query is already Latin/English or translation fails.
+    Uses the fastest available provider with a short timeout so search stays fast.
+    """
+    q = (query or '').strip()
+    if not q:
+        return None
+    # If the query is already mostly Latin, no translation needed.
+    if _detect_lang(q) in ('en', 'unknown'):
+        return None
+    prompt = (
+        "Translate the following question into a SHORT English web-search query "
+        "(2-6 keywords, no quotes, no explanation, only the query text):\n" + q
+    )
+    # Try the fast providers directly, in priority order, with short timeouts.
+    cands = []
+    if GROQ_KEYS:
+        cands.append(get_groq_response)
+    if GEMINI_KEYS:
+        cands.append(get_gemini_response)
+    if XAI_KEYS:
+        cands.append(get_grok_response)
+    if OPENAI_KEYS:
+        cands.append(get_openai_response)
+    for fn in cands:
+        try:
+            r = await asyncio.wait_for(fn(prompt, "Output only the English search query."), timeout=4.0)
+        except Exception:
+            r = None
+        if r:
+            r = r.strip().splitlines()[0].strip().strip('"').strip("'")
+            # Reject if it's still Persian or too long.
+            if r and len(r) <= 120 and _detect_lang(r) != 'fa':
+                return r
+    return None
+
+
 async def _web_search(query: str, status_update=None) -> str:
     """Parallel multi-source research: DDG + Wikipedia + TGJU/FX/weather + YouTube."""
     s = await _get_session()
@@ -1306,6 +1345,18 @@ async def _web_search(query: str, status_update=None) -> str:
         _eng_q = f"latest {_tech_hit} model 2026" if _wants_model else f"{_tech_hit} latest version 2026"
         jobs.append(asyncio.create_task(_ddg_snippets(_eng_q, proxy)))
         jobs.append(asyncio.create_task(_bing_snippets(_eng_q, proxy)))
+    # General translation: convert ANY Persian question into an English query
+    # and search English engines (far better coverage for current info).
+    if not _eng_q:
+        try:
+            _en = await _to_english_query(query)
+        except Exception:
+            _en = None
+        if _en:
+            jobs.append(asyncio.create_task(_ddg_snippets(_en, proxy)))
+            jobs.append(asyncio.create_task(_bing_snippets(_en, proxy)))
+            jobs.append(asyncio.create_task(_google_snippets(_en, proxy)))
+            jobs.append(asyncio.create_task(_mojeek_snippets(_en, proxy)))
         # Also fetch the official page as an authoritative source.
         try:
             if _tech_hit == "ChatGPT":
@@ -1332,18 +1383,32 @@ async def _web_search(query: str, status_update=None) -> str:
         pass
 
     parts = []
+    # Fast collection: gather results as they finish, stop early once we have
+    # enough good sources (max total budget 6s) so the user isn't kept waiting.
+    _t0 = time.time()
+    _BUDGET = 6.0
+    _MIN_BUDGET = 1.2  # let at least 1.2s for more sources even if we have some
+    _ENOUGH = 4        # stop once this many non-empty results are in
     try:
-        done, pending = await asyncio.wait(jobs, timeout=12.0)
-        for t in pending:
-            t.cancel()
-        for t in jobs:
-            if t.done() and not t.cancelled():
+        _pending = set(jobs)
+        while _pending:
+            _left = _BUDGET - (time.time() - _t0)
+            if _left <= 0:
+                break
+            done, _pending = await asyncio.wait(
+                _pending, timeout=_left, return_when=asyncio.FIRST_COMPLETED
+            )
+            for t in done:
                 try:
                     r = t.result()
                 except Exception:
                     r = None
                 if r:
                     parts.append(r)
+            if len(parts) >= _ENOUGH and (time.time() - _t0) >= _MIN_BUDGET:
+                break
+        for t in _pending:
+            t.cancel()
     except Exception as e:
         print(f"[AI-web] search error: {e}")
     try:
@@ -2040,27 +2105,41 @@ def register(client, owner_id: int | None = None) -> None:
                 status_msg = await event.reply(f"🔍 در حال جستجو برای «{_topic}»")
             except Exception:
                 status_msg = None
-            # Animated dots so the user sees live progress.
+            # Animated dots so the user sees live progress (fast 0.45s cadence).
+            _frames = [
+                f"🔍 در حال جستجو برای «{_topic}»",
+                f"🔍 در حال جستجو برای «{_topic}» .",
+                f"🔍 در حال جستجو برای «{_topic}» ..",
+                f"🔍 در حال جستجو برای «{_topic}» ...",
+                f"🔍 در حال جستجو برای «{_topic}» ..",
+                f"🔍 در حال جستجو برای «{_topic}» .",
+            ]
+            _anim_ticks = {"n": 0}
+
             async def _animate_status():
-                _frames = [
-                    f"🔍 در حال جستجو برای «{_topic}»",
-                    f"🔍 در حال جستجو برای «{_topic}» .",
-                    f"🔍 در حال جستجو برای «{_topic}» ..",
-                    f"🔍 در حال جستجو برای «{_topic}» ...",
-                ]
                 _i = 0
                 while True:
                     try:
                         if status_msg is not None:
                             await status_msg.edit(_frames[_i % len(_frames)])
+                            _anim_ticks["n"] = _i + 1
                     except Exception:
                         pass
                     _i += 1
-                    await asyncio.sleep(0.8)
+                    await asyncio.sleep(0.45)
+
             _anim_task = asyncio.create_task(_animate_status())
+            _t_start = time.time()
             try:
                 web_text = await _web_search(prompt)
             finally:
+                # Make sure the animation was visible for at least a moment.
+                _elapsed = time.time() - _t_start
+                if _elapsed < 1.0:
+                    try:
+                        await asyncio.sleep(1.0 - _elapsed)
+                    except Exception:
+                        pass
                 _anim_task.cancel()
                 try:
                     await _anim_task
