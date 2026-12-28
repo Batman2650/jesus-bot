@@ -1446,7 +1446,7 @@ async def get_ai_response(prompt: str, system: str | None = None, lang_source: s
 
     async def try_one(name, fn):
         try:
-            r = await asyncio.wait_for(fn(prompt, sys_prompt), timeout=20)
+            r = await asyncio.wait_for(fn(prompt, sys_prompt), timeout=12)
             if not r:
                 print(f"[AI] {name} returned empty")
             return r
@@ -2131,30 +2131,44 @@ def register(client, owner_id: int | None = None) -> None:
             async def _animate_status():
                 _frames = ["", ".", "..", "...", "..", "."]
                 _i = 0
+                _started = time.time()
                 while True:
+                    if _anim_state["done"] or (time.time() - _started) > 15.0:
+                        break
                     try:
-                        if status_msg is not None and not _anim_state["done"]:
+                        if status_msg is not None:
                             _dots = _frames[_i % len(_frames)]
                             await status_msg.edit(
                                 f"{_stage_text()} {_dots}",
                                 parse_mode="html",
                             )
-                    except Exception:
-                        pass
+                    except Exception as _ae:
+                        # Telegram rate-limit (FloodWait) or edit error → stop animating
+                        # instead of hammering the API and blocking the final answer.
+                        _name = type(_ae).__name__
+                        if 'Flood' in _name or 'Retry' in _name or 'TooMany' in _name:
+                            break
                     _i += 1
-                    await asyncio.sleep(0.45)
+                    await asyncio.sleep(1.2)
 
             _anim_task = asyncio.create_task(_animate_status())
             try:
                 # Translate to a clean English query first (short timeout).
                 _en_q = None
                 try:
-                    _en_q = await _to_english_query(prompt)
+                    _en_q = await asyncio.wait_for(_to_english_query(prompt), timeout=5.0)
                 except Exception:
                     _en_q = None
                 if _en_q:
                     _anim_state["label"] = _en_q
-                web_text = await _web_search(prompt, english_query=_en_q)
+                # Hard cap on total search time so it can never hang forever.
+                try:
+                    web_text = await asyncio.wait_for(
+                        _web_search(prompt, english_query=_en_q), timeout=9.0
+                    )
+                except asyncio.TimeoutError:
+                    print("[AI-web] search hard timeout — proceeding without full results")
+                    web_text = web_text or ""
                 # Stage 2: collecting/curating sources.
                 _anim_state["stage"] = "collect"
                 await asyncio.sleep(0.6)
@@ -2256,7 +2270,12 @@ def register(client, owner_id: int | None = None) -> None:
                 except Exception:
                     pass
         try:
-            response = await get_ai_response(full_prompt, lang_source=prompt)
+            response = await asyncio.wait_for(
+                get_ai_response(full_prompt, lang_source=prompt), timeout=35.0
+            )
+        except asyncio.TimeoutError:
+            print("[AI] get_ai_response hard timeout")
+            response = "❌ پاسخ‌دهی طول کشید. لطفاً دوباره امتحان کن."
         except Exception as _gae:
             print(f"[AI] get_ai_response failed: {type(_gae).__name__}: {_gae}")
             response = "❌ متاسفانه در حال حاضر مشکلی در تولید پاسخ پیش آمد. چند لحظه بعد دوباره امتحان کن."
@@ -2395,6 +2414,10 @@ def register(client, owner_id: int | None = None) -> None:
             await _handle_jesus(event, prompt, is_continuation=False)
         except Exception as e:
             print(f"[AI] cmd error: {type(e).__name__}: {e}")
+            try:
+                await event.reply("❌ خطایی در پردازش درخواست پیش آمد. لطفاً دوباره تلاش کن.\n\n🛡 Jesus Self")
+            except Exception:
+                pass
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}یادداشت\s+جیزس$|{_ep}یادداشت\s+ثبت\s+شده\s+برای\s+جیزس$|{_ep}یادداشت\s+های\s+جیزس$"))
     async def jesus_notes_list_cmd(event: events.NewMessage.Event) -> None:
@@ -2524,6 +2547,10 @@ def register(client, owner_id: int | None = None) -> None:
             await _handle_jesus(event, text, is_continuation=True)
         except Exception as e:
             print(f"[AI] reply handler error: {type(e).__name__}: {e}")
+            try:
+                await event.reply("❌ خطایی در پردازش پیام پیش آمد. لطفاً دوباره تلاش کن.\n\n🛡 Jesus Self")
+            except Exception:
+                pass
 
     @client.on(events.NewMessage(outgoing=True, pattern=rf"^{_ep}شخصیت جیزس(?:\s+([\s\S]+))?$"))
     async def jesus_persona_cmd(event: events.NewMessage.Event) -> None:
