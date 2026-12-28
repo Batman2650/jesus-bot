@@ -1024,6 +1024,88 @@ async def _weather(query: str, proxy) -> str | None:
     return None
 
 
+def _resolve_bing_url(u: str) -> str:
+    """Decode Bing redirect links (bing.com/ck/a?...&u=a1<base64>) to the real URL."""
+    try:
+        import base64 as _b64
+        from urllib.parse import urlparse, parse_qs, unquote
+        if 'bing.com/ck/a' not in u:
+            return u
+        qs = parse_qs(urlparse(u).query)
+        uu = (qs.get('u') or [''])[0]
+        if uu.startswith('a1'):
+            uu = uu[2:]
+        pad = '=' * (-len(uu) % 4)
+        real = _b64.urlsafe_b64decode(uu + pad).decode('utf-8', errors='ignore')
+        if real.startswith('http'):
+            return real
+    except Exception:
+        pass
+    return u
+
+
+async def _google_news_rss(query: str, proxy) -> str | None:
+    """Google News RSS — fresh news results with dates (no key)."""
+    from urllib.parse import quote as _q
+    import re as _re
+    raw = await _fetch(
+        'https://news.google.com/rss/search?q=' + _q(query) + '&hl=en-US&gl=US&ceid=US:en',
+        proxy, timeout=6,
+    )
+    if not raw:
+        return None
+    items = _re.findall(r'<item>(.*?)</item>', raw, _re.S)
+    lines, srcs = [], []
+    for it in items[:8]:
+        t = _re.search(r'<title>(.*?)</title>', it, _re.S)
+        l = _re.search(r'<link>(.*?)</link>', it, _re.S)
+        p = _re.search(r'<pubDate>(.*?)</pubDate>', it, _re.S)
+        title = _re.sub(r'<!\[CDATA\[|\]\]>', '', t.group(1)).strip() if t else ''
+        link = (l.group(1).strip() if l else '')
+        pub = (p.group(1).strip() if p else '')
+        if title:
+            lines.append(f"- {title} ({pub})")
+        if link and link not in srcs:
+            srcs.append(link)
+    out = ''
+    if lines:
+        out += 'اخبار تازه (Google News):\n' + '\n'.join(lines)
+    if srcs:
+        out += '\nلینک منابع خبری (فقط از این‌ها استفاده کن):\n' + '\n'.join(srcs[:6])
+    return out or None
+
+
+async def _bing_news_rss(query: str, proxy) -> str | None:
+    """Bing News RSS — fresh news with dates."""
+    from urllib.parse import quote as _q
+    import re as _re
+    raw = await _fetch(
+        'https://www.bing.com/news/search?q=' + _q(query) + '&format=RSS&setlang=en',
+        proxy, timeout=6,
+    )
+    if not raw:
+        return None
+    items = _re.findall(r'<item>(.*?)</item>', raw, _re.S)
+    lines, srcs = [], []
+    for it in items[:8]:
+        t = _re.search(r'<title>(.*?)</title>', it, _re.S)
+        l = _re.search(r'<link>(.*?)</link>', it, _re.S)
+        p = _re.search(r'<pubDate>(.*?)</pubDate>', it, _re.S)
+        title = _re.sub(r'<!\[CDATA\[|\]\]>', '', t.group(1)).strip() if t else ''
+        link = (l.group(1).strip() if l else '')
+        pub = (p.group(1).strip() if p else '')
+        if title:
+            lines.append(f"- {title} ({pub})")
+        if link and link not in srcs:
+            srcs.append(link)
+    out = ''
+    if lines:
+        out += 'اخبار تازه (Bing News):\n' + '\n'.join(lines)
+    if srcs:
+        out += '\nلینک منابع خبری (فقط از این‌ها استفاده کن):\n' + '\n'.join(srcs[:6])
+    return out or None
+
+
 async def _bing_snippets(query: str, proxy) -> str | None:
     """Scrape Bing search results for extra coverage (titles, links, snippets)."""
     from urllib.parse import quote as _q
@@ -1040,7 +1122,7 @@ async def _bing_snippets(query: str, proxy) -> str | None:
         m_t = _re.search(r'<h2[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', it, _re.S)
         if not m_t:
             continue
-        url = m_t.group(1)
+        url = _resolve_bing_url(m_t.group(1))
         title = _clean(m_t.group(2))
         m_s = _re.search(r'<p[^>]*>(.*?)</p>', it, _re.S)
         sn = _clean(m_s.group(1)) if m_s else ""
@@ -1106,6 +1188,15 @@ async def _google_snippets(query: str, proxy) -> str | None:
             if not m_t:
                 continue
             url = m_t.group(1)
+            try:
+                if 'google.com/url' in url or url.startswith('/url?'):
+                    from urllib.parse import urlparse as _up, parse_qs as _pq, unquote as _uq
+                    if url.startswith('/url?'):
+                        url = 'https://www.google.com' + url
+                    qs = _pq(_up(url).query)
+                    url = _uq((qs.get('q') or [''])[0]) or url
+            except Exception:
+                pass
             title = _re.sub(r'<[^>]+>', '', m_t.group(2))
             title = _re.sub(r'\s+', ' ', title).strip()
             sn = ''
@@ -1115,7 +1206,7 @@ async def _google_snippets(query: str, proxy) -> str | None:
                 sn = _re.sub(r'\s+', ' ', sn).strip()
             if title or sn:
                 lines.append(f"- {title}: {sn}" if sn else f"- {title}")
-            if url.startswith('http') and 'google.com' not in url and url not in srcs:
+            if url.startswith('http') and 'google.com' not in url and 'bing.com/ck/a' not in url and url not in srcs:
                 srcs.append(url)
     except Exception:
         pass
@@ -1173,6 +1264,47 @@ async def _youtube_search(query: str, proxy) -> str | None:
             uniq.append(line)
     if uniq:
         return "نتایج یوتیوب (لینک‌های واقعی):\n" + "\n".join(uniq[:6])
+    return None
+
+
+async def _official_news(tech_hit: str, proxy) -> str | None:
+    """Fetch the latest official news page/RSS for a known AI product."""
+    import re as _re
+    _map = {
+        'ChatGPT': ('https://openai.com/news/rss.xml', 'OpenAI official news'),
+        'GPT': ('https://openai.com/news/rss.xml', 'OpenAI official news'),
+        'Claude AI': ('https://www.anthropic.com/news', 'Anthropic official news'),
+        'Gemini AI': ('https://blog.google/technology/ai/rss/', 'Google AI blog'),
+        'Grok AI': ('https://x.ai/news', 'xAI official news'),
+    }
+    hit = _map.get(tech_hit)
+    if not hit:
+        return None
+    url, label = hit
+    raw = await _fetch(url, proxy, timeout=6)
+    if not raw:
+        return None
+    # Try RSS parsing first
+    items = _re.findall(r'<item>(.*?)</item>', raw, _re.S)
+    lines = []
+    for it in items[:6]:
+        t = _re.search(r'<title>(.*?)</title>', it, _re.S)
+        p = _re.search(r'<pubDate>(.*?)</pubDate>', it, _re.S)
+        l = _re.search(r'<link>(.*?)</link>', it, _re.S)
+        title = _re.sub(r'<!\[CDATA\[|\]\]>', '', t.group(1)).strip() if t else ''
+        pub = p.group(1).strip() if p else ''
+        link = l.group(1).strip() if l else ''
+        if title:
+            lines.append(f"- {title} ({pub}) {link}".strip())
+    if not lines:
+        # HTML fallback: strip tags and take a chunk
+        txt = _re.sub(r'<script.*?</script>|<style.*?</style>', ' ', raw, flags=_re.S)
+        txt = _re.sub(r'<[^>]+>', ' ', txt)
+        txt = _re.sub(r'\s+', ' ', txt).strip()[:1500]
+        if txt:
+            lines = [txt]
+    if lines:
+        return f"منبع رسمی ({label}):\n" + "\n".join(lines) + f"\nمنبع: {url}"
     return None
 
 
@@ -1309,6 +1441,12 @@ async def _web_search(query: str, status_update=None, english_query: str | None 
     jobs.append(asyncio.create_task(_bing_snippets(query, proxy)))
     jobs.append(asyncio.create_task(_mojeek_snippets(query, proxy)))
     jobs.append(asyncio.create_task(_google_snippets(query, proxy)))
+    # Fresh news feeds (with dates) — critical for 'latest / newest' questions.
+    try:
+        jobs.append(asyncio.create_task(_google_news_rss(query, proxy)))
+        jobs.append(asyncio.create_task(_bing_news_rss(query, proxy)))
+    except Exception:
+        pass
     # Deep-research extra queries for broader reputable sources (up to 10+).
     try:
         jobs.append(asyncio.create_task(_ddg_snippets(query + " site:arxiv.org", proxy)))
@@ -1345,6 +1483,10 @@ async def _web_search(query: str, status_update=None, english_query: str | None 
         _eng_q = f"latest {_tech_hit} model 2026" if _wants_model else f"{_tech_hit} latest version 2026"
         jobs.append(asyncio.create_task(_ddg_snippets(_eng_q, proxy)))
         jobs.append(asyncio.create_task(_bing_snippets(_eng_q, proxy)))
+        jobs.append(asyncio.create_task(_google_snippets(_eng_q, proxy)))
+        jobs.append(asyncio.create_task(_mojeek_snippets(_eng_q, proxy)))
+        jobs.append(asyncio.create_task(_google_news_rss(_eng_q, proxy)))
+        jobs.append(asyncio.create_task(_bing_news_rss(_eng_q, proxy)))
     # English search: use the pre-translated query when given, else translate.
     if not _eng_q:
         _en = english_query
@@ -1359,6 +1501,13 @@ async def _web_search(query: str, status_update=None, english_query: str | None 
             jobs.append(asyncio.create_task(_bing_snippets(_en, proxy)))
             jobs.append(asyncio.create_task(_google_snippets(_en, proxy)))
             jobs.append(asyncio.create_task(_mojeek_snippets(_en, proxy)))
+            jobs.append(asyncio.create_task(_google_news_rss(_en, proxy)))
+            jobs.append(asyncio.create_task(_bing_news_rss(_en, proxy)))
+        # Official product news feed (authoritative, latest).
+        try:
+            jobs.append(asyncio.create_task(_official_news(_tech_hit, proxy)))
+        except Exception:
+            pass
         # Also fetch the official page as an authoritative source.
         try:
             if _tech_hit == "ChatGPT":
@@ -2246,7 +2395,10 @@ def register(client, owner_id: int | None = None) -> None:
                 "۱) جوابت باید کاملاً بر اساس «نتایج زنده از وب» بالا باشه. اگر جواب در این نتایج نیست، صادقانه بگو «پیدا نکردم» — هرگز از حافظه/حدس جواب نده.\n"
                 "۲) برای سوالات «جدیدترین / آخرین / الان» (مثل نسخهٔ جدید یک محصول)، هرگز از حافظه جواب نده؛ فقط از نتایج وب استفاده کن.\n"
                 "۳) فقط URLهایی را بده که عیناً در نتایج بالا آمده‌اند؛ هرگز لینک نساز و حدس نزن.\n"
-                "۴) اگر چند منبع تناقض داشتن، معتبرترین رو انتخاب کن و کوتاه بگو.\n\n"
+                "۴) اگر چند منبع تناقض داشتن، معتبرترین رو انتخاب کن و کوتاه بگو.\n"
+                "۵) اولویت با تازه‌ترین اطلاعات و تاریخ‌هاست: به تاریخ انتشار منابع (مثل pubDate / تاریخ خبر) توجه کن و جدیدترین را انتخاب کن.\n"
+                "۶) هرگز از لینک‌های ریدایرکت/ترکینگ مثل bing.com/ck/a یا google.com/url استفاده نکن؛ فقط لینک مستقیم منبع.\n"
+                "۷) اگر کاربر دربارهٔ «آخرین/جدیدترین نسخه» پرسید، فقط بر اساس جدیدترین منابع خبری/رسمی همین نتایج جواب بده و تاریخ آن را ذکر کن؛ اگر مطمئن نیستی، صادقانه بگو.\n\n"
                 f"User Question: {prompt}{_target_block}{context_text}{_lang_lock}"
             )
         else:
