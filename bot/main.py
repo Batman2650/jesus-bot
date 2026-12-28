@@ -49,6 +49,17 @@ except Exception:
 
 def InlineKeyboardButton(*args, **kwargs):  # type: ignore[misc]
     """Factory wrapper: keep `style=` on every aiogram version."""
+    # Accept the legacy `color=` kwarg for backward compatibility: aiogram's
+    # InlineKeyboardButton does NOT accept it, so translate color -> style and
+    # drop it to avoid TypeError on panels that still pass it.
+    _color = kwargs.pop("color", None)
+    if _color and not kwargs.get("style"):
+        _color_map = {
+            "primary": "primary", "blue": "primary",
+            "success": "success", "green": "success",
+            "danger": "danger", "red": "danger",
+        }
+        kwargs["style"] = _color_map.get(str(_color).lower().strip(), "primary")
     # Emergency kill-switch only (e.g. if a Bot API server rejects the field):
     # set BUTTON_STYLES=0 in the environment to send plain gray buttons.
     if kwargs.get("style") is not None:
