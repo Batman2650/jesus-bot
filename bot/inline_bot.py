@@ -223,6 +223,7 @@ def build_premium_inline_dispatcher() -> Dispatcher | None:
             "curse_", "back_to_panel", "feat_", "refresh_panel",
             "date_", "game_", "copy_stalk", "otp_", "resend_",
             "manage_", "cat_home", "refresh_manage", "back_to_main",
+            "antirip_toggle",
         )
         if data.startswith(_panel_prefixes) or data in (
             "refresh_panel", "back_to_panel", "cat_home",

@@ -1303,10 +1303,13 @@ async def process_inline_panel_callback(callback: CallbackQuery):
     # Skip for navigation-only callbacks so the panel opens instantly.
     if data_str not in ("cat_home", "back_to_panel", "refresh_panel", "feat_close"):
         try:
-            _bal_now = int(await get_yaqoot(callback.from_user.id) or 0)
+            import asyncio as _aio
+            _bal_now = int(await _aio.wait_for(get_yaqoot(callback.from_user.id), timeout=1.5) or 0)
         except Exception:
-            _bal_now = 0
-        if _bal_now <= 0 and callback.from_user.id != ADMIN_ID:
+            # If the DB is slow/unreachable, do NOT block the button — let the
+            # handler proceed. Better to open the page than hang the callback.
+            _bal_now = -1
+        if _bal_now == 0 and callback.from_user.id != ADMIN_ID:
             try:
                 await callback.answer("موجودی یاقوت شما به پایان رسیده است. لطفاً شارژ کنید.", show_alert=True)
             except Exception:
@@ -2185,6 +2188,14 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 pass
         return
     elif cat == "tools":
+        def _tbtn(text, cb_data, **kw):
+            """Safe button builder: never raises, drops unsupported style/color."""
+            try:
+                return InlineKeyboardButton(text=text, callback_data=cb_data, **kw)
+            except Exception:
+                # Drop style/color and retry plain
+                _kw2 = {k: v for k, v in kw.items() if k not in ("style", "color")}
+                return InlineKeyboardButton(text=text, callback_data=cb_data, **_kw2)
         tools_text = (
             f"{_tg('tools')} <b>بخش ابزارها</b>\n\n"
             "ابزار مورد نظر خود را انتخاب کنید:"
@@ -2198,32 +2209,52 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         _prem_user = (_os.getenv("PREMIUM_BOT_USERNAME") or "").strip().lstrip("@")
         _premium_enabled = bool(_prem_token and _prem_user)
         _tools_rows = [
-            [InlineKeyboardButton(text="🧠 هوش مصنوعی (جیزس)", callback_data=_cb("tool_ai_info", callback.from_user.id))],
-            [InlineKeyboardButton(text="📰 دیده‌بان وب", callback_data=_cb("tool_web_watch_info", callback.from_user.id), style="primary", color="primary")],
-            [InlineKeyboardButton(text="🎨 تولید عکس", callback_data=_cb("tool_image_gen_info", callback.from_user.id), style="primary", color="primary")],
-            [InlineKeyboardButton(text="🤝 تعامل جیزس با دیگران", callback_data=_cb("tool_jesus_interact_info", callback.from_user.id), style="primary", color="primary")],
-            [InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=_cb("tool_calc_info", callback.from_user.id)), InlineKeyboardButton(text="🌐 ترجمه", callback_data=_cb("tool_translate_info", callback.from_user.id))],
-            [InlineKeyboardButton(text="🤖 منشی", callback_data=_cb("tool_secretary_info", callback.from_user.id))],
-            [InlineKeyboardButton(text="🛡 نگهبان چت", callback_data=_cb("tool_guardian_info", callback.from_user.id))],
+            [_tbtn("🧠 هوش مصنوعی (جیزس)", _cb("tool_ai_info", callback.from_user.id))],
+            [_tbtn("📰 دیده‌بان وب", _cb("tool_web_watch_info", callback.from_user.id), style="primary", color="primary")],
+            [_tbtn("🎨 تولید عکس", _cb("tool_image_gen_info", callback.from_user.id), style="primary", color="primary")],
+            [_tbtn("🤝 تعامل جیزس با دیگران", _cb("tool_jesus_interact_info", callback.from_user.id), style="primary", color="primary")],
+            [_tbtn("🧮 ماشین حساب", _cb("tool_calc_info", callback.from_user.id)), _tbtn("🌐 ترجمه", _cb("tool_translate_info", callback.from_user.id))],
+            [_tbtn("🤖 منشی", _cb("tool_secretary_info", callback.from_user.id))],
+            [_tbtn("🛡 نگهبان چت", _cb("tool_guardian_info", callback.from_user.id))],
         ]
         if _premium_enabled:
             _tools_rows.append([
-                InlineKeyboardButton(text="🌟 ایموجی پریمیوم", callback_data=_cb("tool_premium_info", callback.from_user.id))
+                _tbtn("🌟 ایموجی پریمیوم", _cb("tool_premium_info", callback.from_user.id))
             ])
         _tools_rows.extend([
-            [InlineKeyboardButton(text="🔐 چت امن", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="primary", color="primary")],
-            [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
-            [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
-            [InlineKeyboardButton(text="🧹 فیلتر چت بی‌کاربرد", callback_data=_cb("tool_useless_filter_info", callback.from_user.id), style="primary")],
-            [InlineKeyboardButton(text="📡 پینگ", callback_data=_cb("tool_ping_info", callback.from_user.id), style="primary")],
-            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))],
+            [_tbtn("🔐 چت امن", _cb("tool_secure_chat_info", callback.from_user.id), style="primary", color="primary")],
+            [_tbtn("☠️ دشمنان", _cb("tool_enemies_info", callback.from_user.id))],
+            [_tbtn("🎧 پخش مدیا در کال", _cb("tool_voiceplay_info", callback.from_user.id))],
+            [_tbtn("🧹 فیلتر چت بی‌کاربرد", _cb("tool_useless_filter_info", callback.from_user.id), style="primary")],
+            [_tbtn("📡 پینگ", _cb("tool_ping_info", callback.from_user.id), style="primary")],
+            [_tbtn("🔙 بازگشت به پنل", _cb("back_to_panel", callback.from_user.id))],
         ])
-        kb = InlineKeyboardMarkup(inline_keyboard=_tools_rows)
+        try:
+            kb = InlineKeyboardMarkup(inline_keyboard=_tools_rows)
+        except Exception as _kbe:
+            logging.exception(f"[TOOLS] keyboard build failed: {_kbe}")
+            # Fallback: rebuild plain (no style/color) to avoid any aiogram kwarg error
+            _plain_rows = []
+            for _row in _tools_rows:
+                _pr = []
+                for _b in _row:
+                    _kw = {"text": _b.text}
+                    if getattr(_b, "callback_data", None):
+                        _kw["callback_data"] = _b.callback_data
+                    if getattr(_b, "url", None):
+                        _kw["url"] = _b.url
+                    _pr.append(InlineKeyboardButton(**_kw))
+                _plain_rows.append(_pr)
+            kb = InlineKeyboardMarkup(inline_keyboard=_plain_rows)
         try:
             await _edit_panel(callback, tools_text, kb)
             await callback.answer()
         except Exception as e:
-            await callback.answer(f"خطا: {e}", show_alert=True)
+            logging.exception(f"[TOOLS] edit failed: {e}")
+            try:
+                await callback.answer(f"خطا: {e}", show_alert=True)
+            except Exception:
+                pass
         return
 
     if data_str == "tool_secretary_info" or data_str.startswith("tool_sec_smart") or data_str.startswith("tool_sec_plain"):
