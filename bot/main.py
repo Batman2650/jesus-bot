@@ -728,7 +728,7 @@ def _panel_main(user_id, balance):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [_btn("🎮 بازی ها", "cat_games", user_id, style="tab", color="primary", icon="star"), _btn("🛠 ابزار ها", "cat_tools", user_id, style="tab", color="success", icon="settings")],
         [_btn("⚙️ مدیریت", "cat_manage", user_id, style="tab", color="primary", icon="lock"), _btn("🎨 شخصی‌ساز", "cat_personalize", user_id, style="tab", color="success", icon="edit")],
-        [_btn("🛡 امنیت", "cat_security", user_id, style="tab", color="primary", icon="shield"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success", icon="fire")],
+        [_btn("🛡 ضد ریپ", "cat_security", user_id, style="tab", color="primary", icon="shield"), _btn("🎭 تقلب", "cat_cheat", user_id, style="tab", color="success", icon="fire")],
         [_btn("✍️ تبچی", "cat_tabchi", user_id, style="accent", color="primary", icon="chat")],
         [_btn("🔄 بروزرسانی", "refresh_panel", user_id, style="primary", color="success", icon="refresh"), _btn("❌ بستن", "feat_close", user_id, style="danger", color="danger", icon="cancel")]
     ])
@@ -1434,38 +1434,169 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         return
 
     if data_str == "cat_security":
-        info_text = (
-            "🛡 <b>بخش استاک</b>\n\n"
-            "<blockquote>استاک، پروفایل عمومی و آمار فعالیت یک کاربر تلگرام را با آیدی عددی یا یوزرنیم به شما نشان می‌دهد. "
-            "این اطلاعات از منابع عمومی خوانده می‌شود و فقط به <b>پیام‌های ذخیره‌شده (Saved Messages)</b> شما تحویل داده می‌شود.</blockquote>\n\n"
-            "<b>📖 روش استفاده (حتماً داخل Saved Messages):</b>\n"
-            "1️⃣ برو به پیام‌های ذخیره‌شده (Saved Messages) خودت.\n"
-            "2️⃣ دستور <code>.استاک</code> را بفرست.\n"
-            "3️⃣ سلف آیدی عددی یا یوزرنیم هدف را می‌پرسد؛ همان‌جا بفرست.\n"
-            "4️⃣ استعلام از اکانت ادمین انجام می‌شود و نتیجه همان‌جا (Saved Messages) برایت می‌آید.\n\n"
-            "<b>⛔ اگر خارج از Saved Messages بفرستی:</b>\n"
-            "سلف بهت می‌گوید «برای استاک به سیو مسیج خود مراجعه کنید» و دستور را حذف می‌کند.\n\n"
-            "<b>❌ لغو عملیات:</b> <code>.انصراف</code>\n\n"
-            "<b>💡 نکته:</b> فقط اطلاعات عمومی (نام نمایشی، یوزرنیم‌ها، آمار گروه‌ها) نمایش داده می‌شود و به دادهٔ خصوصی دسترسی ندارد.\n\n"
-            "👇 برای کپی، روی هر دستور کلیک کنید:"
-        )
+        # ── Anti-Rip / Dead Man's Switch page ──
+        from bot.database import get_anti_rip_enabled as _gar
         try:
-            from aiogram.types import CopyTextButton
-            _cs = lambda t: InlineKeyboardButton(text=f"📋 {t}", copy_text=CopyTextButton(text=t), style="primary")
-            kb = InlineKeyboardMarkup(inline_keyboard=[
-                [_cs(".استاک")],
-                [_cs(".انصراف")],
-                [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id), style="primary")],
-            ])
+            _ar_enabled = bool(await _gar(callback.from_user.id))
         except Exception:
-            kb = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))]
-            ])
+            _ar_enabled = True
+        try:
+            from bot.anti_rip import is_quiet as _ar_q, quiet_remaining as _ar_rem
+            _ar_quiet = _ar_q(callback.from_user.id)
+            _ar_rem_s = _ar_rem(callback.from_user.id) if _ar_quiet else 0
+        except Exception:
+            _ar_quiet = False
+            _ar_rem_s = 0
+        _ar_status = "🟢 روشن (فعال)" if _ar_enabled else "🔴 خاموش (غیرفعال)"
+        if _ar_quiet and _ar_rem_s > 0:
+            _mm, _ss = divmod(_ar_rem_s, 60)
+            _ar_status += f"\n🛑 در حال سایلنت — باقی‌مانده: <b>{_mm}:{_ss:02d}</b>"
+        info_text = (
+            "🛡 <b>سیستم ضد ریپ | Anti-Rip</b>\n"
+            "<i>Dead Man's Switch — محافظ هوشمند اکانت</i>\n\n"
+            "<blockquote>این سیستم وقتی تشخیص بده اکانتت در حالِ رصد یا اسپم‌بلاک شدنه "
+            "(مثلاً FloodWait یا PeerFlood پشت‌سرهم)، همه‌ی فرایندهای سلف‌بات رو "
+            "<b>به‌طور موقت و خودکار</b> متوقف می‌کنه تا تلگرام فکر کنه همه‌چیز آرومه "
+            "و ریسک اکانتت به صفر برسه. بعد از پایان سکوت، همه‌چیز خودش برمی‌گرده.</blockquote>\n\n"
+            f"<b>📊 وضعیت فعلی:</b> {_ar_status}\n\n"
+            "<b>⚙️ چطور کار می‌کنه؟</b>\n"
+            "1️⃣ <b>تشخیص هوشمند:</b> تعداد خطاهای FloodWait/PeerFlood در یک بازه‌ی زمانی رصد می‌شه.\n"
+            "2️⃣ <b>محاسبه‌ی سطح خطر (AI):</b> بر اساس تعداد و شدت خطاها، سطح خطر (کم/متوسط/زیاد/بحرانی) مشخص می‌شه.\n"
+            "3️⃣ <b>مدت سکوت تطبیقی:</b> بر اساس سطح خطر، مدت سکوت بین <b>۵ تا ۶۰ دقیقه</b> تعیین می‌شه (همیشه متغیر، نه ثابت).\n"
+            "4️⃣ <b>توقف کامل:</b> همه‌ی فرایندها (تبچی، میو، یخچال، فیشینگ، شخصی‌سازی، چرخش پروفایل) موقتاً خاموش می‌شن.\n"
+            "5️⃣ <b>اعلان در Saved Messages:</b> زمان شروع، مدت سکوت، تاریخ شمسی/میلادی و زمان رفع محدودیت با اموجی پریمیوم برات ارسال می‌شه.\n"
+            "6️⃣ <b>آزادسازی خودکار:</b> بعد از پایان مدت، همه‌ی فرایندها از سر گرفته می‌شن و پیام «آزاد شدی» برات میاد.\n\n"
+            "<b>🎮 کنترل دستی:</b>\n"
+            "• <code>.پنیک 30</code> — فعال‌سازی دستی سایلنت برای ۳۰ دقیقه\n"
+            "• <code>.پنیک خاموش</code> — خاموش کردن دستی سایلنت\n"
+            "• <code>.ضد ریپ</code> — نمایش وضعیت و زمان باقی‌مانده\n\n"
+            "<b>🔒 نکته‌ی مهم:</b> این تنظیمات <b>اختصاصی حساب خودت</b> هست و روی بقیه‌ی کاربران تأثیری نداره. "
+            "همچنین این سیستم <b>هیوریستیک</b> هست — تلگرام ریپورت رو مستقیم اطلاع نمی‌ده، "
+            "پس از سیگنال‌های غیرمستقیم (FloodWait/PeerFlood) استفاده می‌کنیم.\n\n"
+            "<b>💡 توصیه:</b> همیشه روشن باشه تا اکانتت در امان باشه."
+        )
+        _toggle_label = "🔴 خاموش کردن Anti-Rip" if _ar_enabled else "🟢 روشن کردن Anti-Rip"
+        _toggle_style = "danger" if _ar_enabled else "success"
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=_toggle_label, callback_data=_cb("antirip_toggle", callback.from_user.id), style=_toggle_style)],
+            [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id), style="primary")],
+        ])
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "antirip_toggle":
+        from bot.database import get_anti_rip_enabled as _gar2, set_anti_rip_enabled as _sar2
+        _new = False
+        try:
+            _cur = bool(await _gar2(callback.from_user.id))
+            _new = not _cur
+            await _sar2(callback.from_user.id, _new)
+            if not _new:
+                # Disabling → also exit any active silent mode
+                try:
+                    from bot.anti_rip import exit_quiet as _eq
+                    await _eq(callback.from_user.id, notify=False)
+                except Exception:
+                    pass
+            else:
+                # Enabling → send a Saved Messages notice immediately so the user
+                # sees exactly when the switch is armed and what to expect.
+                try:
+                    from selfbot.manager import ACTIVE_CLIENTS as _AC
+                    from bot.anti_rip import _notify_silent_start as _nss
+                    _cl = _AC.get(int(callback.from_user.id))
+                    if _cl:
+                        import time as _t
+                        _until_demo = _t.time() + 0  # not entering quiet yet, just arming
+                        # Inform the user that Anti-Rip is armed (not yet silent).
+                        from bot.anti_rip import _tg_emoji as _tg
+                        from datetime import datetime as _dt
+                        import pytz as _pytz
+                        _now = _dt.now(_pytz.timezone('Asia/Tehran'))
+                        _mil = _now.strftime('%Y/%m/%d')
+                        _clk = _now.strftime('%H:%M:%S')
+                        try:
+                            from persiantools.jdatetime import JalaliDate as _JD
+                            _sh = _JD(_now).strftime('%Y/%m/%d')
+                        except Exception:
+                            _sh = _mil
+                        _txt = (
+                            "╭──────────────────────────────╮\n"
+                            f"   {_tg('shield', '🛡')}  <b><i>Anti-Rip | مسلح شد</i></b>  {_tg('shield', '🛡')}\n"
+                            "╰──────────────────────────────╯\n\n"
+                            "<blockquote>"
+                            f"{_tg('check', '✅')} <b>سیستم ضد ریپ با موفقیت روشن شد.</b>\n\n"
+                            f"{_tg('clock', '⏱')} <b>زمان فعال‌سازی:</b> <code>{_clk}</code>\n"
+                            f"{_tg('calendar', '📅')} <b>تاریخ:</b> شمسی <code>{_sh}</code> | میلادی <code>{_mil}</code>\n\n"
+                            f"{_tg('lock', '🔒')} <b>وضعیت:</b> در حالت آماده‌باش.\n"
+                            "اگر تلگرام سیگنال خطر (FloodWait/PeerFlood پشت‌سرهم) بدهد، "
+                            "سلف‌بات به‌طور خودکار وارد حالت سایلنت می‌شود و همه‌ی فرایندها "
+                            "موقتاً متوقف می‌شوند.\n\n"
+                            f"{_tg('unlock', '🔓')} <b>مدت سکوت:</b> تطبیقی بین <b>۵ تا ۶۰ دقیقه</b> بر اساس سطح خطر.\n"
+                            f"{_tg('clock', '⏱')} <b>زمان رفع محدودیت:</b> هنگام فعال شدن سایلنت در همین چت اعلام می‌شود.\n"
+                            "</blockquote>\n\n"
+                            f"<blockquote>برای خاموش کردن دستی: <code>.پنیک خاموش</code>\n"
+                            f"برای فعال‌سازی دستی: <code>.پنیک 30</code></blockquote>\n\n"
+                            f"<blockquote expandable>{_tg('sparkles', '✨')} <i>Jesus Self • Anti-Rip</i></blockquote>"
+                        )
+                        try:
+                            await _cl.send_message("me", _txt, parse_mode="html")
+                        except Exception as _se:
+                            logging.debug(f"[ANTI-RIP] arm notice failed: {_se}")
+                except Exception as _e2:
+                    logging.debug(f"[ANTI-RIP] arm notice skipped: {_e2}")
+            await callback.answer(
+                f"{'✅ Anti-Rip روشن شد' if _new else '🔴 Anti-Rip خاموش شد'}",
+                show_alert=True,
+            )
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        # Re-render the security page directly (don't rely on recursive dispatch).
+        try:
+            from bot.database import get_anti_rip_enabled as _gar3
+            _en = bool(await _gar3(callback.from_user.id))
+            from bot.anti_rip import is_quiet as _iq3, quiet_remaining as _qr3
+            _q3 = _iq3(callback.from_user.id)
+            _r3 = _qr3(callback.from_user.id) if _q3 else 0
+            _st3 = "🟢 روشن (فعال)" if _en else "🔴 خاموش (غیرفعال)"
+            if _q3 and _r3 > 0:
+                _mm3, _ss3 = divmod(_r3, 60)
+                _st3 += f"\n🛑 در حال سایلنت — باقی‌مانده: <b>{_mm3}:{_ss3:02d}</b>"
+            info_text3 = (
+                "🛡 <b>سیستم ضد ریپ | Anti-Rip</b>\n"
+                "<i>Dead Man's Switch — محافظ هوشمند اکانت</i>\n\n"
+                "<blockquote>این سیستم وقتی تشخیص بده اکانتت در حالِ رصد یا اسپم‌بلاک شدنه "
+                "(مثلاً FloodWait یا PeerFlood پشت‌سرهم)، همه‌ی فرایندهای سلف‌بات رو "
+                "<b>به‌طور موقت و خودکار</b> متوقف می‌کنه تا تلگرام فکر کنه همه‌چیز آرومه "
+                "و ریسک اکانتت به صفر برسه. بعد از پایان سکوت، همه‌چیز خودش برمی‌گرده.</blockquote>\n\n"
+                f"<b>📊 وضعیت فعلی:</b> {_st3}\n\n"
+                "<b>⚙️ چطور کار می‌کنه؟</b>\n"
+                "1️⃣ <b>تشخیص هوشمند:</b> تعداد خطاهای FloodWait/PeerFlood در یک بازه‌ی زمانی رصد می‌شه.\n"
+                "2️⃣ <b>محاسبه‌ی سطح خطر (AI):</b> بر اساس تعداد و شدت خطاها، سطح خطر (کم/متوسط/زیاد/بحرانی) مشخص می‌شه.\n"
+                "3️⃣ <b>مدت سکوت تطبیقی:</b> بر اساس سطح خطر، مدت سکوت بین <b>۵ تا ۶۰ دقیقه</b> تعیین می‌شه.\n"
+                "4️⃣ <b>توقف کامل:</b> همه‌ی فرایندها (تبچی، میو، یخچال، فیشینگ، شخصی‌سازی، چرخش پروفایل) موقتاً خاموش می‌شن.\n"
+                "5️⃣ <b>اعلان در Saved Messages:</b> زمان شروع، مدت سکوت، تاریخ شمسی/میلادی و زمان رفع محدودیت با اموجی پریمیوم برات ارسال می‌شه.\n"
+                "6️⃣ <b>آزادسازی خودکار:</b> بعد از پایان مدت، همه‌ی فرایندها از سر گرفته می‌شن و پیام «آزاد شدی» برات میاد.\n\n"
+                "<b>🎮 کنترل دستی:</b>\n"
+                "• <code>.پنیک 30</code> — فعال‌سازی دستی سایلنت برای ۳۰ دقیقه\n"
+                "• <code>.پنیک خاموش</code> — خاموش کردن دستی سایلنت\n"
+                "• <code>.ضد ریپ</code> — نمایش وضعیت و زمان باقی‌مانده\n\n"
+                "<b>🔒 نکته:</b> این تنظیمات اختصاصی حساب خودت هست و روی بقیه تأثیری نداره.\n"
+                "<b>💡 توصیه:</b> همیشه روشن باشه تا اکانتت در امان باشه."
+            )
+            _lbl = "🔴 خاموش کردن Anti-Rip" if _en else "🟢 روشن کردن Anti-Rip"
+            _stl = "danger" if _en else "success"
+            kb3 = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=_lbl, callback_data=_cb("antirip_toggle", callback.from_user.id), style=_stl)],
+                [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id), style="primary")],
+            ])
+            await _edit_panel(callback, info_text3, kb3)
+        except Exception:
+            pass
         return
 
     if data_str == "cat_casino_info":

@@ -123,6 +123,13 @@ async def _loop(client, me_id):
     last_cooldown = None  # detect interval change from the user
     while True:
         try:
+            try:
+                from bot.anti_rip import is_quiet as _is_q
+                if _is_q(me_id):
+                    await asyncio.sleep(15)
+                    continue
+            except Exception:
+                pass
             if not client.is_connected():
                 await asyncio.sleep(2)
                 next_send = None

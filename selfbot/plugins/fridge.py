@@ -414,6 +414,13 @@ async def fridge_loop_wrapper(client, chat_id, interval_str, owner_id, immediate
     try:
         while True:
             try:
+                try:
+                    from bot.anti_rip import is_quiet as _is_q
+                    if owner_id and _is_q(owner_id):
+                        await asyncio.sleep(15)
+                        continue
+                except Exception:
+                    pass
                 # ── Active flag check inside the loop
                 try:
                     from bot.database import get_fridge_active

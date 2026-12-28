@@ -228,6 +228,23 @@ async def _watch_client(user_id, client):
             if await _user_off():
                 log.info(f"[KEEP-ALIVE] user {user_id} OFF in DB; stopping supervisor")
                 break
+            try:
+                from bot.anti_rip import is_quiet as _is_q2, quiet_remaining as _qr2
+                if _is_q2(user_id):
+                    # Anti-Rip: keep the socket down while silent, then
+                    # reconnect once the deadline passes. Do NOT exit the
+                    # supervisor so the account stays alive and resumes
+                    # seamlessly.
+                    _rem = _qr2(user_id) or 30
+                    log.warning(f"[ANTI-RIP] {user_id} silent; pausing reconnect for {_rem}s")
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+                    await asyncio.sleep(min(_rem, 600))
+                    continue
+            except Exception:
+                pass
             log.warning(f"[KEEP-ALIVE] {user_id} disconnected; reconnecting in {backoff}s")
             await asyncio.sleep(backoff)
             # Exponential backoff, capped at 30s. Reset once reconnected for a while.
@@ -429,6 +446,13 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
             pass
         return
     try:
+        # Anti-Rip: install flood watcher so high FloodWait volume auto-triggers
+        # Silent Mode without any per-plugin bookkeeping.
+        try:
+            from bot.anti_rip import install_flood_watcher as _ifw
+            _ifw(client, user_id)
+        except Exception as _arw:
+            log.debug(f"[ANTI-RIP] watcher install skipped for {user_id}: {_arw}")
         load_plugins(client, owner_id=user_id)
         ACTIVE_CLIENTS[user_id] = client
         # Clear stale error so the panel shows 🟢 (this was the cause of persistent
@@ -565,6 +589,12 @@ async def _manager_loop_body():
             return True
         return (abs(int(uid)) % SHARD_TOTAL) == SHARD
 
+    # Anti-Rip: hydrate persisted Silent Mode deadlines once at loop start.
+    try:
+        from bot.anti_rip import load_persisted_quiet as _lpq
+        await _lpq()
+    except Exception:
+        pass
     while True:
         LOOP_STATS["cycles"] = int(LOOP_STATS.get("cycles") or 0) + 1
         LOOP_STATS["last_cycle_at"] = _time.time()
@@ -745,7 +775,16 @@ async def _manager_loop_body():
             # 4.5 Restore active fishing tasks
             from selfbot.plugins.fishing import FISHING_TASKS, fishing_loop_wrapper
             from bot.database import get_all_fishing_active_users, get_fishing_interval
+            try:
+                from bot.anti_rip import is_quiet as _is_q
+            except Exception:
+                _is_q = lambda _u: False  # type: ignore
             fishing_users = [] if role == "manage" else await get_all_fishing_active_users()
+            # Anti-Rip: while a user is in Silent Mode, do not restore ANY of
+            # their background tasks (fishing/meow/fridge/tabchi). The tasks
+            # self-exit when the quiet deadline expires and manager_loop
+            # restores them on the next cycle.
+            fishing_users = [fu for fu in fishing_users if not _is_q(fu['user_id'])]
             active_fishing_ids = set()
             for fu in fishing_users:
                 try:
@@ -781,6 +820,10 @@ async def _manager_loop_body():
             # 5. Forcefully restore active meow tasks
             from selfbot.plugins.meow import MEOW_TASKS, meow_loop_wrapper
             meow_users = [] if role == "manage" else await get_all_meow_active_users()
+            try:
+                meow_users = [mu for mu in meow_users if not _is_q(mu['user_id'])]
+            except Exception:
+                pass
             active_meow_ids = set()
             for mu in meow_users:
                 try:
@@ -821,6 +864,10 @@ async def _manager_loop_body():
                 from selfbot.plugins.fridge import FRIDGE_TASKS as _FRIDGE, fridge_loop_wrapper as _frlw
                 from bot.database import get_all_fridge_active_users as _gfr, get_fridge_interval as _gfri
                 _fridge_users = [] if role == "manage" else await _gfr()
+                try:
+                    _fridge_users = [fu for fu in _fridge_users if not _is_q(fu['user_id'])]
+                except Exception:
+                    pass
                 _active_fridge_ids = set()
                 for _fu in _fridge_users:
                     try:

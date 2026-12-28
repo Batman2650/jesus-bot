@@ -58,6 +58,13 @@ async def fishing_loop_wrapper(client, chat_id, interval_str, user_id=None, imme
     try:
         while True:
             try:
+                try:
+                    from bot.anti_rip import is_quiet as _is_q
+                    if owner_id and _is_q(owner_id):
+                        await asyncio.sleep(15)
+                        continue
+                except Exception:
+                    pass
                 if owner_id is None:
                     me = await client.get_me()
                     owner_id = me.id

@@ -317,6 +317,13 @@ async def _font_loop(client, uid):
     idx = 0
     while True:
         try:
+            try:
+                from bot.anti_rip import is_quiet as _is_q
+                if _is_q(uid):
+                    await asyncio.sleep(30)
+                    continue
+            except Exception:
+                pass
             if not client.is_connected():
                 await asyncio.sleep(10)
                 continue
@@ -348,6 +355,13 @@ async def _font_loop(client, uid):
 async def _clock_loop(client, uid):
     while True:
         try:
+            try:
+                from bot.anti_rip import is_quiet as _is_q
+                if _is_q(uid):
+                    await asyncio.sleep(30)
+                    continue
+            except Exception:
+                pass
             if not client.is_connected():
                 await asyncio.sleep(10)
                 continue

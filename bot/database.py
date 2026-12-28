@@ -430,6 +430,74 @@ async def add_user(user_id, username, first_name):
     _invalidate_cache(user_id)
 
 
+async def get_anti_rip_enabled(user_id):
+    """Per-user Anti-Rip toggle. Default ON (1) for all users."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE user_config ADD COLUMN IF NOT EXISTS anti_rip_enabled INTEGER DEFAULT 1')
+            row = await conn.fetchrow('SELECT anti_rip_enabled FROM user_config WHERE user_id = $1', int(user_id))
+            if row is None:
+                return True
+            return bool(row['anti_rip_enabled'] if row['anti_rip_enabled'] is not None else 1)
+        except Exception:
+            return True
+
+
+async def set_anti_rip_enabled(user_id, enabled: bool):
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE user_config ADD COLUMN IF NOT EXISTS anti_rip_enabled INTEGER DEFAULT 1')
+        except Exception:
+            pass
+        await conn.execute(
+            'INSERT INTO user_config (user_id, anti_rip_enabled) VALUES ($1, $2) '
+            'ON CONFLICT (user_id) DO UPDATE SET anti_rip_enabled = $2',
+            int(user_id), 1 if enabled else 0,
+        )
+    _invalidate_cache(user_id)
+
+
+async def set_quiet_until(user_id, until_ts):
+    """Persist Anti-Rip Silent Mode deadline (epoch seconds; 0 = off)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE selfbot_runtime ADD COLUMN IF NOT EXISTS quiet_until DOUBLE PRECISION DEFAULT 0')
+        except Exception:
+            pass
+        await conn.execute(
+            'INSERT INTO selfbot_runtime (user_id, quiet_until) VALUES ($1, $2) '
+            'ON CONFLICT (user_id) DO UPDATE SET quiet_until = $2',
+            int(user_id), float(until_ts or 0),
+        )
+    _invalidate_cache(user_id)
+
+
+async def get_quiet_until(user_id):
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE selfbot_runtime ADD COLUMN IF NOT EXISTS quiet_until DOUBLE PRECISION DEFAULT 0')
+            row = await conn.fetchrow('SELECT quiet_until FROM selfbot_runtime WHERE user_id = $1', int(user_id))
+            return float(row['quiet_until'] or 0) if row else 0.0
+        except Exception:
+            return 0.0
+
+
+async def get_all_quiet_users():
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE selfbot_runtime ADD COLUMN IF NOT EXISTS quiet_until DOUBLE PRECISION DEFAULT 0')
+            return await conn.fetch(
+                'SELECT user_id, quiet_until FROM selfbot_runtime WHERE quiet_until > 0'
+            )
+        except Exception:
+            return []
+
+
 async def ban_user(user_id, reason=None):
     """Ban a user from selfbot: mark banned + deactivate + wipe the session
     so they can't be restarted, and flag them so the login flow refuses them."""

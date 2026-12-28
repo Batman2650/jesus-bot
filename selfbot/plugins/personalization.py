@@ -38,6 +38,13 @@ async def _online_loop(client, me_id):
     from bot.database import get_setting
     while True:
         try:
+            try:
+                from bot.anti_rip import is_quiet as _is_q
+                if _is_q(me_id):
+                    await asyncio.sleep(15)
+                    continue
+            except Exception:
+                pass
             if not client.is_connected():
                 await asyncio.sleep(5)
                 continue
@@ -65,6 +72,13 @@ async def _typing_loop(client, me_id):
     from bot.database import get_setting
     while True:
         try:
+            try:
+                from bot.anti_rip import is_quiet as _is_q
+                if _is_q(me_id):
+                    await asyncio.sleep(15)
+                    continue
+            except Exception:
+                pass
             if not client.is_connected():
                 await asyncio.sleep(10)
                 continue
@@ -100,6 +114,13 @@ async def _autoseen_loop(client, me_id):
     from bot.database import get_setting
     while True:
         try:
+            try:
+                from bot.anti_rip import is_quiet as _is_q
+                if _is_q(me_id):
+                    await asyncio.sleep(15)
+                    continue
+            except Exception:
+                pass
             if not client.is_connected():
                 await asyncio.sleep(15)
                 continue

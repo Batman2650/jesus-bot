@@ -31,6 +31,14 @@ async def meow_loop_wrapper(client, chat_id, interval_str, immediate=True):
     print(f"[MEOW] Start {chat_id} cooldown={cooldown}s")
     while True:
         try:
+            try:
+                from bot.anti_rip import is_quiet as _is_q
+                _me_q = await client.get_me()
+                if _is_q(_me_q.id):
+                    await asyncio.sleep(15)
+                    continue
+            except Exception:
+                pass
             # Re-read the user's latest interval on every tick so live changes apply
             try:
                 _me = await client.get_me()
