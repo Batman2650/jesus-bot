@@ -1487,6 +1487,18 @@ async def _web_search(query: str, status_update=None, english_query: str | None 
         jobs.append(asyncio.create_task(_mojeek_snippets(_eng_q, proxy)))
         jobs.append(asyncio.create_task(_google_news_rss(_eng_q, proxy)))
         jobs.append(asyncio.create_task(_bing_news_rss(_eng_q, proxy)))
+        # Extra targeted queries for latest-version questions.
+        try:
+            _extra = [
+                f"{_tech_hit} newest model announcement",
+                f"{_tech_hit} release notes latest",
+                f"OpenAI latest model" if _tech_hit in ("ChatGPT", "GPT") else f"{_tech_hit} official news",
+            ]
+            for _q2 in _extra:
+                jobs.append(asyncio.create_task(_ddg_snippets(_q2, proxy)))
+                jobs.append(asyncio.create_task(_google_news_rss(_q2, proxy)))
+        except Exception:
+            pass
     # English search: use the pre-translated query when given, else translate.
     if not _eng_q:
         _en = english_query
@@ -2359,7 +2371,7 @@ def register(client, owner_id: int | None = None) -> None:
         if mem:
             print(f"[AI-mem] loaded {len(mem)} turns for owner={owner_uid} sender={_sender}")
             _lines = [
-                "[تاریخچهٔ گفتگوی قبلی این کاربر با تو — این ادامهٔ همان مکالمه است. آن را کامل بخوان، به آن ارجاع بده و مثل ادامهٔ طبیعی گفتگو جواب بده. «سلام/خوش‌آمدگویی تازه» نکن و خودت را دوباره معرفی نکن؛ فقط اگر کاربر تازه سلام کرد جواب کوتاه بده و ادامه بده. کلمه‌به‌کلمه تکرار نکن.]"
+                "[تاریخچهٔ گفتگوی قبلی این کاربر با تو — این ادامهٔ همان مکالمه است. آن را فقط برای فهمیدن بافت و ادامهٔ گفتگو بخوان؛ این حافظه منبع اطلاعات واقعی/خبری نیست و هرگز نباید به عنوان منبع یا آدرس برای حقایق استفاده شود. «سلام/خوش‌آمدگویی تازه» نکن و خودت را دوباره معرفی نکن. کلمه‌به‌کلمه تکرار نکن.]"
             ]
             for m in mem[-16:]:
                 _role = "کاربر" if m["role"] == "user" else "جیزس"
@@ -2408,7 +2420,9 @@ def register(client, owner_id: int | None = None) -> None:
                 "۴) اگر چند منبع تناقض داشتن، معتبرترین رو انتخاب کن و کوتاه بگو.\n"
                 "۵) اولویت با تازه‌ترین اطلاعات و تاریخ‌هاست: به تاریخ انتشار منابع (مثل pubDate / تاریخ خبر) توجه کن و جدیدترین را انتخاب کن.\n"
                 "۶) هرگز از لینک‌های ریدایرکت/ترکینگ مثل bing.com/ck/a یا google.com/url استفاده نکن؛ فقط لینک مستقیم منبع.\n"
-                "۷) اگر کاربر دربارهٔ «آخرین/جدیدترین نسخه» پرسید، فقط بر اساس جدیدترین منابع خبری/رسمی همین نتایج جواب بده و تاریخ آن را ذکر کن؛ اگر مطمئن نیستی، صادقانه بگو.\n\n"
+                "۷) اگر کاربر دربارهٔ «آخرین/جدیدترین نسخه» پرسید، فقط بر اساس جدیدترین منابع خبری/رسمی همین نتایج جواب بده و تاریخ آن را ذکر کن؛ اگر مطمئن نیستی، صادقانه بگو.\n"
+                "۸) حافظه/تاریخچهٔ گفتگو فقط برای فهمیدن ادامهٔ مکالمه است و هرگز منبع حقیقت نیست. اگر بین حافظه و «نتایج زندهٔ وب» تضاد بود، همیشه نتایج زندهٔ وب معتبر است.\n"
+                "۹) برای هر سؤال واقعی/خبری، پاسخ باید شامل حداقل یک لینک مستقیم از همان نتایج وب باشد که ادعا را تأیید می‌کند. اگر در نتایج هیچ منبعی برای آن ادعا نیست، آن ادعا را ننویس و صادقانه بگو منبع معتبری پیدا نکردم.\n\n"
                 f"User Question: {prompt}{_target_block}{context_text}{_lang_lock}"
             )
         else:
