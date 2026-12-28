@@ -2201,6 +2201,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             [InlineKeyboardButton(text="🔐 چت امن", callback_data=_cb("tool_secure_chat_info", callback.from_user.id), style="primary", color="primary")],
             [InlineKeyboardButton(text="☠️ دشمنان", callback_data=_cb("tool_enemies_info", callback.from_user.id))],
             [InlineKeyboardButton(text="🎧 پخش مدیا در کال", callback_data=_cb("tool_voiceplay_info", callback.from_user.id))],
+            [InlineKeyboardButton(text="🧹 فیلتر چت بی‌کاربرد", callback_data=_cb("tool_useless_filter_info", callback.from_user.id), style="primary")],
             [InlineKeyboardButton(text="📡 پینگ", callback_data=_cb("tool_ping_info", callback.from_user.id), style="primary")],
             [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data=_cb("back_to_panel", callback.from_user.id))],
         ])
@@ -2288,6 +2289,36 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         try:
             await _edit_panel(callback, info_text, kb)
             await callback.answer("✅ تغییر کرد" if _toggle is not None else None)
+        except Exception as e:
+            await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "tool_useless_filter_info":
+        info_text = (
+            "🧹 <b>فیلتر چت‌های بی‌کاربرد</b>\n\n"
+            "<blockquote>این ابزار چت‌هایی که برات حکم اسپم دارن رو پیدا می‌کنه — "
+            "چت‌هایی که خیلی وقته سراغشون نرفتی، انبوه پیام خوانده‌نشده دارن، "
+            "یا پر از کلمات تبلیغاتی هستن.</blockquote>\n\n"
+            "<b>⚙️ معیارهای تشخیص:</b>\n"
+            "• 📩 پیام‌های خوانده‌نشده‌ی زیاد\n"
+            "• ⏳ مدت طولانی بدون بازدید\n"
+            "• 📢 کلمات تبلیغاتی در آخرین پیام\n"
+            "• 🤖 ربات‌هایی که پیام انبوه می‌فرستن\n\n"
+            "<b>📖 روش استفاده:</b>\n"
+            "در هر چتی (ترجیحاً Saved Messages) دستور زیر رو بفرست:\n"
+            "<code>.آغاز فیلترینگ چت های بی کاربرد</code>\n\n"
+            "<b>🛠 بعد از اسکن:</b>\n"
+            "یه لیست برات میاد با دکمه‌های اینلاین. برای هر چت دو دکمه هست:\n"
+            "• <b>📦 آرشیو</b> — بی‌صدا + بایگانی\n"
+            "• <b>🗑 حذف</b> — خروج/حذف کامل\n"
+            "دونه‌دونه انتخاب کن تا از شر چت‌های بی‌کاربرد خلاص شی."
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")]
+        ])
+        try:
+            await _edit_panel(callback, info_text, kb)
+            await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
         return
