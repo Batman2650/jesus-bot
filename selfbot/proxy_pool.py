@@ -165,6 +165,55 @@ def extract_proxies_from_text(text: str) -> list[str]:
     return out
 
 
+# Public raw proxy lists (HTTPS — not blocked even when Telegram MTProto is).
+# These are aggregated + verified lists refreshed hourly.
+PUBLIC_SOURCES = [
+    "https://tgmtproxy.github.io/mtproxy/proxies.txt",
+    "https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/proxies.txt",
+]
+
+
+async def fetch_from_urls(urls: list[str] | None = None, timeout: int = 15) -> int:
+    """Download MTProxy links from public raw text lists and merge into proxies.txt.
+
+    Returns the number of NEW proxies added.
+    """
+    import aiohttp
+    srcs = urls or PUBLIC_SOURCES
+    found: list[str] = []
+    for url in srcs:
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+                async with s.get(url) as resp:
+                    if resp.status != 200:
+                        log.warning(f"[proxy_pool] {url} -> HTTP {resp.status}")
+                        continue
+                    txt = await resp.text(errors="ignore")
+            n_before = len(found)
+            for line in txt.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                for p in extract_proxies_from_text(line):
+                    found.append(p)
+            log.info(f"[proxy_pool] {url} -> {len(found) - n_before} proxies")
+        except Exception as e:
+            log.warning(f"[proxy_pool] fetch {url} failed: {type(e).__name__}: {e}")
+    if not found:
+        return 0
+    existing = _read_proxy_file()
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for p in found + existing:
+        if p and p not in seen:
+            seen.add(p)
+            uniq.append(p)
+    save_proxies(uniq)
+    load_proxies()
+    log.info(f"[proxy_pool] public fetch → {len(uniq)} total proxies in pool")
+    return len(found)
+
+
 async def refresh_from_channels(client, channels: list[str] | None = None, limit: int = 200) -> int:
     """Read recent messages from trusted Telegram channels and collect MTProxy links.
 

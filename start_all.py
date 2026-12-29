@@ -1135,6 +1135,22 @@ async def run_all():
     # whole startup (both management bot and selfbot would appear dead).
     try:
         from selfbot.auto_proxy import ensure_proxy_env, proxy_refresh_loop
+        # If the proxy pool is empty, auto-fetch MTProxy links from public
+        # HTTPS lists (Telegram MTProto may be DPI-blocked on this host while
+        # normal HTTPS works). This gives the selfbot working proxies on boot
+        # without manual setup.
+        try:
+            from selfbot.proxy_pool import load_proxies, fetch_from_urls
+            if not load_proxies():
+                log.info("Proxy pool empty — fetching MTProxy list from public sources...")
+                try:
+                    await asyncio.wait_for(fetch_from_urls(), timeout=25)
+                except asyncio.TimeoutError:
+                    log.warning("Public proxy fetch timed out")
+                except Exception as _fex:
+                    log.warning(f"Public proxy fetch failed: {_fex}")
+        except Exception as _px:
+            log.warning(f"Proxy pool bootstrap skipped: {_px}")
         try:
             best = await asyncio.wait_for(ensure_proxy_env(), timeout=20)
         except asyncio.TimeoutError:

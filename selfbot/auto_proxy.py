@@ -184,9 +184,19 @@ async def ensure_proxy_env(force: bool = False) -> str | None:
 
 
 async def proxy_refresh_loop(interval_seconds: int = 600):
+    _tick = 0
     while True:
         await asyncio.sleep(interval_seconds)
+        _tick += 1
         try:
+            # Every 3rd tick (~30 min), refresh the MTProxy list from public
+            # HTTPS sources so the pool never goes stale.
+            if _tick % 3 == 0:
+                try:
+                    from selfbot.proxy_pool import fetch_from_urls
+                    await fetch_from_urls()
+                except Exception as _fe:
+                    log.debug(f"[auto_proxy] pool refresh failed: {_fe}")
             # Re-evaluate on every tick: a previously working local proxy may
             # have gone away, and a new one may have appeared.
             await ensure_proxy_env(force=False)
