@@ -11,30 +11,43 @@
 
 ## Comparison (no-card hosts, sleep allowed)
 
+> **2026 update:** Hugging Face Docker/Gradio Spaces now require a **paid plan** to create — no longer free. Removed from the list.
+
 | Host | Card? | RAM / CPU | Disk | Sleep | Kept awake by uptime ping? | Verdict |
 |------|-------|-----------|------|-------|---------------------------|---------|
-| **Hugging Face Spaces** | No | **2 vCPU / 16 GB** | ephemeral 50 GB | 48 h inactivity | ✅ Yes (ping every ~30 min) | **Best no-card fit — 16 GB RAM, permanent** |
-| **Render (Free)** | No | 512 MB / 0.1 CPU | ephemeral | 15 min inactivity | ✅ Yes | ⚠️ RAM too low (~580 MB peak → OOM risk) |
+| **Render (Free)** | No | 512 MB / 0.1 CPU | ephemeral | 15 min inactivity | ✅ Yes | **Best no-card permanent — 750 h/month = 24/7** |
+| **SnapDeploy** | No | 512 MB / 0.25 vCPU | ephemeral | 15 min | ✅ Yes | ⚠️ Only 100 h/month (≈4 days) |
+| **Railway (Free)** | No | 0.5 GB / 1 vCPU | ephemeral | 5–10 min | ✅ Yes | ⚠️ $5/month usage cap |
+| **Back4App Containers** | No | 256 MB / 0.25 CPU | ephemeral | ~60 min | n/a | Too weak |
 | **FreeVPS.edu.pl** | No | 4-Core / 4 GB | 40 GB | none (24/7) | n/a | Community offer, not guaranteed permanent |
-| **SnapDeploy** | No | 4 containers, 100 h/mo | ephemeral | n/a | n/a | 100 h/mo too low |
-| **Deplexo** | No | 1 app, always-on | ephemeral | none | n/a | Weak specs, unclear permanence |
-| **Cloady** | No | 0.5 vCPU / 1 GB | 5 GB | none | n/a | RAM too low |
-| **Back4app Containers** | No | 0.25 CPU / 256 MB | ephemeral | n/a | n/a | Too weak |
-| **Serv00 / Alwaysdata** | No | 512 MB / 256 MB | 3–5 GB | none | n/a | RAM too low |
 
 ## Recommendation
 
-**Hugging Face Spaces** is the best no-card, permanent, sleep-allowed option:
+**Render (Free)** is the best no-card, permanent, sleep-allowed option:
 
-- **2 vCPU / 16 GB RAM** — comfortably above the ~580 MB peak.
-- **No credit card**.
-- Sleeps after ~48 h of inactivity — an uptime ping every 30 min keeps it awake 24/7.
-- **Ephemeral disk is fine**: `SESSION_STRING` / secrets live in Space **Secrets** (persistent), sessions are stored in the database, and `proxies.txt` auto-fetches on boot. Logs are not critical.
+- **750 free instance-hours per month** — 744 h is a full 24/7 month, so it fits exactly.
+- **No credit card required** (official docs: if you exceed bandwidth without a payment method, Render suspends free services — no card needed).
+- Sleeps after 15 min idle — an uptime ping every 5–10 min keeps it awake 24/7.
+- **Ephemeral disk is fine**: `SESSION_STRING` / secrets live in **Environment Variables** (persistent), sessions are stored in the database, `proxies.txt` auto-fetches on boot.
 - Uses the existing `Dockerfile` (binds `0.0.0.0:$PORT`).
 
-**Render** also works without a card but 512 MB RAM is too tight (InstaBox peaked at ~580 MB).
+**Caveat — 512 MB RAM.** Observed peak on InstaBox was ~580 MB. On Render it may OOM at peak. Mitigations: keep the selfbot idle, disable heavy plugins (voiceplay), and monitor the Render logs.
+
+**SnapDeploy** (100 h/month) and **Railway Free** ($5/month) are too capped for 24/7.
 
 **FreeVPS.edu.pl** (4C/4 GB, 24/7, no card) is a good backup, but not guaranteed permanent.
+
+## Render setup (no card)
+
+1. Sign up at https://dashboard.render.com/register (no card).
+2. **New → Web Service** → connect your GitHub repo.
+3. **Runtime**: Docker (uses the repo's `Dockerfile`).
+4. **Instance type**: **Free**.
+5. **Environment variables** (Settings → Environment):
+   - `API_ID`, `API_HASH`, `SESSION_STRING`, `BOT_TOKEN`, `ADMIN_ID`, `DATABASE_URL`, `ENCRYPTION_KEY`, `ROLE=all`
+   - `PORT` is injected by Render automatically.
+6. Deploy. Render builds the Dockerfile and starts `start_all.py`.
+7. **Uptime ping**: add a free monitor on https://uptimerobot.com or https://cron-job.org pointing at `https://<your-service>.onrender.com/healthz` every 5–10 minutes to prevent spin-down.
 
 ## Setup
 
