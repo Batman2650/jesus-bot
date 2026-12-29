@@ -15,9 +15,9 @@
 
 | Host | Card? | RAM / CPU | Disk | Type | Sleep | Conditions | Verdict |
 |------|-------|-----------|------|------|-------|------------|---------|
-| **RAW (rawhq)** | **No** | **2 vCPU / 4 GB** | **40 GB SSD** | **Real Linux VM (root + SSH + public IPv4)** | none | None | **🏆 Best overall — no conditions** |
+| **Altare** | **No** | **4 GB RAM / 125% CPU** | 15 GB | SSH sandbox (container, no dedicated public IP) | **none (no sleep)** | None (Discord link at signup) | **🏆 Best no-card ≥4 GB — no conditions** |
 | **FreeVPS.edu.pl** | No | **4 Ryzen cores / 4 GB DDR5** | 60 GB NVMe | Real VPS (root + SSH) | none | Student `.edu` email or student ID | **🥈 Best for students** |
-| **Altare** | No | **6 GB RAM / 150% CPU** | n/a | Cloud VM | none | Up to 4 servers per team | **🥉 Highest RAM (6 GB)** |
+| **RAW (rawhq)** | **Yes** (now paid) | 2 vCPU / 4 GB | 40 GB SSD | Real VM | none | ❌ **Free tier removed — $9/mo, card required** | ❌ No longer free |
 | **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Open-source project + waitlist | Good if you have an OSS project |
 | **Oracle Cloud Always Free** | **Yes** (physical) | 4 OCPU / 24 GB ARM | 200 GB | Real VM | idle reclaim | Credit card required | ❌ Needs card |
 | Render (Free) | No | 512 MB | ephemeral | Container | 15 min | — | ❌ RAM too low |
@@ -25,16 +25,16 @@
 
 ## Recommendation
 
-### 🏆 Primary choice: **RAW (rawhq)** — no conditions, 4 GB RAM, real VM
+### 🏆 Primary choice: **Altare** — no conditions, 4 GB RAM, no card, no sleep
 
-- **Free forever tier: 2 vCPU / 4 GB RAM / 40 GB SSD** — meets the ≥4 GB requirement.
-- **Real Linux VM** (Ubuntu 24.04) with **root**, **public IPv4 + IPv6**, **SSH** — not a container.
-- **No credit card**, no trial, no student email, no application.
-- **No sleep** (24/7), no egress fees.
-- Regions: EU (Nuremberg/Helsinki), US (Ashburn/Hillsboro), Singapore.
-- Works directly with `setup_vps.sh`.
-- Deploy: `npm install -g rawhq && raw init && raw deploy --type raw-free --region eu`.
-- 🔗 https://rawhq.com
+- **Always Free: 4 GB RAM / 125% CPU (1.25 shared cores) / 15 GB disk / 1 server slot**.
+- **No credit card**, no trial, **no expiry** — official FAQ: "There is no trial and no expiry. The Always Free plan stays free."
+- **Servers do NOT sleep** when idle — official FAQ.
+- **SSH access** (Debian/Ubuntu sandbox). Runs Docker, Python, Node, bots, APIs.
+- **No dedicated public IP** — it's a container sandbox, not a full VPS. Fine for a Telegram bot (outbound only); you can still expose ports via the port allocation.
+- **Discord account required** at signup. Capacity is crowded — retry if you get "panel is busy" / "no allocations".
+- Third-party reviews saw a smaller 0.5 vCPU / 512 MB box in practice — plan for the official 4 GB spec but be aware of variance.
+- 🔗 https://altare.gg
 
 ### 🥈 Student option: **FreeVPS.edu.pl** — 4 GB DDR5, 4 Ryzen cores
 
@@ -44,12 +44,9 @@
 - Lifetime while student status is active (annual renewal).
 - 🔗 https://freevps.edu.pl
 
-### 🥉 Highest RAM: **Altare** — 6 GB RAM
+### ❌ RAW (rawhq) — no longer free
 
-- **6 GB RAM + 150% CPU**, up to 4 servers per team.
-- **No credit card**.
-- Less established — verify current terms before relying on it.
-- 🔗 https://altare.gg
+The free `raw-1` tier was removed. The current npm package (v0.8.1, Sep 2026) states: "Is there a free tier? No. CPU from $9/mo... Card required."
 
 ### Other options
 
@@ -57,28 +54,25 @@
 - **Oracle Cloud Always Free** (4 OCPU / 24 GB ARM) — best raw resources, but **requires a physical credit card** (prepaid/virtual rejected).
 - **Render / Railway** — 512 MB / 0.5 GB RAM — below the 4 GB requirement.
 
-## RAW setup
+## Altare setup
 
-1. Sign up at https://rawhq.com (no card).
-2. Install the CLI: `npm install -g rawhq` (or use the web dashboard).
-3. Deploy a free VM:
-   ```bash
-   raw init
-   raw deploy --type raw-free --region eu
-   ```
-4. SSH into the VM (the CLI prints the IP and key).
-5. Run the generic VPS setup:
+1. Sign up at https://altare.gg (no credit card; link your Discord account).
+2. Create a server from the console — pick a general-purpose template (Debian/Ubuntu) or a Node/Python runtime.
+3. **Allocate the full 4 GB / 125% CPU / 15 GB disk** to your single server slot.
+4. Open a terminal (SSH or the web console) and run:
    ```bash
    sudo apt-get update && sudo apt-get install -y git
    sudo git clone https://github.com/Batman2650/jesus-bot.git /opt/jesus-self
    cd /opt/jesus-self
    sudo bash setup_vps.sh
    ```
-6. Fill `/opt/jesus-self/.env` and restart:
+5. Fill `/opt/jesus-self/.env` and restart:
    ```bash
    sudo systemctl restart jesus.service
    sudo journalctl -u jesus.service -f
    ```
+
+> Note: Altare is a **container sandbox** — there is no dedicated public IP. The bot only needs outbound HTTPS to Telegram, so this is fine. If you need a public IP for the `/healthz` panel, use a port allocation or skip it.
 
 ## Generic VPS setup
 
