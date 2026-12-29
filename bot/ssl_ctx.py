@@ -91,15 +91,10 @@ def make_ssl_context():
         return ctx
     except Exception:
         pass
-    # 3) Last resort: an UNVERIFIED context. A host with no CA bundle would
-    #    otherwise be unable to make ANY HTTPS request (aiogram/Telegram).
-    try:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        return ctx
-    except Exception:
-        return False
+    # 3) Last resort: DISABLE verification entirely (aiohttp accepts ssl=False).
+    #    A host with no usable CA bundle would otherwise be unable to make ANY
+    #    HTTPS request (aiogram/Telegram).
+    return False
 
 
 # Ensure aiohttp connectors also use the patched SSL context by default.
@@ -108,16 +103,24 @@ try:
     _orig_conn_init = _aiohttp.TCPConnector.__init__
     def _patched_conn_init(self, *args, **kwargs):
         try:
-            # Force our SSL context unless the caller explicitly passed a
+            # Force our SSL setting unless the caller explicitly passed a
             # non-None ssl value. This overrides aiogram's default connector
             # (which has no CA bundle on minimal hosts and fails verification).
             if kwargs.get("ssl") is None:
-                _ctx = make_ssl_context()
-                if _ctx is not None:
-                    kwargs["ssl"] = _ctx
+                kwargs["ssl"] = make_ssl_context()
         except Exception:
             pass
         return _orig_conn_init(self, *args, **kwargs)
     _aiohttp.TCPConnector.__init__ = _patched_conn_init
+    # Also patch ClientSession to always attach a connector with our SSL.
+    _orig_cs_init = _aiohttp.ClientSession.__init__
+    def _patched_cs_init(self, *args, **kwargs):
+        try:
+            if kwargs.get("connector") is None:
+                kwargs["connector"] = _aiohttp.TCPConnector(ssl=make_ssl_context())
+        except Exception:
+            pass
+        return _orig_cs_init(self, *args, **kwargs)
+    _aiohttp.ClientSession.__init__ = _patched_cs_init
 except Exception:
     pass
