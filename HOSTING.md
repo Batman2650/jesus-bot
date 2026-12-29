@@ -9,39 +9,53 @@
 3. **High resources** — enough RAM for management bot + selfbot + Telethon (observed peak ~580 MB on InstaBox).
 4. Sleep is acceptable (uptime ping can keep it awake), but high RAM/CPU is the priority.
 
-## Comparison (no-card hosts, high resources)
+## Comparison (no-card hosts, ≥4 GB RAM)
 
-> **2026 update:** Hugging Face Docker Spaces are paid. Render's 512 MB RAM is too low for this bot.
+> Criteria: **permanent**, **no credit card**, **≥4 GB RAM**, sleep is acceptable.
 
-| Host | Card? | RAM / CPU | Disk | Type | Sleep | Verdict |
-|------|-------|-----------|------|------|-------|---------|
-| **RAW (rawhq)** | **No** | **2 vCPU / 4 GB** | **40 GB SSD** | **Real Linux VM (root + SSH + public IPv4)** | none (24/7) | **Best no-card high-resource option** |
-| **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Requires an open-source project + waitlist |
-| **Uppcoder** | No | 2 GB RAM | 2 GB disk | App hosting + DB | none (always-on) | Good, but disk only 2 GB |
-| **FreeVPS.edu.pl** | No | 4-Core / 4 GB | 40 GB | Community VPS | none | Best effort, not guaranteed permanent |
-| **Oracle Cloud Always Free** | **Yes** (physical) | 2 OCPU / 12 GB ARM | 200 GB | Real VM | idle reclaim | Best resources, but **needs a card** |
-| Render (Free) | No | 512 MB / 0.1 CPU | ephemeral | Container | 15 min | ❌ RAM too low |
-| SnapDeploy | No | 512 MB | ephemeral | Container | 15 min | ❌ 100 h/month cap |
+| Host | Card? | RAM / CPU | Disk | Type | Sleep | Conditions | Verdict |
+|------|-------|-----------|------|------|-------|------------|---------|
+| **RAW (rawhq)** | **No** | **2 vCPU / 4 GB** | **40 GB SSD** | **Real Linux VM (root + SSH + public IPv4)** | none | None | **🏆 Best overall — no conditions** |
+| **FreeVPS.edu.pl** | No | **4 Ryzen cores / 4 GB DDR5** | 60 GB NVMe | Real VPS (root + SSH) | none | Student `.edu` email or student ID | **🥈 Best for students** |
+| **Altare** | No | **6 GB RAM / 150% CPU** | n/a | Cloud VM | none | Up to 4 servers per team | **🥉 Highest RAM (6 GB)** |
+| **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Open-source project + waitlist | Good if you have an OSS project |
+| **Oracle Cloud Always Free** | **Yes** (physical) | 4 OCPU / 24 GB ARM | 200 GB | Real VM | idle reclaim | Credit card required | ❌ Needs card |
+| Render (Free) | No | 512 MB | ephemeral | Container | 15 min | — | ❌ RAM too low |
+| Railway Free | No | 0.5 GB | ephemeral | Container | 5–10 min | $5/mo usage cap | ❌ RAM too low |
 
 ## Recommendation
 
-**RAW (rawhq)** — https://rawhq.com — is the best no-card, high-resource option:
+### 🏆 Primary choice: **RAW (rawhq)** — no conditions, 4 GB RAM, real VM
 
-- **Free forever tier: 2 vCPU / 4 GB RAM / 40 GB SSD** — 8× the RAM of Render.
-- **Real Linux VM** (Ubuntu 24.04) with **root access**, **public IPv4 + IPv6**, and **SSH** — not a container, not a sandbox.
-- **No credit card required**, no trial period.
-- Regions: EU (Nuremberg), EU (Helsinki), US East (Ashburn), US West (Hillsboro), Singapore.
-- No egress fees, no bandwidth metering.
-- Deploy in ~30 seconds: `npm install -g rawhq && raw init && raw deploy --type raw-free --region eu`.
-- Works directly with `setup_vps.sh` (real VM, systemd, root).
+- **Free forever tier: 2 vCPU / 4 GB RAM / 40 GB SSD** — meets the ≥4 GB requirement.
+- **Real Linux VM** (Ubuntu 24.04) with **root**, **public IPv4 + IPv6**, **SSH** — not a container.
+- **No credit card**, no trial, no student email, no application.
+- **No sleep** (24/7), no egress fees.
+- Regions: EU (Nuremberg/Helsinki), US (Ashburn/Hillsboro), Singapore.
+- Works directly with `setup_vps.sh`.
+- Deploy: `npm install -g rawhq && raw init && raw deploy --type raw-free --region eu`.
+- 🔗 https://rawhq.com
 
-**Caveat:** RAW is a newer provider (2026). Treat it as best-effort for now; keep a backup of `SESSION_STRING` and `.env` outside the host.
+### 🥈 Student option: **FreeVPS.edu.pl** — 4 GB DDR5, 4 Ryzen cores
 
-### Alternatives
+- **4 AMD Ryzen cores / 4 GB DDR5 RAM / 60 GB NVMe / 4 TB bandwidth**.
+- Root + SSH, full control panel, 24/7.
+- **No credit card** — only a student `.edu` email or student ID.
+- Lifetime while student status is active (annual renewal).
+- 🔗 https://freevps.edu.pl
 
-- **Uppcoder** (2 GB RAM, 2 GB disk, always-on, no card) — https://portal.uppcoder.com
-- **Simafri** (2 vCPU / 4 GB / 50 GB, no card, application-based) — requires a recognized open-source project.
-- **Oracle Cloud Always Free** — best resources (2 OCPU / 12 GB ARM, 200 GB) but **requires a physical credit card**.
+### 🥉 Highest RAM: **Altare** — 6 GB RAM
+
+- **6 GB RAM + 150% CPU**, up to 4 servers per team.
+- **No credit card**.
+- Less established — verify current terms before relying on it.
+- 🔗 https://altare.gg
+
+### Other options
+
+- **Simafri** (2 vCPU / 4 GB / 50 GB) — no card, but requires a recognized open-source project + waitlist.
+- **Oracle Cloud Always Free** (4 OCPU / 24 GB ARM) — best raw resources, but **requires a physical credit card** (prepaid/virtual rejected).
+- **Render / Railway** — 512 MB / 0.5 GB RAM — below the 4 GB requirement.
 
 ## RAW setup
 
