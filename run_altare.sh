@@ -4,8 +4,11 @@
 # no systemd). Uses nohup + a small watchdog loop so the bot
 # restarts if it crashes, since systemd is not available.
 #
-# Altare has NO GitHub integration — you clone the repo over SSH
-# with `git clone https://github.com/Batman2650/jesus-bot.git`.
+# Altare console only has "Create app" (not "Create server") — the app
+# IS the Linux sandbox. Pick the Python template, allocate 4 GB RAM,
+# then open the console/SSH and `git clone` the repo.
+# Altare has NO GitHub integration — clone over SSH:
+#   git clone https://github.com/Batman2650/jesus-bot.git
 #
 # Usage (from the repo dir):
 #   bash run_altare.sh
