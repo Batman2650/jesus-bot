@@ -131,17 +131,9 @@ async def detect_best_proxy() -> str | None:
         if ok:
             log.info(f"[auto_proxy] Working proxy found: {proxy}")
             return proxy
-    # 2) Direct Telegram (IPv6 then IPv4).
-    log.warning("[auto_proxy] No local proxy worked; testing direct Telegram...")
-    for use_ipv6 in (True, False):
-        try:
-            if await _direct_telegram_works(use_ipv6, timeout=4.0):
-                os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
-                log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
-                return None
-        except Exception:
-            pass
-    # 3) MTProxy pool as last resort.
+    # 2) MTProxy pool (Telethon native). Prefer this over direct because a host
+    #    whose HTTPS reaches api.telegram.org can still have its MTProto traffic
+    #    DPI-blocked (the 'Server closed the connection: 0 bytes read' loop).
     try:
         from selfbot.proxy_pool import load_proxies
         _pool = load_proxies()
@@ -150,6 +142,16 @@ async def detect_best_proxy() -> str | None:
             return _pool[0]
     except Exception as _pe:
         log.debug(f"[auto_proxy] pool check failed: {_pe}")
+    # 3) Direct Telegram (IPv6 then IPv4) as last resort.
+    log.warning("[auto_proxy] No local proxy or MTProxy pool worked; testing direct Telegram...")
+    for use_ipv6 in (True, False):
+        try:
+            if await _direct_telegram_works(use_ipv6, timeout=4.0):
+                os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
+                log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
+                return None
+        except Exception:
+            pass
     log.error(
         "[auto_proxy] No working proxy found and direct Telegram blocked. "
         "Install/start Cloudflare WARP (instabox_install_warp.sh) or set TG_PROXY."
