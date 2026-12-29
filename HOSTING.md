@@ -31,7 +31,7 @@
 
 ### 🏆 Primary choice (new): **Vertex Nodes** — 4 GB KVM VPS + 6 GB Docker, no card
 
-- **Free tier gives BOTH**:
+- **Free tier gives BOTH** (the dashboard button is **"Deploy VPS"** — that is the right one):
   - **KVM VPS**: 4 GB RAM / 2 vCores / 50 GB disk — full root SSH, Ubuntu 24.04/22.04, Debian 13/12, CentOS Stream.
   - **Docker container** (Pterodactyl): 6 GB RAM / 200% shared CPU / 50 GB disk — one-click Node.js, Python, Bun, NGINX, Minecraft.
 - **Discord login**, **no credit card required**.
