@@ -25,8 +25,10 @@ def _is_valid_proxy_url(url: str) -> bool:
 
 CANDIDATE_PROXIES = [
     os.getenv("TG_PROXY", "").strip(),
-    "socks5://127.0.0.1:8086",   # warp-plus (Cloudflare WARP) default
-    "socks5://127.0.0.1:40000",  # cloudflare-warp proxy mode default
+    # NOTE: Cloudflare WARP / warp-plus candidates were REMOVED on purpose.
+    # InstaBox free plan prohibits tunnels/VPN clients (Terms 2(e)) — running
+    # `warp-svc` gets the sandbox flagged/paused. Use TG_PROXY env (an allowed
+    # HTTP/SOCKS proxy) or a direct connection instead.
     "http://127.0.0.1:10809",
     "http://127.0.0.1:12334",
     "http://127.0.0.1:2334",
@@ -126,7 +128,8 @@ async def detect_best_proxy() -> str | None:
             return None
     log.error(
         "[auto_proxy] No working proxy found and direct Telegram blocked. "
-        "Install WARP (instabox_install_warp.sh) or set TG_PROXY in env."
+        "Set TG_PROXY in .env to an allowed HTTP/SOCKS proxy. "
+        "(Do NOT install WARP/VPN — InstaBox free plan forbids tunnels.)"
     )
     return None
 

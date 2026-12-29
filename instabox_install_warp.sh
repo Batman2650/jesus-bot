@@ -1,52 +1,23 @@
 #!/usr/bin/env bash
 # ============================================================
-# Install Cloudflare WARP in proxy mode on InstaBox.
-# WARP exposes a local SOCKS5 proxy at 127.0.0.1:40000 which
-# the bot auto-detects (see selfbot/auto_proxy.py).
+# DISABLED — DO NOT INSTALL WARP ON INSTABOX.
 #
-# Usage: bash instabox_install_warp.sh
+# InstaBox free plan Terms 2(e) prohibit tunnels and VPN clients.
+# Running `warp-svc` (Cloudflare WARP) got the `jesus-self` sandbox
+# flagged with a warning email. This script now refuses to run.
+#
+# Instead:
+#   1) Remove WARP if it is installed:
+#        sudo systemctl stop warp-svc
+#        sudo systemctl disable warp-svc
+#        sudo apt-get remove -y cloudflare-warp
+#   2) Set TG_PROXY in .env to an allowed HTTP/SOCKS proxy, e.g.
+#        TG_PROXY=http://user:pass@proxy-host:port
+#   3) Or leave TG_PROXY empty to connect directly.
 # ============================================================
 set -euo pipefail
 
-if command -v warp-cli >/dev/null 2>&1; then
-  echo "[warp] warp-cli already installed."
-else
-  echo "[warp] Installing Cloudflare WARP client..."
-  sudo apt-get update -y
-  sudo apt-get install -y curl gnupg lsb-release ca-certificates
-
-  curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg \
-    | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-
-  # Use the Debian codename; fall back to bookworm if the repo has no entry.
-  CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-bookworm}")"
-  if ! curl -fsSL "https://pkg.cloudflareclient.com/dists/${CODENAME}/Release" >/dev/null 2>&1; then
-    CODENAME="bookworm"
-  fi
-  echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ ${CODENAME} main" \
-    | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-
-  sudo apt-get update -y
-  sudo apt-get install -y cloudflare-warp
-fi
-
-if ! sudo warp-cli registration show >/dev/null 2>&1; then
-  echo "[warp] Registering device..."
-  sudo warp-cli registration new
-fi
-
-echo "[warp] Setting proxy mode on port 40000..."
-sudo warp-cli mode proxy
-sudo warp-cli proxy port 40000
-sudo warp-cli connect
-
-sleep 3
-echo "[warp] Status:"
-sudo warp-cli status || true
-
-echo "[warp] Testing SOCKS5 proxy against Telegram..."
-if curl -sS -m 10 --socks5-hostname 127.0.0.1:40000 https://api.telegram.org/ -o /dev/null -w 'WARP -> Telegram HTTP %{http_code}\n'; then
-  echo "[warp] OK. Now restart the bot: sudo systemctl restart jesus.service"
-else
-  echo "[warp] WARNING: proxy test failed. Check 'sudo warp-cli status' and try again."
-fi
+echo "[warp] DISABLED: InstaBox free plan forbids VPN/tunnel clients (Terms 2(e))."
+echo "[warp] Running warp-svc will get this sandbox paused."
+echo "[warp] Use TG_PROXY in .env instead, or connect directly."
+exit 1
