@@ -15,8 +15,9 @@
 
 | Host | Card? | RAM / CPU | Disk | Type | Sleep | Conditions | Verdict |
 |------|-------|-----------|------|------|-------|------------|---------|
-| **FreeVPS.edu.pl** | **No** | **4 Ryzen cores / 4 GB DDR5** | 60 GB NVMe | **Real KVM VPS (root + SSH + IPv4/IPv6)** | none | **Student `.edu` email or student ID** | **🏆 Best overall — real VPS, full control** |
-| **Altare** | **No** | **4 GB RAM / 125% CPU** | 15 GB | **Container sandbox** (SSH, **no Docker**, 1 SSH port, shared IP) | **none (no sleep)** | **Mobile device verification required** for free hosting (link Altare app on Android / verify on iPhone/iPad); terms forbid proxy/VPN | **🥈 Fallback — needs mobile verification** |
+| **Vertex Nodes** | **No** | **4 GB RAM / 2 vCores (KVM VPS)** + **6 GB RAM / 200% CPU (Docker container)** | **50 GB** | **Real KVM VPS (root + SSH + Ubuntu/Debian) + Pterodactyl Docker** | none | **Discord login; free tier is IPv6-only** (IPv4 costs 2,500 BOLTs) | **🏆 Best new option — real VM + Docker, no card** |
+| **FreeVPS.edu.pl** | **No** | **4 Ryzen cores / 4 GB DDR5** | 60 GB NVMe | **Real KVM VPS (root + SSH + IPv4/IPv6)** | none | **Student `.edu` email or student ID** | **🥈 Best for students** |
+| **Altare** | **No** | **4 GB RAM / 125% CPU** | 15 GB | **Container sandbox** (SSH, **no Docker**, 1 SSH port, shared IP) | **none (no sleep)** | **Mobile device verification required**; terms forbid proxy/VPN | ❌ Rejected by user (mobile verification) |
 | **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Open-source project + waitlist | Good if you have an OSS project |
 | **Azure for Students** | **No** | 1 GB (B1s) | 64 GB | Real VM | none | Student `.edu` email; **$100 credit** | 12 months, renewable |
 | **DartNode Open Source** | No | 1 vCPU / 1 GB | 10 GB | Real VM | none | GitHub repo 1000+ stars | Too low RAM |
@@ -28,7 +29,19 @@
 
 ## Recommendation
 
-### 🏆 Primary choice: **FreeVPS.edu.pl** — real VPS, 4 GB DDR5, full control
+### 🏆 Primary choice (new): **Vertex Nodes** — 4 GB KVM VPS + 6 GB Docker, no card
+
+- **Free tier gives BOTH**:
+  - **KVM VPS**: 4 GB RAM / 2 vCores / 50 GB disk — full root SSH, Ubuntu 24.04/22.04, Debian 13/12, CentOS Stream.
+  - **Docker container** (Pterodactyl): 6 GB RAM / 200% shared CPU / 50 GB disk — one-click Node.js, Python, Bun, NGINX, Minecraft.
+- **Discord login**, **no credit card required**.
+- Nodes: Los Angeles, Chicago, Amsterdam (capacity-based).
+- No fixed free-tier end date (official has not announced a cutoff).
+- **⚠️ Free network is IPv6-only.** Public IPv4 costs 2,500 BOLTs (paid credits). For a Telegram bot that only makes outbound connections, IPv6 is often fine — verify your host has IPv6. If not, use Cloudflare Tunnel (cloudflared) or buy IPv4.
+- 🔗 https://vertexnodes.top/
+- Console: https://dash.vertexnodes.top
+
+### 🥈 Student option: **FreeVPS.edu.pl** — real VPS, 4 GB DDR5, full control
 
 - **4 AMD Ryzen cores / 4 GB DDR5 RAM / 60 GB NVMe / 4 TB bandwidth**.
 - **Real KVM VPS** with **root**, **SSH**, **dedicated IPv4 + IPv6**, full control panel.
