@@ -30,15 +30,43 @@ else
   sudo apt-get install -y cloudflare-warp
 fi
 
-if ! sudo warp-cli registration show >/dev/null 2>&1; then
-  echo "[warp] Registering device..."
-  sudo warp-cli registration new
+echo "[warp] Ensuring warp-svc is running..."
+sudo systemctl enable --now warp-svc 2>/dev/null || true
+sudo systemctl restart warp-svc 2>/dev/null || true
+# Wait for the daemon socket to become ready (up to ~30s)
+for _i in $(seq 1 30); do
+  if sudo warp-cli --accept-tos status >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
+# Registration with retries — 'Failed to communicate with the WARP API'
+# usually means warp-svc wasn't ready yet or a transient API hiccup.
+if ! sudo warp-cli --accept-tos registration show >/dev/null 2>&1; then
+  echo "[warp] Registering device (with retries)..."
+  _reg_ok=0
+  for _try in 1 2 3 4 5; do
+    if sudo warp-cli --accept-tos registration new >/dev/null 2>&1; then
+      _reg_ok=1
+      break
+    fi
+    echo "[warp] registration attempt $_try failed; retrying in 5s..."
+    sleep 5
+  done
+  if [ "$_reg_ok" -ne 1 ]; then
+    # Try a clean re-registration (delete stale state, then new)
+    echo "[warp] retrying with registration delete + new..."
+    sudo warp-cli --accept-tos registration delete >/dev/null 2>&1 || true
+    sleep 2
+    sudo warp-cli --accept-tos registration new || true
+  fi
 fi
 
 echo "[warp] Setting proxy mode on port 40000..."
-sudo warp-cli mode proxy
-sudo warp-cli proxy port 40000
-sudo warp-cli connect
+sudo warp-cli --accept-tos mode proxy || true
+sudo warp-cli --accept-tos proxy port 40000 || true
+sudo warp-cli --accept-tos connect || true
 
 sleep 3
 echo "[warp] Status:"
