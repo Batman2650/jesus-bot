@@ -77,25 +77,29 @@ except Exception:
 
 
 def make_ssl_context():
+    # 1) Prefer certifi CA bundle if it actually exists on disk.
     try:
         if certifi is not None:
-            return ssl.create_default_context(cafile=certifi.where())
+            _caf = certifi.where()
+            if _caf and os.path.exists(_caf) and os.path.getsize(_caf) > 0:
+                return ssl.create_default_context(cafile=_caf)
     except Exception:
         pass
-    try:
-        return ssl.create_default_context()
-    except Exception:
-        pass
-    # Last resort: unverified context. We only talk to api.telegram.org and
-    # public proxy lists, and a host with no CA bundle would otherwise be
-    # completely unable to make ANY HTTPS request.
+    # 2) Try the system CA store.
     try:
         ctx = ssl.create_default_context()
+        return ctx
+    except Exception:
+        pass
+    # 3) Last resort: an UNVERIFIED context. A host with no CA bundle would
+    #    otherwise be unable to make ANY HTTPS request (aiogram/Telegram).
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         return ctx
     except Exception:
-        return None
+        return False
 
 
 # Ensure aiohttp connectors also use the patched SSL context by default.
@@ -104,8 +108,13 @@ try:
     _orig_conn_init = _aiohttp.TCPConnector.__init__
     def _patched_conn_init(self, *args, **kwargs):
         try:
-            if "ssl" not in kwargs:
-                kwargs["ssl"] = make_ssl_context()
+            # Force our SSL context unless the caller explicitly passed a
+            # non-None ssl value. This overrides aiogram's default connector
+            # (which has no CA bundle on minimal hosts and fails verification).
+            if kwargs.get("ssl") is None:
+                _ctx = make_ssl_context()
+                if _ctx is not None:
+                    kwargs["ssl"] = _ctx
         except Exception:
             pass
         return _orig_conn_init(self, *args, **kwargs)
