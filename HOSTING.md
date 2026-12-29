@@ -2,35 +2,39 @@
 
 > Last researched: 2026-12-29. Always verify current terms on the provider's site.
 
-## What the bot needs
+## Revised criteria (user)
 
-- **Persistent disk** — session files, `proxies.txt`, logs must survive restarts.
-- **Always-on** (or at least no filesystem wipe on sleep).
-- **Outbound HTTPS** to `api.telegram.org` and proxy lists.
-- **Decent RAM** — management bot + selfbot + Telethon comfortably use 300–600 MB; 512 MB is tight.
+1. **Free and permanent** (no expiry).
+2. **No credit card** required.
+3. **Sleep is acceptable** — an uptime ping (e.g. UptimeRobot / cron-job.org) keeps it awake.
+4. Enough RAM for management bot + selfbot + Telethon (observed peak ~580 MB on InstaBox).
 
-## Comparison
+## Comparison (no-card hosts, sleep allowed)
 
-| Host | Card? | RAM / CPU | Disk | Sleep / Reclaim | Persistent disk? | Verdict |
-|------|-------|-----------|------|-----------------|------------------|---------|
-| **Oracle Cloud Always Free** | **Yes** (physical) | 4 OCPU / 24 GB ARM + 2× AMD micro (1 GB) | 200 GB | Idle reclaim if 7-day avg CPU & RAM < 20% | ✅ Yes | **Best resources, permanent — but needs a card** |
-| **Google Cloud Always Free** | Yes (verification) | 0.25 vCPU / 1 GB | 30 GB | None (permanent) | ✅ Yes | Permanent but weak; 1 GB egress/month limit |
-| **FreeVPS.edu.pl** | No | 4-Core / 4 GB | 40 GB | 24/7 | ✅ Yes | Best no-card resources; community offer, not guaranteed forever |
-| **Serv00.com** | No | 512 MB | 3–5 GB | 24/7 | ✅ Yes | No-card, but weak RAM |
-| **Alwaysdata.com** | No | 256 MB | 1 GB | 24/7 | ✅ Yes | Too weak for this bot |
-| **Render (Free)** | No | 512 MB / 0.1 CPU | ephemeral | Sleeps 15 min; **filesystem lost on spin-down** | ❌ No | Bad — loses session files |
-| **Hugging Face Spaces** | No | 2 vCPU / 16 GB | **ephemeral** | Sleeps 48 h; **disk wiped on rebuild** | ❌ No | Bad — loses session files |
+| Host | Card? | RAM / CPU | Disk | Sleep | Kept awake by uptime ping? | Verdict |
+|------|-------|-----------|------|-------|---------------------------|---------|
+| **Hugging Face Spaces** | No | **2 vCPU / 16 GB** | ephemeral 50 GB | 48 h inactivity | ✅ Yes (ping every ~30 min) | **Best no-card fit — 16 GB RAM, permanent** |
+| **Render (Free)** | No | 512 MB / 0.1 CPU | ephemeral | 15 min inactivity | ✅ Yes | ⚠️ RAM too low (~580 MB peak → OOM risk) |
+| **FreeVPS.edu.pl** | No | 4-Core / 4 GB | 40 GB | none (24/7) | n/a | Community offer, not guaranteed permanent |
+| **SnapDeploy** | No | 4 containers, 100 h/mo | ephemeral | n/a | n/a | 100 h/mo too low |
+| **Deplexo** | No | 1 app, always-on | ephemeral | none | n/a | Weak specs, unclear permanence |
+| **Cloady** | No | 0.5 vCPU / 1 GB | 5 GB | none | n/a | RAM too low |
+| **Back4app Containers** | No | 0.25 CPU / 256 MB | ephemeral | n/a | n/a | Too weak |
+| **Serv00 / Alwaysdata** | No | 512 MB / 256 MB | 3–5 GB | none | n/a | RAM too low |
 
-## Honest conclusion
+## Recommendation
 
-There is **no** free host that is simultaneously:
-1. permanent,
-2. no credit card, and
-3. 4 vCPU / 8 GB+.
+**Hugging Face Spaces** is the best no-card, permanent, sleep-allowed option:
 
-- If **permanence + resources** matter most → **Oracle Cloud Always Free** (needs a card; set billing alerts; run a tiny CPU keepalive to avoid idle reclaim).
-- If **no card** is absolute → **FreeVPS.edu.pl** (4C/4GB) is the best bet, but treat it as best-effort, not guaranteed forever.
-- **Render / HF Spaces are NOT suitable** — they wipe the filesystem on sleep/rebuild, which destroys `SESSION_STRING` / `proxies.txt`.
+- **2 vCPU / 16 GB RAM** — comfortably above the ~580 MB peak.
+- **No credit card**.
+- Sleeps after ~48 h of inactivity — an uptime ping every 30 min keeps it awake 24/7.
+- **Ephemeral disk is fine**: `SESSION_STRING` / secrets live in Space **Secrets** (persistent), sessions are stored in the database, and `proxies.txt` auto-fetches on boot. Logs are not critical.
+- Uses the existing `Dockerfile` (binds `0.0.0.0:$PORT`).
+
+**Render** also works without a card but 512 MB RAM is too tight (InstaBox peaked at ~580 MB).
+
+**FreeVPS.edu.pl** (4C/4 GB, 24/7, no card) is a good backup, but not guaranteed permanent.
 
 ## Setup
 
