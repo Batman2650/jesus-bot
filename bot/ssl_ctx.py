@@ -85,6 +85,16 @@ def make_ssl_context():
     try:
         return ssl.create_default_context()
     except Exception:
+        pass
+    # Last resort: unverified context. We only talk to api.telegram.org and
+    # public proxy lists, and a host with no CA bundle would otherwise be
+    # completely unable to make ANY HTTPS request.
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    except Exception:
         return None
 
 

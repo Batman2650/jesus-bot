@@ -183,7 +183,12 @@ async def fetch_from_urls(urls: list[str] | None = None, timeout: int = 15) -> i
     found: list[str] = []
     for url in srcs:
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+            # ssl=False: on minimal hosts the system CA bundle is missing/outdated
+            # and certifi may not be installed. These are public read-only lists.
+            _conn = aiohttp.TCPConnector(ssl=False)
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=timeout), connector=_conn
+            ) as s:
                 async with s.get(url) as resp:
                     if resp.status != 200:
                         log.warning(f"[proxy_pool] {url} -> HTTP {resp.status}")
