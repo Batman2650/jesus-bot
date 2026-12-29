@@ -19,9 +19,9 @@ log = logging.getLogger("selfbot.proxy_pool")
 PROXY_FILE = Path(os.getenv("PROXY_FILE", "proxies.txt"))
 TRUSTED_CHANNELS = ["iRoProxy", "iProxyem"]
 
-# t.me/proxy?server=...&port=...&secret=...  (also tg://proxy?...)
+# t.me/proxy?server=...&port=...&secret=...  (also tg://proxy?... and https://t.me/proxy?...)
 _MT_PROXY_RE = re.compile(
-    r"(?:t\.me|tg://)proxy\?[^\s\"'<>]+(?:server=[^&\s]+)[^\s\"'<>]*",
+    r"(?:(?:https?://)?(?:t\.me|telegram\.me)/proxy|tg://proxy)\?[^\s\"'<>]+",
     re.IGNORECASE,
 )
 
@@ -169,7 +169,6 @@ def extract_proxies_from_text(text: str) -> list[str]:
 # These are aggregated + verified lists refreshed hourly.
 PUBLIC_SOURCES = [
     "https://tgmtproxy.github.io/mtproxy/proxies.txt",
-    "https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/proxies.txt",
 ]
 
 

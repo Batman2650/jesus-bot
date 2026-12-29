@@ -120,11 +120,19 @@ async def _direct_telegram_works(use_ipv6: bool, timeout: float = 8.0) -> bool:
 
 
 async def detect_best_proxy() -> str | None:
-    # IMPORTANT: test DIRECT first. On a foreign host (or any network where
-    # Telegram is reachable without a proxy) this resolves immediately and we
-    # never waste time probing dead local proxy ports. Previously we iterated
-    # 14 local candidates first — on a host with no local proxy running that
-    # could hang startup for minutes.
+    # If the MTProxy pool has candidates, ALWAYS prefer them. A host whose
+    # HTTPS reaches api.telegram.org can still have its Telegram *MTProto* traffic
+    # DPI-blocked (the classic 'Server closed the connection: 0 bytes read'
+    # loop), so the HTTPS direct probe is not a reliable indicator.
+    try:
+        from selfbot.proxy_pool import load_proxies
+        _pool = load_proxies()
+        if _pool:
+            log.info("[auto_proxy] MTProxy pool has %d candidates — using pooled proxy", len(_pool))
+            return _pool[0]
+    except Exception as _pe:
+        log.debug(f"[auto_proxy] pool check failed: {_pe}")
+    # No MTProxy pool. Fall back to direct test + local HTTP/SOCKS proxies.
     for use_ipv6 in (True, False):
         try:
             if await _direct_telegram_works(use_ipv6, timeout=4.0):
