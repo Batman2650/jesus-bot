@@ -1130,14 +1130,20 @@ async def run_all():
     except Exception as _e:
         log.warning(f"Could not create DOWNLOAD_DIR: {_e}")
 
-    # Auto-detect a working proxy for Telegram (no-op on Render/foreign servers)
+    # Auto-detect a working proxy for Telegram (no-op on Render/foreign servers).
+    # CRITICAL: wrap in a timeout — a slow/hung probe must NEVER block the
+    # whole startup (both management bot and selfbot would appear dead).
     try:
         from selfbot.auto_proxy import ensure_proxy_env, proxy_refresh_loop
-        best = await ensure_proxy_env()
+        try:
+            best = await asyncio.wait_for(ensure_proxy_env(), timeout=20)
+        except asyncio.TimeoutError:
+            log.warning("Auto-proxy detection timed out after 20s; continuing with direct connection.")
+            best = None
         log.info(f"Auto-proxy resolved: {best or 'direct (no proxy needed)'}")
         asyncio.create_task(proxy_refresh_loop(600))
     except Exception as e:
-        log.warning(f"Auto-proxy detection failed: {e}")
+        log.warning(f"Auto-proxy detection failed: {e}; continuing with direct connection")
 
     # NOW import the management bot (after TG_PROXY is resolved) so its
     # aiogram session is built with the working proxy.

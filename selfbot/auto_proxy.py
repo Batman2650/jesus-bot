@@ -110,22 +110,28 @@ async def _direct_telegram_works(use_ipv6: bool, timeout: float = 8.0) -> bool:
 
 
 async def detect_best_proxy() -> str | None:
-    # Prefer a working local proxy (WARP/SOCKS) over direct: cloud IPv4 ranges
-    # often connect to Telegram but are reset immediately during MTProto.
+    # IMPORTANT: test DIRECT first. On a foreign host (or any network where
+    # Telegram is reachable without a proxy) this resolves immediately and we
+    # never waste time probing dead local proxy ports. Previously we iterated
+    # 14 local candidates first — on a host with no local proxy running that
+    # could hang startup for minutes.
+    for use_ipv6 in (True, False):
+        try:
+            if await _direct_telegram_works(use_ipv6, timeout=4.0):
+                os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
+                log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
+                return None
+        except Exception:
+            pass
+    log.warning("[auto_proxy] Direct Telegram blocked; probing local proxies (short timeouts)...")
     for proxy in CANDIDATE_PROXIES:
         try:
-            ok = await _http_proxy_works(proxy)
+            ok = await _http_proxy_works(proxy, timeout=3.0)
         except Exception:
             ok = False
         if ok:
             log.info(f"[auto_proxy] Working proxy found: {proxy}")
             return proxy
-    log.warning("[auto_proxy] No local proxy worked. Testing direct Telegram (IPv6 then IPv4)...")
-    for use_ipv6 in (True, False):
-        if await _direct_telegram_works(use_ipv6):
-            os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
-            log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
-            return None
     log.error(
         "[auto_proxy] No working proxy found and direct Telegram blocked. "
         "Set TG_PROXY in .env to an allowed HTTP/SOCKS proxy. "
