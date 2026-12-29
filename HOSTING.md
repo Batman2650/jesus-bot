@@ -2,56 +2,71 @@
 
 > Last researched: 2026-12-29. Always verify current terms on the provider's site.
 
-## Revised criteria (user)
+## Criteria
 
 1. **Free and permanent** (no expiry).
 2. **No credit card** required.
-3. **Sleep is acceptable** — an uptime ping (e.g. UptimeRobot / cron-job.org) keeps it awake.
-4. Enough RAM for management bot + selfbot + Telethon (observed peak ~580 MB on InstaBox).
+3. **High resources** — enough RAM for management bot + selfbot + Telethon (observed peak ~580 MB on InstaBox).
+4. Sleep is acceptable (uptime ping can keep it awake), but high RAM/CPU is the priority.
 
-## Comparison (no-card hosts, sleep allowed)
+## Comparison (no-card hosts, high resources)
 
-> **2026 update:** Hugging Face Docker/Gradio Spaces now require a **paid plan** to create — no longer free. Removed from the list.
+> **2026 update:** Hugging Face Docker Spaces are paid. Render's 512 MB RAM is too low for this bot.
 
-| Host | Card? | RAM / CPU | Disk | Sleep | Kept awake by uptime ping? | Verdict |
-|------|-------|-----------|------|-------|---------------------------|---------|
-| **Render (Free)** | No | 512 MB / 0.1 CPU | ephemeral | 15 min inactivity | ✅ Yes | **Best no-card permanent — 750 h/month = 24/7** |
-| **SnapDeploy** | No | 512 MB / 0.25 vCPU | ephemeral | 15 min | ✅ Yes | ⚠️ Only 100 h/month (≈4 days) |
-| **Railway (Free)** | No | 0.5 GB / 1 vCPU | ephemeral | 5–10 min | ✅ Yes | ⚠️ $5/month usage cap |
-| **Back4App Containers** | No | 256 MB / 0.25 CPU | ephemeral | ~60 min | n/a | Too weak |
-| **FreeVPS.edu.pl** | No | 4-Core / 4 GB | 40 GB | none (24/7) | n/a | Community offer, not guaranteed permanent |
+| Host | Card? | RAM / CPU | Disk | Type | Sleep | Verdict |
+|------|-------|-----------|------|------|-------|---------|
+| **RAW (rawhq)** | **No** | **2 vCPU / 4 GB** | **40 GB SSD** | **Real Linux VM (root + SSH + public IPv4)** | none (24/7) | **Best no-card high-resource option** |
+| **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Requires an open-source project + waitlist |
+| **Uppcoder** | No | 2 GB RAM | 2 GB disk | App hosting + DB | none (always-on) | Good, but disk only 2 GB |
+| **FreeVPS.edu.pl** | No | 4-Core / 4 GB | 40 GB | Community VPS | none | Best effort, not guaranteed permanent |
+| **Oracle Cloud Always Free** | **Yes** (physical) | 2 OCPU / 12 GB ARM | 200 GB | Real VM | idle reclaim | Best resources, but **needs a card** |
+| Render (Free) | No | 512 MB / 0.1 CPU | ephemeral | Container | 15 min | ❌ RAM too low |
+| SnapDeploy | No | 512 MB | ephemeral | Container | 15 min | ❌ 100 h/month cap |
 
 ## Recommendation
 
-**Render (Free)** is the best no-card, permanent, sleep-allowed option:
+**RAW (rawhq)** — https://rawhq.com — is the best no-card, high-resource option:
 
-- **750 free instance-hours per month** — 744 h is a full 24/7 month, so it fits exactly.
-- **No credit card required** (official docs: if you exceed bandwidth without a payment method, Render suspends free services — no card needed).
-- Sleeps after 15 min idle — an uptime ping every 5–10 min keeps it awake 24/7.
-- **Ephemeral disk is fine**: `SESSION_STRING` / secrets live in **Environment Variables** (persistent), sessions are stored in the database, `proxies.txt` auto-fetches on boot.
-- Uses the existing `Dockerfile` (binds `0.0.0.0:$PORT`).
+- **Free forever tier: 2 vCPU / 4 GB RAM / 40 GB SSD** — 8× the RAM of Render.
+- **Real Linux VM** (Ubuntu 24.04) with **root access**, **public IPv4 + IPv6**, and **SSH** — not a container, not a sandbox.
+- **No credit card required**, no trial period.
+- Regions: EU (Nuremberg), EU (Helsinki), US East (Ashburn), US West (Hillsboro), Singapore.
+- No egress fees, no bandwidth metering.
+- Deploy in ~30 seconds: `npm install -g rawhq && raw init && raw deploy --type raw-free --region eu`.
+- Works directly with `setup_vps.sh` (real VM, systemd, root).
 
-**Caveat — 512 MB RAM.** Observed peak on InstaBox was ~580 MB. On Render it may OOM at peak. Mitigations: keep the selfbot idle, disable heavy plugins (voiceplay), and monitor the Render logs.
+**Caveat:** RAW is a newer provider (2026). Treat it as best-effort for now; keep a backup of `SESSION_STRING` and `.env` outside the host.
 
-**SnapDeploy** (100 h/month) and **Railway Free** ($5/month) are too capped for 24/7.
+### Alternatives
 
-**FreeVPS.edu.pl** (4C/4 GB, 24/7, no card) is a good backup, but not guaranteed permanent.
+- **Uppcoder** (2 GB RAM, 2 GB disk, always-on, no card) — https://portal.uppcoder.com
+- **Simafri** (2 vCPU / 4 GB / 50 GB, no card, application-based) — requires a recognized open-source project.
+- **Oracle Cloud Always Free** — best resources (2 OCPU / 12 GB ARM, 200 GB) but **requires a physical credit card**.
 
-## Render setup (no card)
+## RAW setup
 
-1. Sign up at https://dashboard.render.com/register (no card).
-2. **New → Web Service** → connect your GitHub repo.
-3. **Runtime**: Docker (uses the repo's `Dockerfile`).
-4. **Instance type**: **Free**.
-5. **Environment variables** (Settings → Environment):
-   - `API_ID`, `API_HASH`, `SESSION_STRING`, `BOT_TOKEN`, `ADMIN_ID`, `DATABASE_URL`, `ENCRYPTION_KEY`, `ROLE=all`
-   - `PORT` is injected by Render automatically.
-6. Deploy. Render builds the Dockerfile and starts `start_all.py`.
-7. **Uptime ping**: add a free monitor on https://uptimerobot.com or https://cron-job.org pointing at `https://<your-service>.onrender.com/healthz` every 5–10 minutes to prevent spin-down.
+1. Sign up at https://rawhq.com (no card).
+2. Install the CLI: `npm install -g rawhq` (or use the web dashboard).
+3. Deploy a free VM:
+   ```bash
+   raw init
+   raw deploy --type raw-free --region eu
+   ```
+4. SSH into the VM (the CLI prints the IP and key).
+5. Run the generic VPS setup:
+   ```bash
+   sudo apt-get update && sudo apt-get install -y git
+   sudo git clone https://github.com/Batman2650/jesus-bot.git /opt/jesus-self
+   cd /opt/jesus-self
+   sudo bash setup_vps.sh
+   ```
+6. Fill `/opt/jesus-self/.env` and restart:
+   ```bash
+   sudo systemctl restart jesus.service
+   sudo journalctl -u jesus.service -f
+   ```
 
-## Setup
-
-Generic Debian/Ubuntu VPS:
+## Generic VPS setup
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git
