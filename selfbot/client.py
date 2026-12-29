@@ -135,7 +135,21 @@ def build_client(session_string=None) -> TelegramClient:
         )
     proxy = config.proxy_tuple()
     # MTProto proxy support (Telethon native). TG_PROXY may hold a t.me/proxy link.
-    mtproxy = _parse_mtproxy((os.getenv("TG_PROXY", "") or "").strip())
+    # If TG_PROXY is not an MTProxy, fall back to the rotating proxy pool
+    # (sources: TG_MPROXY_LIST env + proxies.txt file, auto-filled from
+    # @iRoProxy / @iProxyem via selfbot/proxy_pool.py).
+    _tp_raw = (os.getenv("TG_PROXY", "") or "").strip()
+    mtproxy = _parse_mtproxy(_tp_raw)
+    if mtproxy is None and not proxy:
+        try:
+            from selfbot.proxy_pool import get_next_proxy
+            _pool_link = get_next_proxy()
+            if _pool_link:
+                mtproxy = _parse_mtproxy(_pool_link)
+                if mtproxy is not None:
+                    log.info("[proxy_pool] using pooled MTProxy: %s:%s", mtproxy[0], mtproxy[1])
+        except Exception as _pe:
+            log.debug("[proxy_pool] fallback failed: %s", _pe)
     use_ipv6 = _env_bool("TG_USE_IPV6")
     if use_ipv6 is None:
         # Auto: prefer IPv6 when it actually resolves/connects; otherwise IPv4.

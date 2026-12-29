@@ -422,6 +422,18 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
     except Exception as start_err:
         LAST_START_ERRORS[user_id] = f"اتصال/ورود ناموفق: {type(start_err).__name__}: {str(start_err)[:140]}"
         log.error(f"Failed to start selfbot for user {user_id}: {type(start_err).__name__}: {start_err}")
+        # Rotate to the next MTProxy if the current one failed (DPI reset etc.)
+        try:
+            from selfbot.proxy_pool import mark_bad as _mb, get_next_proxy as _gn
+            _cur = (_os.getenv("TG_PROXY") or "").strip()
+            if _cur:
+                _mb(_cur)
+            _nxt = _gn()
+            if _nxt:
+                _os.environ["TG_PROXY"] = _nxt
+                log.info(f"[proxy_pool] rotated to next MTProxy after failure: {_nxt[:60]}...")
+        except Exception as _re:
+            log.debug(f"[proxy_pool] rotation failed: {_re}")
         try:
             from bot.database import release_selfbot as _rel
             await _rel(user_id, HOST_ID)
