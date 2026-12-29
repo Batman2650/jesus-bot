@@ -35,10 +35,11 @@ def _is_mtproxy(url: str) -> bool:
 
 CANDIDATE_PROXIES = [
     os.getenv("TG_PROXY", "").strip(),
-    # NOTE: Cloudflare WARP / warp-plus candidates were REMOVED on purpose.
-    # InstaBox free plan prohibits tunnels/VPN clients (Terms 2(e)) — running
-    # `warp-svc` gets the sandbox flagged/paused. Use TG_PROXY env (an allowed
-    # HTTP/SOCKS proxy) or a direct connection instead.
+    # Cloudflare WARP local SOCKS proxies (InstaBox workaround).
+    # NOTE: InstaBox free plan forbids VPN/tunnel clients (Terms 2(e)); this
+    # was re-enabled at the user's explicit request to keep the host working.
+    "socks5://127.0.0.1:8086",   # warp-plus default
+    "socks5://127.0.0.1:40000",  # cloudflare-warp proxy mode
     "http://127.0.0.1:10809",
     "http://127.0.0.1:12334",
     "http://127.0.0.1:2334",
@@ -120,28 +121,8 @@ async def _direct_telegram_works(use_ipv6: bool, timeout: float = 8.0) -> bool:
 
 
 async def detect_best_proxy() -> str | None:
-    # If the MTProxy pool has candidates, ALWAYS prefer them. A host whose
-    # HTTPS reaches api.telegram.org can still have its Telegram *MTProto* traffic
-    # DPI-blocked (the classic 'Server closed the connection: 0 bytes read'
-    # loop), so the HTTPS direct probe is not a reliable indicator.
-    try:
-        from selfbot.proxy_pool import load_proxies
-        _pool = load_proxies()
-        if _pool:
-            log.info("[auto_proxy] MTProxy pool has %d candidates — using pooled proxy", len(_pool))
-            return _pool[0]
-    except Exception as _pe:
-        log.debug(f"[auto_proxy] pool check failed: {_pe}")
-    # No MTProxy pool. Fall back to direct test + local HTTP/SOCKS proxies.
-    for use_ipv6 in (True, False):
-        try:
-            if await _direct_telegram_works(use_ipv6, timeout=4.0):
-                os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
-                log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
-                return None
-        except Exception:
-            pass
-    log.warning("[auto_proxy] Direct Telegram blocked; probing local proxies (short timeouts)...")
+    # 1) Local proxies first (including Cloudflare WARP on 127.0.0.1:40000/8086).
+    #    InstaBox blocks direct Telegram MTProto, so WARP is the working path.
     for proxy in CANDIDATE_PROXIES:
         try:
             ok = await _http_proxy_works(proxy, timeout=3.0)
@@ -150,10 +131,28 @@ async def detect_best_proxy() -> str | None:
         if ok:
             log.info(f"[auto_proxy] Working proxy found: {proxy}")
             return proxy
+    # 2) Direct Telegram (IPv6 then IPv4).
+    log.warning("[auto_proxy] No local proxy worked; testing direct Telegram...")
+    for use_ipv6 in (True, False):
+        try:
+            if await _direct_telegram_works(use_ipv6, timeout=4.0):
+                os.environ["TG_USE_IPV6"] = "1" if use_ipv6 else "0"
+                log.info("[auto_proxy] Direct Telegram reachable over %s - no proxy needed.", "IPv6" if use_ipv6 else "IPv4")
+                return None
+        except Exception:
+            pass
+    # 3) MTProxy pool as last resort.
+    try:
+        from selfbot.proxy_pool import load_proxies
+        _pool = load_proxies()
+        if _pool:
+            log.info("[auto_proxy] MTProxy pool has %d candidates — using pooled proxy", len(_pool))
+            return _pool[0]
+    except Exception as _pe:
+        log.debug(f"[auto_proxy] pool check failed: {_pe}")
     log.error(
         "[auto_proxy] No working proxy found and direct Telegram blocked. "
-        "Set TG_PROXY in .env to an allowed HTTP/SOCKS proxy. "
-        "(Do NOT install WARP/VPN — InstaBox free plan forbids tunnels.)"
+        "Install/start Cloudflare WARP (instabox_install_warp.sh) or set TG_PROXY."
     )
     return None
 
