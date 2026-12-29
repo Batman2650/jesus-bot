@@ -15,8 +15,9 @@
 
 | Host | Card? | RAM / CPU | Disk | Type | Sleep | Conditions | Verdict |
 |------|-------|-----------|------|------|-------|------------|---------|
-| **Altare** | **No** | **4 GB RAM / 125% CPU** | 15 GB | SSH sandbox (container, no dedicated public IP) | **none (no sleep)** | None (Discord link at signup) | **🏆 Best no-card ≥4 GB — no conditions** |
-| **FreeVPS.edu.pl** | No | **4 Ryzen cores / 4 GB DDR5** | 60 GB NVMe | Real VPS (root + SSH) | none | Student `.edu` email or student ID | **🥈 Best for students** |
+| **FreeVPS.edu.pl** | **No** | **4 Ryzen cores / 4 GB DDR5** | 60 GB NVMe | **Real VPS (root + SSH + IPv4/IPv6)** | none | **Student `.edu` email or student ID** | **🏆 Best overall — real VPS, full control** |
+| **Altare** | **No** | **4 GB RAM / 125% CPU** | 15 GB | **Container sandbox** (SSH, no Docker, 1 SSH port, no dedicated public IP) | **none (no sleep)** | Discord link at signup | **🥈 Best no-conditions option** |
+| **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Open-source project + waitlist | Good if you have an OSS project |
 | **RAW (rawhq)** | **Yes** (now paid) | 2 vCPU / 4 GB | 40 GB SSD | Real VM | none | ❌ **Free tier removed — $9/mo, card required** | ❌ No longer free |
 | **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Open-source project + waitlist | Good if you have an OSS project |
 | **Oracle Cloud Always Free** | **Yes** (physical) | 4 OCPU / 24 GB ARM | 200 GB | Real VM | idle reclaim | Credit card required | ❌ Needs card |
@@ -25,24 +26,25 @@
 
 ## Recommendation
 
-### 🏆 Primary choice: **Altare** — no conditions, 4 GB RAM, no card, no sleep
+### 🏆 Primary choice: **FreeVPS.edu.pl** — real VPS, 4 GB DDR5, full control
+
+- **4 AMD Ryzen cores / 4 GB DDR5 RAM / 60 GB NVMe / 4 TB bandwidth**.
+- **Real KVM VPS** with **root**, **SSH**, **dedicated IPv4 + IPv6**, full control panel.
+- **No credit card** — only a student `.edu` email or student ID.
+- Lifetime while student status is active (annual renewal).
+- Works perfectly with `setup_vps.sh` (systemd, root, full Linux).
+- GitHub deploy: `git clone` + `setup_vps.sh` — fully controllable.
+- 🔗 https://freevps.edu.pl
+
+### 🥈 No-conditions option: **Altare** — 4 GB RAM, no card, no sleep
 
 - **Always Free: 4 GB RAM / 125% CPU (1.25 shared cores) / 15 GB disk / 1 server slot**.
 - **No credit card**, no trial, **no expiry** — official FAQ: "There is no trial and no expiry. The Always Free plan stays free."
 - **Servers do NOT sleep** when idle — official FAQ.
-- **SSH access** (Debian/Ubuntu sandbox). Runs Docker, Python, Node, bots, APIs.
-- **No dedicated public IP** — it's a container sandbox, not a full VPS. Fine for a Telegram bot (outbound only); you can still expose ports via the port allocation.
+- **SSH access** (Debian/Ubuntu sandbox).
+- **Limitations to know:** it's a **container sandbox**, not a full VPS — **no Docker**, **1 SSH port only**, **no dedicated public IP**, and **terms forbid hosting a proxy/VPN** (client-side MTProxy use should be fine, but be aware).
 - **Discord account required** at signup. Capacity is crowded — retry if you get "panel is busy" / "no allocations".
-- Third-party reviews saw a smaller 0.5 vCPU / 512 MB box in practice — plan for the official 4 GB spec but be aware of variance.
 - 🔗 https://altare.gg
-
-### 🥈 Student option: **FreeVPS.edu.pl** — 4 GB DDR5, 4 Ryzen cores
-
-- **4 AMD Ryzen cores / 4 GB DDR5 RAM / 60 GB NVMe / 4 TB bandwidth**.
-- Root + SSH, full control panel, 24/7.
-- **No credit card** — only a student `.edu` email or student ID.
-- Lifetime while student status is active (annual renewal).
-- 🔗 https://freevps.edu.pl
 
 ### ❌ RAW (rawhq) — no longer free
 
@@ -54,12 +56,12 @@ The free `raw-1` tier was removed. The current npm package (v0.8.1, Sep 2026) st
 - **Oracle Cloud Always Free** (4 OCPU / 24 GB ARM) — best raw resources, but **requires a physical credit card** (prepaid/virtual rejected).
 - **Render / Railway** — 512 MB / 0.5 GB RAM — below the 4 GB requirement.
 
-## Altare setup
+## FreeVPS.edu.pl setup (recommended)
 
-1. Sign up at https://altare.gg (no credit card; link your Discord account).
-2. Create a server from the console — pick a general-purpose template (Debian/Ubuntu) or a Node/Python runtime.
-3. **Allocate the full 4 GB / 125% CPU / 15 GB disk** to your single server slot.
-4. Open a terminal (SSH or the web console) and run:
+1. Sign up at https://freevps.edu.pl with your **student `.edu` email** (or upload a student ID).
+2. Choose a region and OS (Ubuntu 22.04 / Debian 12).
+3. Provisioning takes under 60 seconds — you get SSH credentials instantly.
+4. SSH in and run:
    ```bash
    sudo apt-get update && sudo apt-get install -y git
    sudo git clone https://github.com/Batman2650/jesus-bot.git /opt/jesus-self
@@ -71,8 +73,22 @@ The free `raw-1` tier was removed. The current npm package (v0.8.1, Sep 2026) st
    sudo systemctl restart jesus.service
    sudo journalctl -u jesus.service -f
    ```
+6. **Renewal**: renew manually every 30 days in the dashboard to avoid hibernation.
 
-> Note: Altare is a **container sandbox** — there is no dedicated public IP. The bot only needs outbound HTTPS to Telegram, so this is fine. If you need a public IP for the `/healthz` panel, use a port allocation or skip it.
+## Altare setup (no-conditions fallback)
+
+1. Sign up at https://altare.gg (no card; link Discord).
+2. Create a Sandbox (Debian/Ubuntu), allocate the full 4 GB / 125% CPU / 15 GB disk.
+3. SSH in and run:
+   ```bash
+   sudo apt-get update && sudo apt-get install -y git
+   sudo git clone https://github.com/Batman2650/jesus-bot.git /opt/jesus-self
+   cd /opt/jesus-self
+   sudo bash setup_vps.sh
+   ```
+4. Fill `.env` and start.
+
+> **Altare caveats:** container sandbox (no Docker, 1 SSH port, no dedicated public IP), terms forbid hosting proxy/VPN. For a Telegram bot using an MTProxy **client**, this should be fine, but read the terms.
 
 ## Generic VPS setup
 
