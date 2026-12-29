@@ -15,9 +15,11 @@
 
 | Host | Card? | RAM / CPU | Disk | Type | Sleep | Conditions | Verdict |
 |------|-------|-----------|------|------|-------|------------|---------|
-| **FreeVPS.edu.pl** | **No** | **4 Ryzen cores / 4 GB DDR5** | 60 GB NVMe | **Real VPS (root + SSH + IPv4/IPv6)** | none | **Student `.edu` email or student ID** | **🏆 Best overall — real VPS, full control** |
-| **Altare** | **No** | **4 GB RAM / 125% CPU** | 15 GB | **Container sandbox** (SSH, no Docker, 1 SSH port, no dedicated public IP) | **none (no sleep)** | Discord link at signup | **🥈 Best no-conditions option** |
+| **FreeVPS.edu.pl** | **No** | **4 Ryzen cores / 4 GB DDR5** | 60 GB NVMe | **Real KVM VPS (root + SSH + IPv4/IPv6)** | none | **Student `.edu` email or student ID** | **🏆 Best overall — real VPS, full control** |
+| **Altare** | **No** | **4 GB RAM / 125% CPU** | 15 GB | **Container sandbox** (SSH, **no Docker**, 1 SSH port, shared IP) | **none (no sleep)** | Discord link; **terms forbid proxy/VPN** | **🥈 Best no-conditions fallback** |
 | **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Open-source project + waitlist | Good if you have an OSS project |
+| **Azure for Students** | **No** | 1 GB (B1s) | 64 GB | Real VM | none | Student `.edu` email; **$100 credit** | 12 months, renewable |
+| **DartNode Open Source** | No | 1 vCPU / 1 GB | 10 GB | Real VM | none | GitHub repo 1000+ stars | Too low RAM |
 | **RAW (rawhq)** | **Yes** (now paid) | 2 vCPU / 4 GB | 40 GB SSD | Real VM | none | ❌ **Free tier removed — $9/mo, card required** | ❌ No longer free |
 | **Simafri** | No (application) | 2 vCPU / 4 GB | 50 GB | Managed VPS | none | Open-source project + waitlist | Good if you have an OSS project |
 | **Oracle Cloud Always Free** | **Yes** (physical) | 4 OCPU / 24 GB ARM | 200 GB | Real VM | idle reclaim | Credit card required | ❌ Needs card |
@@ -41,8 +43,9 @@
 - **Always Free: 4 GB RAM / 125% CPU (1.25 shared cores) / 15 GB disk / 1 server slot**.
 - **No credit card**, no trial, **no expiry** — official FAQ: "There is no trial and no expiry. The Always Free plan stays free."
 - **Servers do NOT sleep** when idle — official FAQ.
-- **SSH access** (Debian/Ubuntu sandbox).
-- **Limitations to know:** it's a **container sandbox**, not a full VPS — **no Docker**, **1 SSH port only**, **no dedicated public IP**, and **terms forbid hosting a proxy/VPN** (client-side MTProxy use should be fine, but be aware).
+- **SSH access** (Debian/Ubuntu container sandbox).
+- **Limitations to know (important):** it's a **container sandbox**, not a full VPS — **Docker cannot run on it**, **only 1 SSH port**, **shared IP (no dedicated public IP)**, and **terms forbid hosting a proxy/VPN** . Client-side MTProxy use for Telegram should be fine, but read the terms.
+- **Setup note:** no systemd — run `start_all.py` directly with `nohup`/`screen`/`tmux` instead of `setup_vps.sh`.
 - **Discord account required** at signup. Capacity is crowded — retry if you get "panel is busy" / "no allocations".
 - 🔗 https://altare.gg
 
@@ -53,6 +56,7 @@ The free `raw-1` tier was removed. The current npm package (v0.8.1, Sep 2026) st
 ### Other options
 
 - **Simafri** (2 vCPU / 4 GB / 50 GB) — no card, but requires a recognized open-source project + waitlist.
+- **Azure for Students** — $100 credit + free B1s VPS (1 GB), no card, student `.edu` email, 12 months renewable.
 - **Oracle Cloud Always Free** (4 OCPU / 24 GB ARM) — best raw resources, but **requires a physical credit card** (prepaid/virtual rejected).
 - **Render / Railway** — 512 MB / 0.5 GB RAM — below the 4 GB requirement.
 
