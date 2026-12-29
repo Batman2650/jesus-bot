@@ -48,9 +48,12 @@ class Config:
 
         Read TG_PROXY at call time so auto_proxy.ensure_proxy_env() can set it
         after this module was imported.
+        MTProto links (t.me/proxy?...) are handled separately in selfbot/client.py.
         """
         p = (os.getenv("TG_PROXY", "") or self.TG_PROXY or "").strip() or None
         if not p:
+            return None
+        if "t.me/proxy" in p.lower() or "tg://proxy" in p.lower():
             return None
         try:
             from urllib.parse import urlparse

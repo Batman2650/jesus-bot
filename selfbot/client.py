@@ -15,6 +15,37 @@ try:
 except Exception:  # pragma: no cover
     ConnectionTcpFull = None
 
+try:
+    from telethon.network import ConnectionTcpMTProxyRandomizedIntermediate
+except Exception:  # pragma: no cover
+    ConnectionTcpMTProxyRandomizedIntermediate = None
+
+
+def _parse_mtproxy(url: str):
+    """Parse an MTProto proxy link into (host, port, secret) or return None.
+
+    Supported formats:
+      t.me/proxy?server=HOST&port=PORT&secret=HEX
+      tg://proxy?server=HOST&port=PORT&secret=HEX
+    """
+    if not url:
+        return None
+    low = url.lower()
+    if "t.me/proxy" not in low and "tg://proxy" not in low:
+        return None
+    try:
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(url).query)
+        server = (qs.get("server") or [""])[0].strip()
+        port_s = (qs.get("port") or [""])[0].strip()
+        secret = (qs.get("secret") or [""])[0].strip()
+        if not server or not port_s or not secret:
+            return None
+        port = int(port_s)
+        return (server, port, secret)
+    except Exception:
+        return None
+
 from .config import config
 
 log = logging.getLogger("selfbot")
@@ -103,6 +134,8 @@ def build_client(session_string=None) -> TelegramClient:
             "API_ID / API_HASH missing. Fill them in .env (get them from https://my.telegram.org)."
         )
     proxy = config.proxy_tuple()
+    # MTProto proxy support (Telethon native). TG_PROXY may hold a t.me/proxy link.
+    mtproxy = _parse_mtproxy((os.getenv("TG_PROXY", "") or "").strip())
     use_ipv6 = _env_bool("TG_USE_IPV6")
     if use_ipv6 is None:
         # Auto: prefer IPv6 when it actually resolves/connects; otherwise IPv4.
@@ -118,11 +151,16 @@ def build_client(session_string=None) -> TelegramClient:
         "sequential_updates": False,
     }
     conn_cls = _connection_class()
-    if conn_cls is not None:
-        kwargs["connection"] = conn_cls
-    if proxy:
+    if mtproxy and ConnectionTcpMTProxyRandomizedIntermediate is not None:
+        # MTProto proxy: Telethon needs the MTProxy connection class + (host, port, secret).
+        conn_cls = ConnectionTcpMTProxyRandomizedIntermediate
+        kwargs["proxy"] = mtproxy
+        log.info("Using MTProto proxy: %s:%s", mtproxy[0], mtproxy[1])
+    elif proxy:
         kwargs["proxy"] = proxy
         log.info("Using Telegram proxy: %s://%s:%s", proxy[0], proxy[1], proxy[2])
+    if conn_cls is not None:
+        kwargs["connection"] = conn_cls
     log.info("Telegram transport: %s | use_ipv6=%s", conn_cls.__name__ if conn_cls else "default", use_ipv6)
     if session_string:
         client = TelegramClient(StringSession(session_string), config.API_ID, config.API_HASH, **kwargs)

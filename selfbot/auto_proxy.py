@@ -16,12 +16,22 @@ TG_HOST = "api.telegram.org"
 TG_PORT = 443
 
 def _is_valid_proxy_url(url: str) -> bool:
-    """Reject MTProxy links (t.me/proxy?...) and other non-HTTP/SOCKS URLs."""
+    """Accept HTTP/SOCKS proxy URLs and MTProto proxy links (t.me/proxy).
+
+    MTProxy links are handled natively by Telethon (selfbot/client.py); the
+    aiogram management bot can only use HTTP/SOCKS proxies.
+    """
     if not url:
         return False
-    if "t.me/proxy" in url or "tg://proxy" in url:
-        return False
+    low = url.lower()
+    if "t.me/proxy" in low or "tg://proxy" in low:
+        return True
     return url.startswith(("http://", "https://", "socks5://", "socks4://"))
+
+
+def _is_mtproxy(url: str) -> bool:
+    low = (url or "").lower()
+    return "t.me/proxy" in low or "tg://proxy" in low
 
 CANDIDATE_PROXIES = [
     os.getenv("TG_PROXY", "").strip(),
@@ -146,6 +156,11 @@ async def ensure_proxy_env(force: bool = False) -> str | None:
         log.warning("[auto_proxy] TG_PROXY is not a valid HTTP/SOCKS proxy (MTProxy is unsupported). Ignoring.")
         current = ""
         os.environ.pop("TG_PROXY", None)
+    if current and _is_mtproxy(current):
+        # MTProto proxy links can't be tested via aiohttp; trust them and let
+        # Telethon handle the connection (selfbot/client.py parses the link).
+        log.info("[auto_proxy] using MTProto proxy from TG_PROXY")
+        return current
     if current and not force:
         # Verify the configured proxy actually reaches Telegram. A stale entry
         # (e.g. a local client that is no longer running) would otherwise keep
