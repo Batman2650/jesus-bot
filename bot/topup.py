@@ -62,12 +62,39 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+_KEY_CACHE = {"key": ""}
+
+
 def api_key() -> str:
-    return (os.getenv("SWAPWALLET_API_KEY") or "").strip()
+    k = (os.getenv("SWAPWALLET_API_KEY") or "").strip()
+    if k:
+        return k
+    return (_KEY_CACHE.get("key") or "").strip()
 
 
 def configured() -> bool:
     return bool(api_key())
+
+
+async def load_key_from_db() -> bool:
+    """Load the SwapWallet API key from app_settings if env is missing."""
+    try:
+        from bot.database import get_setting
+        k = await get_setting("swapwallet_api_key", "")
+        if k:
+            _KEY_CACHE["key"] = str(k).strip()
+            return True
+    except Exception:
+        pass
+    return bool(configured())
+
+
+async def set_api_key(key: str) -> None:
+    """Persist the SwapWallet API key in app_settings (owner-only /setkey)."""
+    from bot.database import set_setting
+    k = (key or "").strip()
+    _KEY_CACHE["key"] = k
+    await set_setting("swapwallet_api_key", k)
 
 
 def default_network() -> str:

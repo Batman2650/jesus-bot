@@ -4409,6 +4409,30 @@ async def _is_privileged(user_id: int) -> bool:
         return False
 
 
+@dp.message(Command("setkey"))
+async def cmd_setkey(message: Message):
+    """Main admin only: /setkey <apikey> — store SwapWallet API key in DB."""
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("⚠️ فرمت: `/setkey <API_KEY>`", parse_mode="Markdown")
+        return
+    key = parts[1].strip()
+    try:
+        from bot.topup import set_api_key
+        await set_api_key(key)
+        # Delete the message containing the key for safety.
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await message.answer("✅ کلید API ذخیره و فعال شد. سرویس شارژ الان کار می‌کند.")
+    except Exception as e:
+        await message.answer(f"⚠️ خطا در ذخیره کلید: {type(e).__name__}")
+
+
 @dp.message(Command("charge"))
 async def cmd_charge(message: Message):
     if not await _is_privileged(message.from_user.id):
@@ -6224,6 +6248,13 @@ async def _cb_join_verify(callback: CallbackQuery):
 
 async def main():
     print("[OK] Jesus Self Manager is running...")
+    # Load SwapWallet API key from DB if env is missing.
+    try:
+        from bot.topup import load_key_from_db as _lk
+        await _lk()
+        logging.info("[TOPUP] API key loaded (env or DB)")
+    except Exception as _ke:
+        logging.warning(f"[TOPUP] key load failed: {_ke}")
     # Start the live USD/Toman rate updater (every minute).
     try:
         from bot.rates import rates_loop as _rates_loop

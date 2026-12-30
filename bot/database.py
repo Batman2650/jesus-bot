@@ -200,6 +200,14 @@ async def init_db():
                 )
             except Exception:
                 pass
+            # App-level settings (e.g. SwapWallet API key set via /setkey).
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
             # Top-up orders (شارژ موجودی از طریق SwapWallet). One row per
             # user top-up request; the background poller matches the unique
             # pay_amount_usdt against confirmed SwapWallet deposits.
@@ -855,6 +863,24 @@ async def get_user_topups(user_id, limit=10):
             "ORDER BY created_at DESC LIMIT $2",
             int(user_id), int(limit),
         )
+
+
+async def set_setting(key, value):
+    """Upsert an app-level setting (e.g. SwapWallet API key)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            '''INSERT INTO app_settings (key, value) VALUES ($1, $2)
+               ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = CURRENT_TIMESTAMP''',
+            str(key), str(value),
+        )
+
+
+async def get_setting(key, default=None):
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT value FROM app_settings WHERE key = $1', str(key))
+    return row['value'] if row else default
 
 
 async def get_active_topup(user_id):
