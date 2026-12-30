@@ -5449,13 +5449,28 @@ async def _mandatory_not_joined(user_id: int):
         cid = ch.get("chat_id")
         if not cid:
             continue
+        _is_member = False
         try:
             mem = await bot.get_chat_member(int(cid), int(user_id))
-            st = str(getattr(mem, "status", "")).lower()
-            if st in ("member", "administrator", "creator"):
-                continue
-        except Exception:
-            pass
+            # aiogram's status is an enum (ChatMemberStatus.MEMBER); compare its
+            # .value string, not str(enum). Also honor `is_member` for restricted.
+            st = getattr(mem, "status", None)
+            st_val = getattr(st, "value", st)
+            st_str = str(st_val).lower()
+            if st_str in ("member", "administrator", "creator", "owner"):
+                _is_member = True
+            elif getattr(mem, "is_member", False):
+                _is_member = True
+        except Exception as _e:
+            # Common cause: the bot is not a member/admin of the channel, so
+            # Telegram rejects get_chat_member. Log it so it's visible in journald.
+            try:
+                logging.warning(f"[JOIN] get_chat_member({cid}, {user_id}) failed: {type(_e).__name__}: {_e}")
+            except Exception:
+                pass
+            _is_member = False
+        if _is_member:
+            continue
         not_joined.append(ch)
     return not_joined
 
