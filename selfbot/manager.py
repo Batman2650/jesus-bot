@@ -926,6 +926,34 @@ async def _manager_loop_body():
             except Exception as _fre:
                 log.warning(f"Fridge restore failed: {_fre}")
 
+            # 7. Mandatory-join enforcement: if a user left a mandatory channel,
+            # stop their selfbot and notify them via the management bot.
+            try:
+                from bot.main import _mandatory_not_joined as _mnj, _mandatory_gate_markup as _mgm, _mandatory_gate_text as _mgt
+                for _uid in list(ACTIVE_CLIENTS.keys()):
+                    if _uid == ADMIN_ID:
+                        continue
+                    try:
+                        _nj = await _mnj(int(_uid))
+                    except Exception:
+                        _nj = []
+                    if not _nj:
+                        continue
+                    log.warning(f"[MANDATORY] user {_uid} left mandatory channel(s) — stopping selfbot")
+                    try:
+                        await stop_user_client(int(_uid))
+                    except Exception:
+                        pass
+                    try:
+                        from bot.main import bot as _mgmt_bot
+                        _kb = _mgm(_nj)
+                        _txt = _mgt(_nj)
+                        await _mgmt_bot.send_message(int(_uid), _txt, parse_mode="HTML", reply_markup=_kb)
+                    except Exception as _ne:
+                        log.debug(f"[MANDATORY] notify failed for {_uid}: {_ne}")
+            except Exception as _mje:
+                log.debug(f"[MANDATORY] loop check failed: {_mje}")
+
         except asyncio.CancelledError:
             raise
         except Exception as e:
