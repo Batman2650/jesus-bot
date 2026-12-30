@@ -5584,21 +5584,46 @@ async def _cb_join_verify(callback: CallbackQuery):
     except Exception:
         not_joined = []
     if not_joined:
-        try:
-            await callback.answer(
-                "❌ هنوز عضو همهٔ کانال‌ها نشدی! اول عضو شو، بعد دوباره «تایید عضویت» رو بزن.",
-                show_alert=True,
-            )
-        except Exception:
-            pass
-        # Re-send the gate with buttons so the user can try again
-        try:
-            kb = _mandatory_gate_markup(not_joined)
-            txt = _mandatory_gate_text(not_joined)
-            await bot.send_message(uid, txt, parse_mode="HTML", reply_markup=kb)
-        except Exception:
-            pass
-        return
+        # Extra fail-open: re-check each channel; if get_chat_member fails with a
+        # permission error (bot not admin in channel), treat that channel as OK.
+        _still = []
+        for _ch in not_joined:
+            _cid = _ch.get("chat_id")
+            try:
+                _mem = await bot.get_chat_member(int(_cid), int(uid))
+                _st = getattr(_mem, "status", None)
+                _stv = getattr(_st, "value", _st)
+                if str(_stv).lower() in ("member", "administrator", "creator", "owner"):
+                    continue
+                if getattr(_mem, "is_member", False):
+                    continue
+                _still.append(_ch)
+            except Exception as _e2:
+                _l2 = (type(_e2).__name__ + " " + str(_e2)).lower()
+                logging.warning(f"[JOIN-VERIFY] recheck {_cid} failed: {type(_e2).__name__}: {_e2}")
+                if ("adminrequired" in _l2 or "not enough rights" in _l2 or "chat_admin_required" in _l2
+                        or "member list" in _l2 or "forbidden" in _l2 or "chat_write_forbidden" in _l2
+                        or "bad request" in _l2):
+                    # Cannot verify — fail open
+                    continue
+                _still.append(_ch)
+        not_joined = _still
+        if not_joined:
+            try:
+                await callback.answer(
+                    "❌ هنوز عضو همهٔ کانال‌ها نشدی! اول عضو شو، بعد دوباره «تایید عضویت» رو بزن.",
+                    show_alert=True,
+                )
+            except Exception:
+                pass
+            # Re-send the gate with buttons so the user can try again
+            try:
+                kb = _mandatory_gate_markup(not_joined)
+                txt = _mandatory_gate_text(not_joined)
+                await bot.send_message(uid, txt, parse_mode="HTML", reply_markup=kb)
+            except Exception:
+                pass
+            return
     try:
         await callback.answer("✅ عضویتت تایید شد! خوش اومدی 🌹", show_alert=True)
     except Exception:
