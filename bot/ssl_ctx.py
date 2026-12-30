@@ -77,6 +77,12 @@ except Exception:
 
 
 def make_ssl_context():
+    # By default DISABLE certificate verification (ssl=False). On minimal hosts
+    # the CA bundle is often missing/outdated and verification fails against
+    # api.telegram.org. Set TG_VERIFY_SSL=1 in .env to re-enable verification.
+    _verify = (os.getenv("TG_VERIFY_SSL", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
+    if not _verify:
+        return False
     # 1) Prefer certifi CA bundle if it actually exists on disk.
     try:
         if certifi is not None:
@@ -87,13 +93,9 @@ def make_ssl_context():
         pass
     # 2) Try the system CA store.
     try:
-        ctx = ssl.create_default_context()
-        return ctx
+        return ssl.create_default_context()
     except Exception:
         pass
-    # 3) Last resort: DISABLE verification entirely (aiohttp accepts ssl=False).
-    #    A host with no usable CA bundle would otherwise be unable to make ANY
-    #    HTTPS request (aiogram/Telegram).
     return False
 
 
