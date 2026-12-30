@@ -86,6 +86,27 @@ NL = "\n"
 # Build aiogram session with optional proxy (needed in Iran)
 from aiogram.client.session.aiohttp import AiohttpSession as _AioSession
 from aiogram.client.telegram import TelegramAPIServer as _TAS
+
+# ── Force SSL verification OFF for the aiogram HTTP session ──────────────
+# On minimal hosts the CA bundle is broken/outdated and every HTTPS request
+# to api.telegram.org fails with SSLCertVerificationError. We patch
+# AiohttpSession.create_session to force the underlying aiohttp connector's
+# _ssl attribute to False after creation (belt-and-suspenders alongside
+# bot/ssl_ctx.py).
+try:
+    _orig_create_session = _AioSession.create_session
+    async def _patched_create_session(self, *a, **kw):
+        _sess = await _orig_create_session(self, *a, **kw)
+        try:
+            _conn = getattr(_sess, "_connector", None)
+            if _conn is not None:
+                _conn._ssl = False
+        except Exception:
+            pass
+        return _sess
+    _AioSession.create_session = _patched_create_session
+except Exception:
+    pass
 _tg_proxy = _os.getenv("TG_PROXY", "").strip() or None
 if _tg_proxy and "t.me/proxy" in _tg_proxy:
     logging.warning("[BOT] MTProxy link detected in TG_PROXY. aiohttp doesn't support MTProxy, ignoring for management bot.")
@@ -747,6 +768,7 @@ def _panel_main(user_id, balance):
 
 
 _LIVE_INLINE_CACHE = {}  # user_id -> (timestamp, photo_url)
+_UF_SCAN = {}  # user_id -> {chat_id: scan result dict} for useless-filter panel
 
 
 def _secure_card_payload(info, token):
@@ -1279,7 +1301,7 @@ async def refresh_inline_panel(callback: CallbackQuery):
         else:
             await callback.answer(f"❌ خطا در بروزرسانی: {e}", show_alert=True)
 
-@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("curse_pack_show:") | F.data.startswith("curse_pack_add:") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status") | F.data.startswith("date_") | F.data.startswith("antirip_toggle"))
+@dp.callback_query(F.data.startswith("cat_") | F.data.startswith("tool_") | F.data.startswith("tog_") | F.data.startswith("pers_tog:") | F.data.startswith("toggle_") | F.data.startswith("enemy_del:") | F.data.startswith("curse_list") | F.data.startswith("curse_pack_show:") | F.data.startswith("curse_pack_add:") | F.data.startswith("back_to_panel") | F.data.startswith("cat_home") | F.data.startswith("feat_close") | F.data.startswith("feat_status") | F.data.startswith("date_") | F.data.startswith("antirip_toggle") | F.data.startswith("uf_"))
 async def process_inline_panel_callback(callback: CallbackQuery):
     data_str = callback.data
     # ---- Panel ownership guard (extract owner from callback_data) ----
@@ -1485,9 +1507,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<b>🎮 دستورات:</b>\n"
             "• <code>.ضد ریپ روشن</code> — روشن کردن قابلیت برای حساب تو\n"
             "• <code>.ضد ریپ خاموش</code> — خاموش کردن کامل قابلیت\n"
-            "• <code>.ضد ریپ</code> — نمایش وضعیت و زمان باقی‌مانده\n"
-            "• <code>.پنیک</code> — فعال‌سازی دستی فوری سایلنت (مدت را AI تعیین می‌کند)\n"
-            "• <code>.پنیک خاموش</code> — خاموش کردن دستی سایلنت\n\n"
+            "• <code>.ضد ریپ</code> — نمایش وضعیت و زمان باقی‌مانده\n\n"
             "<b>🔒 نکته‌ی مهم:</b> این تنظیمات <b>اختصاصی حساب خودت</b> هست و روی بقیه‌ی کاربران تأثیری نداره. "
             "<b>مدت سایلنت کاملاً توسط AI تعیین می‌شود</b> و کاربر نمی‌تواند دستی زمان تنظیم کند. "
             "AI به‌طور دائم رفتار اکانت را رصد می‌کند و فقط وقتی خطر واقعی و پایدار تشخیص دهد وارد سایلنت می‌شود؛ "
@@ -1560,8 +1580,8 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                             f"{_tg_ar('unlock', '🔓')} <b>مدت سکوت:</b> تطبیقی بین <b>۵ تا ۶۰ دقیقه</b> بر اساس سطح خطر.\n"
                             f"{_tg_ar('clock', '⏱')} <b>زمان رفع محدودیت:</b> هنگام فعال شدن سایلنت در همین چت اعلام می‌شود.\n"
                             "</blockquote>\n\n"
-                            f"<blockquote>برای خاموش کردن دستی: <code>.پنیک خاموش</code>\n"
-                            f"برای فعال‌سازی دستی فوری: <code>.پنیک</code> (مدت را AI تعیین می‌کند)</blockquote>\n\n"
+                            f"<blockquote>برای خاموش کردن کامل: <code>.ضد ریپ خاموش</code>\n"
+                            f"برای نمایش وضعیت: <code>.ضد ریپ</code></blockquote>\n\n"
                             f"<blockquote expandable>{_tg_ar('sparkles', '✨')} <i>Jesus Self • Anti-Rip</i></blockquote>"
                         )
                         try:
@@ -1605,9 +1625,7 @@ async def process_inline_panel_callback(callback: CallbackQuery):
                 "<b>🎮 دستورات:</b>\n"
                 "• <code>.ضد ریپ روشن</code> — روشن کردن قابلیت\n"
                 "• <code>.ضد ریپ خاموش</code> — خاموش کردن کامل قابلیت\n"
-                "• <code>.ضد ریپ</code> — نمایش وضعیت\n"
-                "• <code>.پنیک</code> — فعال‌سازی دستی فوری سایلنت (مدت را AI تعیین می‌کند)\n"
-                "• <code>.پنیک خاموش</code> — خاموش کردن دستی سایلنت\n\n"
+                "• <code>.ضد ریپ</code> — نمایش وضعیت\n\n"
                 "<b>🔒 نکته:</b> این تنظیمات اختصاصی حساب خودت هست و روی بقیه تأثیری نداره.\n"
                 "<b>مدت سایلنت کاملاً توسط AI تعیین می‌شود</b> و کاربر نمی‌تواند دستی زمان تنظیم کند.\n"
                 "<b>🛡 تضمین:</b> وقتی روشن است، AI قبل از رسیدن نرخ ارسال به آستانه‌ی ریپورت، ریسک را تشخیص می‌دهد و توقف موقت می‌کند.\n"
@@ -2334,16 +2352,20 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "• ⏳ مدت طولانی بدون بازدید\n"
             "• 📢 کلمات تبلیغاتی در آخرین پیام\n"
             "• 🤖 ربات‌هایی که پیام انبوه می‌فرستن\n\n"
-            "<b>📖 روش استفاده:</b>\n"
-            "در هر چتی (ترجیحاً Saved Messages) دستور زیر رو بفرست:\n"
-            "<code>.آغاز فیلترینگ چت های بی کاربرد</code>\n\n"
+            "<b>📖 روش استفاده (دو راه):</b>\n\n"
+            "<b>راه ۱ — از داخل همین ربات (پیشنهادی):</b>\n"
+            "۱️⃣ اول چت <code>@SelfJesusBot</code> رو باز کن و <code>/start</code> بزن.\n"
+            "۲️⃣ روی دکمهٔ «🔍 شروع اسکن» همین صفحه بزن.\n"
+            "۳️⃣ لیست + دکمه‌های آرشیو/حذف از طرف ربات برات میاد — کلیک کن.\n\n"
+            "<b>راه ۲ — از Saved Messages (فقط لیست متنی):</b>\n"
+            "دستور <code>.آغاز فیلترینگ چت های بی کاربرد</code> رو بفرست.\n"
+            "<blockquote>⚠️ این حالت فقط لیست متنیه و دکمه نداره (چون تلگرام کال‌بک دکمه‌های یوزربات رو تحویل نمی‌ده). برای دکمه‌ها حتماً از راه ۱ استفاده کن.</blockquote>\n\n"
             "<b>🛠 بعد از اسکن:</b>\n"
-            "یه لیست برات میاد با دکمه‌های اینلاین. برای هر چت دو دکمه هست:\n"
-            "• <b>📦 آرشیو</b> — بی‌صدا + بایگانی\n"
-            "• <b>🗑 حذف</b> — خروج/حذف کامل\n"
+            "برای هر چت سه دکمه هست: نام چت، <b>📦 آرشیو</b> (بی‌صدا + بایگانی) و <b>🗑 حذف</b> (خروج/حذف کامل).\n"
             "دونه‌دونه انتخاب کن تا از شر چت‌های بی‌کاربرد خلاص شی."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔍 شروع اسکن", callback_data=_cb("uf_scan", callback.from_user.id), style="success")],
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("cat_tools", callback.from_user.id), style="primary")]
         ])
         try:
@@ -2351,6 +2373,172 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             await callback.answer()
         except Exception as e:
             await callback.answer(f"خطا: {e}", show_alert=True)
+        return
+
+    if data_str == "uf_scan":
+        uid = callback.from_user.id
+        try:
+            await callback.answer("🔍 در حال اسکن چت‌ها...")
+        except Exception:
+            pass
+        try:
+            await _edit_panel(callback, "🔍 <b>در حال اسکن چت‌ها...</b>\n\nلطفاً چند لحظه صبر کن.", None)
+        except Exception:
+            pass
+        # Find the user's active Telethon client (fall back to admin client)
+        try:
+            from selfbot.manager import ACTIVE_CLIENTS as _AC
+            _tclient = _AC.get(int(uid)) or _AC.get(ADMIN_ID)
+        except Exception:
+            _tclient = None
+        if not _tclient:
+            try:
+                await _edit_panel(callback, "❌ سلف‌بات فعال نیست. ابتدا سلف را روشن کن.", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("tool_useless_filter_info", uid), style="primary")]]))
+            except Exception:
+                pass
+            return
+        try:
+            from selfbot.plugins.useless_filter import scan_dialogs as _scan
+            results = await _scan(_tclient, int(uid))
+        except Exception as _se:
+            try:
+                await _edit_panel(callback, f"❌ خطا در اسکن: <code>{_se}</code>", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("tool_useless_filter_info", uid), style="primary")]]))
+            except Exception:
+                pass
+            return
+        if not results:
+            try:
+                await _edit_panel(callback, "✅ <b>هیچ چت بی‌کاربردی پیدا نشد!</b>\n\nهمه‌ی چت‌های تو فعال یا مهم هستن.", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("tool_useless_filter_info", uid), style="primary")]]))
+            except Exception:
+                pass
+            return
+        # Store scan results per user in module-level dict
+        try:
+            _UF_SCAN[int(uid)] = {int(r["chat_id"]): r for r in results}
+        except Exception:
+            pass
+        lines = [
+            "🧹 <b>فیلتر چت‌های بی‌کاربرد</b>\n",
+            f"🔍 <b>{len(results)}</b> چت مشکوک پیدا شد.\n",
+            "<blockquote>برای هر چت دو دکمه هست — <b>📦 آرشیو</b> (سکوت + بایگانی) یا <b>🗑 حذف</b> (خروج/حذف کامل).</blockquote>\n",
+            "━━━━━━━━━━━━━━━━━━",
+        ]
+        rows = []
+        # Limit to 8 chats per page for a clean inline keyboard
+        for r in results[:8]:
+            cid = int(r["chat_id"])
+            lines.append(
+                f"\n{r['badge']} <b>{r['title']}</b>\n"
+                f"   📩 خوانده‌نشده: <b>{r['unread']}</b> | ⏳ {r['idle_days']} روز\n"
+                f"   <i>علت: {r['reason']}</i>"
+            )
+            short = (r["title"][:16] + "…") if len(r["title"]) > 16 else r["title"]
+            rows.append([
+                InlineKeyboardButton(text=f"{r['badge']} {short}", callback_data=_cb(f"uf_show:{cid}", uid), style="primary"),
+                InlineKeyboardButton(text="📦 آرشیو", callback_data=_cb(f"uf_arc:{cid}", uid), style="primary"),
+                InlineKeyboardButton(text="🗑 حذف", callback_data=_cb(f"uf_del:{cid}", uid), style="danger"),
+            ])
+        if len(results) > 8:
+            lines.append(f"\n<i>... و {len(results) - 8} چت دیگر</i>")
+        rows.append([InlineKeyboardButton(text="🔄 اسکن مجدد", callback_data=_cb("uf_scan", uid), style="primary")])
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("tool_useless_filter_info", uid), style="primary")])
+        try:
+            await _edit_panel(callback, "".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+        except Exception as _ee:
+            try:
+                await callback.answer(f"خطا: {_ee}", show_alert=True)
+            except Exception:
+                pass
+        return
+
+    if data_str.startswith("uf_show:"):
+        uid = callback.from_user.id
+        cid = int(data_str.split(":", 1)[1])
+        r = _UF_SCAN.get(int(uid), {}).get(cid)
+        if not r:
+            try:
+                await callback.answer("این چت دیگر در لیست نیست.", show_alert=True)
+            except Exception:
+                pass
+        else:
+            try:
+                await callback.answer(f"{r['badge']} {r['title']}\n📩 خوانده‌نشده: {r['unread']}\n⏳ {r['idle_days']} روز\nعلت: {r['reason']}", show_alert=True)
+            except Exception:
+                pass
+        return
+
+    if data_str.startswith("uf_arc:") or data_str.startswith("uf_del:"):
+        uid = callback.from_user.id
+        is_del = data_str.startswith("uf_del:")
+        cid = int(data_str.split(":", 1)[1])
+        try:
+            from selfbot.manager import ACTIVE_CLIENTS as _AC
+            _tclient = _AC.get(int(uid)) or _AC.get(ADMIN_ID)
+        except Exception:
+            _tclient = None
+        if not _tclient:
+            try:
+                await callback.answer("❌ سلف‌بات فعال نیست.", show_alert=True)
+            except Exception:
+                pass
+            return
+        try:
+            if is_del:
+                from selfbot.plugins.useless_filter import delete_chat as _del
+                await _del(_tclient, cid, int(uid))
+                ok_msg = "🗑 حذف شد ✅"
+            else:
+                from selfbot.plugins.useless_filter import archive_chat as _arc
+                await _arc(_tclient, cid)
+                ok_msg = "📦 آرشیو + سکوت شد ✅"
+        except Exception as _e:
+            try:
+                await callback.answer(f"❌ خطا: {_e}", show_alert=True)
+            except Exception:
+                pass
+            return
+        # Remove from scan cache and refresh panel
+        try:
+            _UF_SCAN.get(int(uid), {}).pop(cid, None)
+        except Exception:
+            pass
+        try:
+            await callback.answer(ok_msg)
+        except Exception:
+            pass
+        # Rebuild panel from remaining chats
+        remaining = list(_UF_SCAN.get(int(uid), {}).values())
+        if not remaining:
+            try:
+                await _edit_panel(callback, f"{ok_msg}\n\n✅ همه چت‌های مشکوک بررسی شدند.", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 اسکن مجدد", callback_data=_cb("uf_scan", uid), style="primary")], [InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("tool_useless_filter_info", uid), style="primary")]]))
+            except Exception:
+                pass
+            return
+        lines = [
+            "🧹 <b>فیلتر چت‌های بی‌کاربرد</b>\n",
+            f"🔍 <b>{len(remaining)}</b> چت مشکوک باقی مانده.\n",
+            "━━━━━━━━━━━━━━━━━━",
+        ]
+        rows = []
+        for r in remaining[:8]:
+            _cid = int(r["chat_id"])
+            lines.append(
+                f"\n{r['badge']} <b>{r['title']}</b>\n"
+                f"   📩 خوانده‌نشده: <b>{r['unread']}</b> | ⏳ {r['idle_days']} روز\n"
+                f"   <i>علت: {r['reason']}</i>"
+            )
+            short = (r["title"][:16] + "…") if len(r["title"]) > 16 else r["title"]
+            rows.append([
+                InlineKeyboardButton(text=f"{r['badge']} {short}", callback_data=_cb(f"uf_show:{_cid}", uid), style="primary"),
+                InlineKeyboardButton(text="📦 آرشیو", callback_data=_cb(f"uf_arc:{_cid}", uid), style="primary"),
+                InlineKeyboardButton(text="🗑 حذف", callback_data=_cb(f"uf_del:{_cid}", uid), style="danger"),
+            ])
+        rows.append([InlineKeyboardButton(text="🔄 اسکن مجدد", callback_data=_cb("uf_scan", uid), style="primary")])
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=_cb("tool_useless_filter_info", uid), style="primary")])
+        try:
+            await _edit_panel(callback, "".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+        except Exception:
+            pass
         return
 
     if data_str == "tool_ping_info":
@@ -2975,22 +3163,20 @@ async def process_inline_panel_callback(callback: CallbackQuery):
             "<blockquote>دیده‌بان وب یک دستیار تحقیق فوری است: هر موضوعی که بخواهی، همین لحظه در چندین منبع وب (DuckDuckGo، Bing، ویکی‌پدیا) جستجو می‌کند و یک گزارش کامل و دقیق به فارسی می‌دهد — بدون نیاز به ساعت‌بندی یا لیست.</blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "🚀 <b>دستور اصلی:</b>\n"
-            "<code>.دیده بان &lt;موضوع&gt;</code>\n"
+            "<pre>.دیده بان &lt;موضوع&gt;</pre>\n"
             "<blockquote>هر موضوعی — قیمت لحظه‌ای، اخبار، توضیح مفهوم، هر چیزی. جستجو می‌کند و جواب کامل می‌دهد.</blockquote>\n\n"
             "📌 <b>مثال‌ها:</b>\n"
-            "• <code>.دیده بان قیمت دلار</code>\n"
-            "• <code>.دیده بان مطرح‌ترین اخبار امروز</code>\n"
-            "• <code>.دیده بان هوش مصنوعی چیست</code>\n\n"
+            "<pre>.دیده بان قیمت دلار\n.دیده بان مطرح‌ترین اخبار امروز\n.دیده بان هوش مصنوعی چیست</pre>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "📅 <b>تحقیق دربارهٔ یک تاریخ خاص:</b>\n"
-            "<code>.دیده بان تاریخ 20 آذر 1405</code>\n"
-            "<code>.دیده بان تاریخ 2025-12-20</code>\n"
+            "<pre>.دیده بان تاریخ 20 آذر 1405\n.دیده بان تاریخ 2025-12-20</pre>\n"
             "<blockquote>یا حتی فقط بنویس: <code>.دیده بان 20 آذر 1405</code> — خودش تشخیص می‌دهد که تاریخ است و دربارهٔ همان روز تحقیق می‌کند.</blockquote>\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "📰 <b>اخبار مطرح:</b>\n"
             "وقتی موضوع خبری باشد، دیده‌بان اخبار مطرح را در دسته‌های جداگانه (سیاسی، اقتصادی، فناوری، ورزشی و ...) مرتب می‌کند.\n\n"
             "📝 <b>دربارهٔ:</b>\n"
-            "<code>.دیده بان درباره &lt;موضوع&gt;</code> — همان کار دستور اصلی را می‌کند.\n\n"
+            "<pre>.دیده بان درباره &lt;موضوع&gt;</pre>"
+            " — همان کار دستور اصلی را می‌کند.\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "<b>نکات:</b>\n"
             "• بر اساس نتایج زندهٔ وب جواب می‌دهد و اگر چیزی پیدا نشد، صادقانه می‌گوید.\n"
