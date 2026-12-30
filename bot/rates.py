@@ -1,11 +1,11 @@
 """Live USD→Toman exchange rate + yaqoot pricing.
 
-The primary source is the official SwapWallet market-prices endpoint:
+The ONLY rate source is the official SwapWallet market-prices endpoint:
     GET https://swapwallet.app/api/v1/market/prices
 which returns a map of pairs such as "USDT/IRT": "272400" (Toman per 1 USDT).
-No API key is required, but we send the configured key when available.
+No API key is required for this endpoint, but we send the configured key
+when available.
 
-Fallbacks: TGJU free-market JSON, then open.er-api.com.
 The rate is refreshed every minute and cached in memory.
 
 Pricing model:
@@ -18,7 +18,7 @@ Pricing model:
 Env:
     SUBSCRIPTION_TOMAN      Monthly subscription in toman (default 60000)
     USD_RATE_POLL_INTERVAL  Seconds between rate refreshes (default 60)
-    USD_TOMAN_FALLBACK      Fallback rate if all sources fail (default 100000)
+    USD_TOMAN_FALLBACK      Fallback rate if SwapWallet API fails (default 100000)
 """
 import asyncio
 import json
@@ -65,7 +65,7 @@ def toman_per_yaqoot() -> float:
 
 
 def poll_interval() -> int:
-    return max(30, _env_int("USD_RATE_POLL_INTERVAL", 60))
+    return max(20, _env_int("USD_RATE_POLL_INTERVAL", 60))
 
 
 def fallback_rate() -> float:
@@ -120,7 +120,7 @@ async def _fetch_json(sess: aiohttp.ClientSession, url: str, timeout: float = 12
 
 
 async def _fetch_swapwallet(sess) -> float | None:
-    """Primary source: SwapWallet public market prices (USDT/IRT)."""
+    """SwapWallet public market prices -> USDT/IRT (Toman per 1 USDT)."""
     headers = {"Accept": "application/json"}
     key = (os.getenv("SWAPWALLET_API_KEY") or "").strip()
     if key:
@@ -136,36 +136,6 @@ async def _fetch_swapwallet(sess) -> float | None:
         return None
     try:
         return round(float(str(raw).replace(",", "").strip()), 0)
-    except Exception:
-        return None
-
-
-async def _fetch_tgju(sess) -> float | None:
-    for host in ("call1.tgju.org", "call2.tgju.org", "call3.tgju.org", "call.tgju.org"):
-        d = await _fetch_json(sess, f"https://{host}/ajax.json", timeout=10.0)
-        if not isinstance(d, dict):
-            continue
-        cur = d.get("current") or {}
-        node = cur.get("price_dollar_rl")
-        p = node.get("p") if isinstance(node, dict) else None
-        if p:
-            try:
-                rial = float(str(p).replace(",", ""))
-                return round(rial / 10.0, 0)
-            except Exception:
-                continue
-    return None
-
-
-async def _fetch_open_er_api(sess) -> float | None:
-    d = await _fetch_json(sess, "https://open.er-api.com/v6/latest/USD")
-    if not isinstance(d, dict):
-        return None
-    irr = (d.get("rates") or {}).get("IRR")
-    if not irr:
-        return None
-    try:
-        return round(float(irr) / 10.0, 0)
     except Exception:
         return None
 
@@ -189,12 +159,12 @@ async def refresh_rate() -> float | None:
         _CACHE["source"] = source
         log.info(f"USD->Toman updated: {int(rate):,} ({source})")
         return float(rate)
-    log.warning("USD->Toman refresh failed; keeping previous rate")
+    log.warning("SwapWallet rate refresh failed; keeping previous rate")
     return None
 
 
 async def rates_loop():
-    """Background loop: refresh the USD rate every minute."""
+    """Background loop: refresh the USD rate every minute from SwapWallet."""
     await asyncio.sleep(3)
     while True:
         try:

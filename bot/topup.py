@@ -82,7 +82,8 @@ def owner_username() -> str:
 
 
 def poll_interval() -> int:
-    return max(20, _env_int("TOPUP_POLL_INTERVAL", 60))
+    # Fast polling so a confirmed deposit is credited within seconds.
+    return max(10, _env_int("TOPUP_POLL_INTERVAL", 15))
 
 
 def order_ttl_minutes() -> int:

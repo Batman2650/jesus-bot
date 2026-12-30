@@ -4700,6 +4700,16 @@ async def cb_topup_menu(message: Message):
         return
     TOPUP_INPUT[user_id] = ""
     USER_STATES[user_id] = "TOPUP_ENTER"
+    # Refresh the live rate and check deposits immediately (works instantly).
+    try:
+        from bot import rates as _rt
+        await _rt.refresh_rate()
+    except Exception:
+        pass
+    try:
+        await _tp.match_and_credit(bot)
+    except Exception:
+        pass
     balance = await get_yaqoot(user_id)
     text = _tp.enter_yaqoot_text(balance, "")
     kb = _tp.build_number_keyboard(_kbcol)
