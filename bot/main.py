@@ -489,7 +489,7 @@ MAIN_KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="✨ ساخت سلف"), KeyboardButton(text="👤 حساب کاربری")],
         [KeyboardButton(text="⚙️ مدیریت سلف")],
-        [KeyboardButton(text="📚 راهنما")]
+        [KeyboardButton(text="📚 راهنما"), KeyboardButton(text="🆘 پشتیبانی")]
     ],
     resize_keyboard=True
 )
@@ -4490,7 +4490,7 @@ async def build_manage_text(user_id):
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🟢 روشن کردن", callback_data="manage_toggle_on"), InlineKeyboardButton(text="🔴 خاموش کردن", callback_data="manage_toggle_off")],
-        [InlineKeyboardButton(text="♻️ بازنشانی سشن", callback_data="manage_reset_session")],
+        [InlineKeyboardButton(text="♻️ بازنشانی سشن", callback_data="manage_reset_session", style="primary")],
         [InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="refresh_manage"), InlineKeyboardButton(text="🔙 بازگشت", callback_data="back_to_main")]
     ])
     return text, kb
@@ -4719,6 +4719,235 @@ async def cb_help(message: Message):
         "برای باز کردن پنل، در سلف‌بات دستور `.پنل` را بفرستید."
     )
     await message.answer(text, parse_mode="Markdown")
+
+
+# ── 🆘 Support ticket system ─────────────────────────────────────────────
+# States:
+#   SUPPORT_WAIT_MSG                → user is typing their support request
+#   SUPPORT_WAIT_REPLY_OWNER:<uid>  → owner (ADMIN_ID) is typing a reply to <uid>
+#   SUPPORT_WAIT_REPLY_USER:<uid>   → user <uid> is typing a reply to the owner
+
+def _is_support_state(message: Message) -> bool:
+    st = USER_STATES.get(message.from_user.id, "") or ""
+    return st == "SUPPORT_WAIT_MSG" or st.startswith("SUPPORT_WAIT_REPLY_OWNER:") or st.startswith("SUPPORT_WAIT_REPLY_USER:")
+
+
+def _support_ticket_markup(user_id: int, for_owner: bool):
+    rows = []
+    if for_owner:
+        rows.append([
+            InlineKeyboardButton(text="✍️ پاسخ", callback_data=f"sup_reply:{user_id}", style="primary"),
+            InlineKeyboardButton(text="🗑 بستن تیکت", callback_data=f"sup_close:{user_id}", style="danger"),
+        ])
+    else:
+        rows.append([
+            InlineKeyboardButton(text="✍️ پاسخ", callback_data=f"sup_user_reply:{user_id}", style="primary"),
+            InlineKeyboardButton(text="🗑 بستن تیکت", callback_data=f"sup_close:{user_id}", style="danger"),
+        ])
+    try:
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+    except Exception:
+        return None
+
+
+@dp.message(F.text == "🆘 پشتیبانی")
+async def cb_support_start(message: Message):
+    uid = message.from_user.id
+    USER_STATES[uid] = "SUPPORT_WAIT_MSG"
+    await message.answer(
+        "🆘 <b>پشتیبانی Jesus Self</b>\n\n"
+        "<blockquote>سلام رفیق 🌹\n"
+        "هر سؤال، مشکل یا پیامی که داری رو همین‌جا بنویس و بفرست — مستقیم می‌رسه به دست مدیر و خودش جوابت رو می‌ده.\n"
+        "اگر منصرف شدی، کلمهٔ <code>/Cancel</code> رو بفرست یا دکمهٔ «❌ انصراف» رو بزن.</blockquote>\n\n"
+        "✍️ <b>الان پیامت رو بنویس و بفرست:</b>",
+        parse_mode="HTML",
+        reply_markup=CANCEL_KEYBOARD,
+    )
+
+
+@dp.message(F.text, _is_support_state)
+async def process_support(message: Message):
+    uid = message.from_user.id
+    st = USER_STATES.get(uid, "") or ""
+    text = (message.text or "").strip()
+    if text.lower() in ("/cancel", "cancel", "❌ انصراف"):
+        USER_STATES.pop(uid, None)
+        await message.answer("❌ پشتیبانی لغو شد. هر وقت خواستی دوباره «🆘 پشتیبانی» رو بزن.", reply_markup=MAIN_KEYBOARD)
+        return
+    if st == "SUPPORT_WAIT_MSG":
+        # Forward to owner with details + reply/close buttons
+        try:
+            _u = message.from_user
+            _name = (getattr(_u, "first_name", "") or "") + ((" " + getattr(_u, "last_name", "")) if getattr(_u, "last_name", None) else "")
+            _name = _name.strip() or getattr(_u, "username", None) or str(uid)
+            _uname = ("@" + _u.username) if getattr(_u, "username", None) else "—"
+            _now = datetime.now(pytz.timezone('Asia/Tehran')).strftime("%Y/%m/%d - %H:%M:%S")
+            _owner_txt = (
+                "🆘 <b>پیام جدید پشتیبانی</b>\n\n"
+                f"👤 <b>نام:</b> {_name}\n"
+                f"🔗 <b>یوزرنیم:</b> {_uname}\n"
+                f"🆔 <b>آیدی عددی:</b> <code>{uid}</code>\n"
+                f"🕐 <b>تاریخ و ساعت:</b> <code>{_now}</code>\n\n"
+                f"<blockquote>{text}</blockquote>"
+            )
+            await bot.send_message(
+                ADMIN_ID, _owner_txt, parse_mode="HTML",
+                reply_markup=_support_ticket_markup(uid, for_owner=True),
+            )
+        except Exception as _se:
+            logging.warning(f"[SUPPORT] forward to owner failed: {_se}")
+        USER_STATES.pop(uid, None)
+        await message.answer(
+            "✅ پیامت برای پشتیبانی ارسال شد. به زودی جوابت رو می‌دیم 🌹",
+            reply_markup=MAIN_KEYBOARD,
+        )
+        return
+    if st.startswith("SUPPORT_WAIT_REPLY_OWNER:"):
+        try:
+            target = int(st.split(":", 1)[1])
+        except Exception:
+            target = None
+        USER_STATES.pop(uid, None)
+        if not target:
+            await message.answer("⚠️ مقصد پاسخ مشخص نیست.")
+            return
+        try:
+            await bot.send_message(
+                target,
+                "✉️ <b>پاسخ پشتیبانی:</b>\n\n"
+                f"<blockquote>{text}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=_support_ticket_markup(target, for_owner=False),
+            )
+        except Exception as _se:
+            logging.warning(f"[SUPPORT] owner reply send failed: {_se}")
+        await message.answer("✅ پاسخ برای کاربر ارسال شد.")
+        return
+    if st.startswith("SUPPORT_WAIT_REPLY_USER:"):
+        USER_STATES.pop(uid, None)
+        try:
+            _u = message.from_user
+            _name = (getattr(_u, "first_name", "") or "") + ((" " + getattr(_u, "last_name", "")) if getattr(_u, "last_name", None) else "")
+            _name = _name.strip() or getattr(_u, "username", None) or str(uid)
+            _uname = ("@" + _u.username) if getattr(_u, "username", None) else "—"
+            _now = datetime.now(pytz.timezone('Asia/Tehran')).strftime("%Y/%m/%d - %H:%M:%S")
+            _owner_txt = (
+                "💬 <b>پاسخ کاربر در تیکت پشتیبانی</b>\n\n"
+                f"👤 <b>نام:</b> {_name}\n"
+                f"🔗 <b>یوزرنیم:</b> {_uname}\n"
+                f"🆔 <b>آیدی عددی:</b> <code>{uid}</code>\n"
+                f"🕐 <b>تاریخ و ساعت:</b> <code>{_now}</code>\n\n"
+                f"<blockquote>{text}</blockquote>"
+            )
+            await bot.send_message(
+                ADMIN_ID, _owner_txt, parse_mode="HTML",
+                reply_markup=_support_ticket_markup(uid, for_owner=True),
+            )
+        except Exception as _se:
+            logging.warning(f"[SUPPORT] user reply forward failed: {_se}")
+        await message.answer("✅ پاسخت برای پشتیبانی ارسال شد.", reply_markup=MAIN_KEYBOARD)
+        return
+
+
+@dp.callback_query(F.data.startswith("sup_"))
+async def process_support_cb(callback: CallbackQuery):
+    data = callback.data or ""
+    uid = callback.from_user.id
+    if data.startswith("sup_reply:") or data.startswith("sup_user_reply:"):
+        try:
+            target = int(data.split(":", 1)[1])
+        except Exception:
+            target = None
+        if data.startswith("sup_reply:"):
+            # Owner clicked reply on a user ticket
+            if uid != ADMIN_ID:
+                try:
+                    await callback.answer("⛔ فقط مدیر می‌تواند پاسخ دهد.", show_alert=True)
+                except Exception:
+                    pass
+                return
+            if not target:
+                try:
+                    await callback.answer("⚠️ تیکت نامعتبر است.", show_alert=True)
+                except Exception:
+                    pass
+                return
+            USER_STATES[ADMIN_ID] = f"SUPPORT_WAIT_REPLY_OWNER:{target}"
+            try:
+                await callback.answer("✍️ پاسخ خود را بنویسید و بفرستید.", show_alert=True)
+            except Exception:
+                pass
+            try:
+                await bot.send_message(
+                    ADMIN_ID,
+                    f"✍️ <b>پاسخ به کاربر</b> <code>{target}</code>\n\nلطفاً پاسخ خود را در یک پیام بنویسید و بفرستید.",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+            return
+        # User clicked reply on an owner message
+        if uid != target:
+            try:
+                await callback.answer("⛔ این دکمه فقط برای صاحب تیکت است.", show_alert=True)
+            except Exception:
+                pass
+            return
+        USER_STATES[uid] = f"SUPPORT_WAIT_REPLY_USER:{uid}"
+        try:
+            await callback.answer("✍️ پاسخ خود را بنویسید و بفرستید.", show_alert=True)
+        except Exception:
+            pass
+        try:
+            await bot.send_message(
+                uid,
+                "✍️ <b>پاسخ به پشتیبانی</b>\n\nلطفاً پاسخ خود را در یک پیام بنویسید و بفرستید.",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+        return
+    if data.startswith("sup_close:"):
+        try:
+            target = int(data.split(":", 1)[1])
+        except Exception:
+            target = None
+        if not target:
+            try:
+                await callback.answer("⚠️ تیکت نامعتبر است.", show_alert=True)
+            except Exception:
+                pass
+            return
+        # Only the ticket owner or the admin can close it
+        if uid not in (target, ADMIN_ID):
+            try:
+                await callback.answer("⛔ اجازهٔ بستن این تیکت را نداری.", show_alert=True)
+            except Exception:
+                pass
+            return
+        # Clear any pending support states for both sides
+        for _k in (target, ADMIN_ID):
+            _st = USER_STATES.get(_k, "") or ""
+            if _st == "SUPPORT_WAIT_MSG" or _st.startswith("SUPPORT_WAIT_REPLY_OWNER:") or _st.startswith("SUPPORT_WAIT_REPLY_USER:"):
+                USER_STATES.pop(_k, None)
+        _closed = "🔒 <b>تیکت بسته شد و مکالمه پایان یافت.</b>"
+        for _k in {target, ADMIN_ID}:
+            try:
+                await bot.send_message(_k, _closed, parse_mode="HTML")
+            except Exception:
+                pass
+        try:
+            await callback.answer("🔒 تیکت بسته شد.")
+        except Exception:
+            pass
+        # Try to remove the buttons from the ticket message
+        try:
+            if getattr(callback, "message", None):
+                await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
+
 
 @dp.message(F.text == "📋 منو")
 async def cb_menu(message: Message):
@@ -4990,10 +5219,10 @@ async def show_otp_keypad(chat_id, user_id):
     display = code.ljust(6, "-")
     
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="1", callback_data="otp_1"), InlineKeyboardButton(text="2", callback_data="otp_2"), InlineKeyboardButton(text="3", callback_data="otp_3")],
-        [InlineKeyboardButton(text="4", callback_data="otp_4"), InlineKeyboardButton(text="5", callback_data="otp_5"), InlineKeyboardButton(text="6", callback_data="otp_6")],
-        [InlineKeyboardButton(text="7", callback_data="otp_7"), InlineKeyboardButton(text="8", callback_data="otp_8"), InlineKeyboardButton(text="9", callback_data="otp_9")],
-        [InlineKeyboardButton(text="⌫ پاک کردن", callback_data="otp_del"), InlineKeyboardButton(text="0", callback_data="otp_0"), InlineKeyboardButton(text="✅ تایید", callback_data="otp_ok")],
+        [InlineKeyboardButton(text="1", callback_data="otp_1", style="primary"), InlineKeyboardButton(text="2", callback_data="otp_2", style="primary"), InlineKeyboardButton(text="3", callback_data="otp_3", style="primary")],
+        [InlineKeyboardButton(text="4", callback_data="otp_4", style="primary"), InlineKeyboardButton(text="5", callback_data="otp_5", style="primary"), InlineKeyboardButton(text="6", callback_data="otp_6", style="primary")],
+        [InlineKeyboardButton(text="7", callback_data="otp_7", style="primary"), InlineKeyboardButton(text="8", callback_data="otp_8", style="primary"), InlineKeyboardButton(text="9", callback_data="otp_9", style="primary")],
+        [InlineKeyboardButton(text="⌫ پاک کردن", callback_data="otp_del", style="danger"), InlineKeyboardButton(text="0", callback_data="otp_0", style="primary"), InlineKeyboardButton(text="✅ تایید", callback_data="otp_ok", style="success")],
     ])
     # Note: Telegram inline keyboards render LTR by default for numbers, 
     # but if the text is Persian, it might flip. The layout here ensures numbers are LTR.
