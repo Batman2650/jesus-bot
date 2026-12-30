@@ -499,7 +499,7 @@ def _kb(text, style=None, **kwargs):
 MAIN_KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[
         [_kb("✨ ساخت سلف", "success"), _kb("👤 حساب کاربری", "primary")],
-        [_kb("⚙️ مدیریت سلف", "primary")],
+        [_kb("⚙️ مدیریت سلف", "primary"), _kb("🤖 دستیار هوشمند", "primary")],
         [_kb("📚 راهنما", "primary"), _kb("🆘 پشتیبانی", "primary")],
     ],
     resize_keyboard=True
@@ -4718,6 +4718,37 @@ async def cb_help(message: Message):
 #   SUPPORT_WAIT_REPLY_OWNER:<uid>  → owner (ADMIN_ID) is typing a reply to <uid>
 #   SUPPORT_WAIT_REPLY_USER:<uid>   → user <uid> is typing a reply to the owner
 
+AI_ASSISTANT_SYSTEM = (
+    "تو «دستیار هوشمند Jesus Self» هستی — یک ربات مدیریتی + سلف‌بات تلگرام.\n"
+    "وظیفه‌ت اینه که کاربران رو کامل راهنمایی کنی، به سوالاتشون دربارهٔ ربات و سلف‌بات جواب بدی، و لحنت گرم، صمیمی و فارسی روان باشه.\n\n"
+    "اطلاعات کامل دربارهٔ ربات:\n"
+    "- منوی اصلی ربات (کیبورد پایین): «✨ ساخت سلف»، «👤 حساب کاربری»، «⚙️ مدیریت سلف»، «🤖 دستیار هوشمند»، «📚 راهنما»، «🆘 پشتیبانی».\n"
+    "- ساخت سلف: کاربر روی «✨ ساخت سلف» می‌زنه، شماره تلگرامش رو با کد کشور (مثل +989123456789) می‌فرسته، کد ۶ رقمی OTP رو وارد می‌کنه، اگه 2FA داره رمزش رو می‌زنه، و سشن ساخته می‌شه.\n"
+    "- هزینه‌ها: هر بار روشن کردن سلف‌بات ۱۰ یاقوت، و هر ساعت ۲ یاقوت کم می‌شه.\n"
+    "- مدیریت سلف: روشن/خاموش کردن، بازنشانی سشن، مشاهدهٔ وضعیت و موجودی یاقوت.\n"
+    "- دستورات سلف‌بات (با پیشوند نقطه):\n"
+    "  • .پنل — باز کردن پنل کامل سلف‌بات\n"
+    "  • .جیزس <سوال> — پرسش از هوش مصنوعی\n"
+    "  • .دیده بان <موضوع> — تحقیق زنده در وب\n"
+    "  • .ترجمه <متن> — ترجمه\n"
+    "  • .تولید عکس <توضیح> — تولید عکس\n"
+    "  • .منشی روشن / .منشی خاموش — منشی معمولی؛ .منشی هوشمند روشن/خاموش — منشی AI\n"
+    "  • .ضد ریپ روشن / .ضد ریپ خاموش / .ضد ریپ — سیستم ضد ریپ\n"
+    "  • .آغاز فیلترینگ چت های بی کاربرد — پیدا کردن چت‌های اسپم\n"
+    "  • .پخش اهنگ / .پخش ویدیو — پخش مدیا در ویس‌کال\n"
+    "  • .چت امن — پیام محرمانه در گروه\n"
+    "  • .ماشین حساب (خودکار)، .نگهبان چت، .دشمنان، .پینگ و ...\n"
+    "- امنیت: سشن و اطلاعات کاربران به‌صورت رمزنگاری‌شده ذخیره می‌شه؛ شماره فقط برای یک‌بار ورود استفاده می‌شه.\n"
+    "- پشتیبانی: کاربر با دکمهٔ «🆘 پشتیبانی» می‌تونه به مدیر پیام بده و چت کنه.\n"
+    "- اگر کاربر پرسید چطور شروع کنه: بگو روی «✨ ساخت سلف» بزنه و مراحل ۵گانه رو طی کنه.\n"
+    "- پاسخ‌ها کوتاه، دقیق، دوستانه و فارسی باشن. از ایموجی‌های مناسب استفاده کن.\n"
+)
+
+
+def _is_ai_chat_state(message: Message) -> bool:
+    return (USER_STATES.get(message.from_user.id, "") or "") == "AI_CHAT"
+
+
 def _is_support_state(message: Message) -> bool:
     st = USER_STATES.get(message.from_user.id, "") or ""
     return st == "SUPPORT_WAIT_MSG" or st.startswith("SUPPORT_WAIT_REPLY_OWNER:") or st.startswith("SUPPORT_WAIT_REPLY_USER:")
@@ -4739,6 +4770,54 @@ def _support_ticket_markup(user_id: int, for_owner: bool):
         return InlineKeyboardMarkup(inline_keyboard=rows)
     except Exception:
         return None
+
+
+@dp.message(F.text == "🤖 دستیار هوشمند")
+@dp.message(Command("ai"))
+async def cb_ai_assistant_start(message: Message):
+    uid = message.from_user.id
+    USER_STATES[uid] = "AI_CHAT"
+    await message.answer(
+        "🤖 <b>دستیار هوشمند Jesus Self</b>\n\n"
+        "<blockquote>سلام رفیق 🌹\n"
+        "من دستیار هوشمند رباتم و کل قابلیت‌های ربات و سلف‌بات رو می‌شناسم.\n"
+        "هر سوالی داری بپرس — از «چطور سلف بسازم؟» تا «دستورات سلف‌بات چیه؟» و هر چیز دیگه.</blockquote>\n\n"
+        "✍️ <b>سوالت رو بنویس و بفرست:</b>\n"
+        "<i>برای خروج /Cancel یا دکمهٔ «❌ انصراف» رو بزن.</i>",
+        parse_mode="HTML",
+        reply_markup=CANCEL_KEYBOARD,
+    )
+
+
+@dp.message(F.text, _is_ai_chat_state)
+async def process_ai_chat(message: Message):
+    uid = message.from_user.id
+    text = (message.text or "").strip()
+    if text.lower() in ("/cancel", "cancel", "❌ انصراف", "خروج", "❌ خروج"):
+        USER_STATES.pop(uid, None)
+        await message.answer("👋 از دستیار هوشمند خارج شدی. هر وقت خواستی دوباره «🤖 دستیار هوشمند» رو بزن.", reply_markup=MAIN_KEYBOARD)
+        return
+    try:
+        await message.answer("🤖 در حال فکر کردن...")
+    except Exception:
+        pass
+    try:
+        from selfbot.plugins.jesus_ai import get_ai_response as _gair
+        _resp = await _gair(text, AI_ASSISTANT_SYSTEM, lang_source=text)
+    except Exception as _ae:
+        logging.warning(f"[AI-ASSISTANT] error: {_ae}")
+        _resp = "❌ متأسفانه الان نتونستم جواب بدم. چند لحظه بعد دوباره تلاش کن."
+    if not _resp:
+        _resp = "❌ جوابی پیدا نشد."
+    if len(_resp) > 3800:
+        _resp = _resp[:3800] + "..."
+    try:
+        await message.answer(_resp, reply_markup=CANCEL_KEYBOARD, parse_mode="HTML")
+    except Exception:
+        try:
+            await message.answer(_resp, reply_markup=CANCEL_KEYBOARD)
+        except Exception:
+            pass
 
 
 @dp.message(F.text == "🆘 پشتیبانی")
