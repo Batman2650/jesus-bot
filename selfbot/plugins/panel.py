@@ -178,9 +178,7 @@ def register(client) -> None:
             except Exception:
                 uid = 0
                 _bal = 1
-            import os as _os_pbg
-            _bg_on = (_os_pbg.getenv("BALANCE_GATE_ENABLED", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
-            if _bg_on and _bal <= 0:
+            if _bal <= 0:
                 try:
                     await event.edit("💎 موجودی یاقوت شما به پایان رسیده است. لطفاً حساب خود را شارژ کنید.")
                 except Exception:
