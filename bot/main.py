@@ -5528,8 +5528,13 @@ def _mandatory_gate_text(channels):
     return "\n".join(lines)
 
 
+MANDATORY_JOIN_ENABLED = False  # disabled for now (buggy)
+
+
 class _MandatoryJoinMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
+        if not MANDATORY_JOIN_ENABLED:
+            return await handler(event, data)
         try:
             uid = event.from_user.id
         except Exception:

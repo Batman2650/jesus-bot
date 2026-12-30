@@ -332,18 +332,19 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
             log.warning(f"[SELF-HEAL] retrying flagged-invalid session for {user_id} to auto-clear a false flag")
     except Exception:
         pass
-    # Mandatory join gate: if the admin set mandatory channels, the user must
-    # be a member of all of them before their selfbot can start.
+    # Mandatory join gate (DISABLED for now — buggy).
     try:
-        from bot.main import _mandatory_not_joined as _mnj
-        _nj = await _mnj(int(user_id))
-        if _nj:
-            _names = "، ".join([c.get("title") or str(c.get("chat_id")) for c in _nj])
-            LAST_START_ERRORS[user_id] = (
-                f"برای استفاده از سلف‌بات اول باید عضو کانال(های) زیر بشی: {_names}"
-            )
-            log.info(f"Skip starting selfbot for {user_id}: not joined mandatory channels: {_names}")
-            return
+        import bot.main as _bmj
+        if getattr(_bmj, "MANDATORY_JOIN_ENABLED", False):
+            _mnj = _bmj._mandatory_not_joined
+            _nj = await _mnj(int(user_id))
+            if _nj:
+                _names = "، ".join([c.get("title") or str(c.get("chat_id")) for c in _nj])
+                LAST_START_ERRORS[user_id] = (
+                    f"برای استفاده از سلف‌بات اول باید عضو کانال(های) زیر بشی: {_names}"
+                )
+                log.info(f"Skip starting selfbot for {user_id}: not joined mandatory channels: {_names}")
+                return
     except Exception as _jge:
         log.debug(f"[mandatory] check failed for {user_id}: {_jge}")
     try:
@@ -926,31 +927,32 @@ async def _manager_loop_body():
             except Exception as _fre:
                 log.warning(f"Fridge restore failed: {_fre}")
 
-            # 7. Mandatory-join enforcement: if a user left a mandatory channel,
-            # stop their selfbot and notify them via the management bot.
+            # 7. Mandatory-join enforcement — DISABLED for now (buggy).
             try:
-                from bot.main import _mandatory_not_joined as _mnj, _mandatory_gate_markup as _mgm, _mandatory_gate_text as _mgt
-                for _uid in list(ACTIVE_CLIENTS.keys()):
-                    if _uid == ADMIN_ID:
-                        continue
-                    try:
-                        _nj = await _mnj(int(_uid))
-                    except Exception:
-                        _nj = []
-                    if not _nj:
-                        continue
-                    log.warning(f"[MANDATORY] user {_uid} left mandatory channel(s) — stopping selfbot")
-                    try:
-                        await stop_user_client(int(_uid))
-                    except Exception:
-                        pass
-                    try:
-                        from bot.main import bot as _mgmt_bot
-                        _kb = _mgm(_nj)
-                        _txt = _mgt(_nj)
-                        await _mgmt_bot.send_message(int(_uid), _txt, parse_mode="HTML", reply_markup=_kb)
-                    except Exception as _ne:
-                        log.debug(f"[MANDATORY] notify failed for {_uid}: {_ne}")
+                import bot.main as _bmj2
+                if getattr(_bmj2, "MANDATORY_JOIN_ENABLED", False):
+                    from bot.main import _mandatory_not_joined as _mnj, _mandatory_gate_markup as _mgm, _mandatory_gate_text as _mgt
+                    for _uid in list(ACTIVE_CLIENTS.keys()):
+                        if _uid == ADMIN_ID:
+                            continue
+                        try:
+                            _nj = await _mnj(int(_uid))
+                        except Exception:
+                            _nj = []
+                        if not _nj:
+                            continue
+                        log.warning(f"[MANDATORY] user {_uid} left mandatory channel(s) — stopping selfbot")
+                        try:
+                            await stop_user_client(int(_uid))
+                        except Exception:
+                            pass
+                        try:
+                            from bot.main import bot as _mgmt_bot
+                            _kb = _mgm(_nj)
+                            _txt = _mgt(_nj)
+                            await _mgmt_bot.send_message(int(_uid), _txt, parse_mode="HTML", reply_markup=_kb)
+                        except Exception as _ne:
+                            log.debug(f"[MANDATORY] notify failed for {_uid}: {_ne}")
             except Exception as _mje:
                 log.debug(f"[MANDATORY] loop check failed: {_mje}")
 
