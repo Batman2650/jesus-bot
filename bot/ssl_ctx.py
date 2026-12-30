@@ -103,10 +103,11 @@ try:
     _orig_conn_init = _aiohttp.TCPConnector.__init__
     def _patched_conn_init(self, *args, **kwargs):
         try:
-            # Force our SSL setting unless the caller explicitly passed a
-            # non-None ssl value. This overrides aiogram's default connector
-            # (which has no CA bundle on minimal hosts and fails verification).
-            if kwargs.get("ssl") is None:
+            # Aggressively override ssl unless the caller passed a real
+            # SSLContext instance (not a bool). This handles aiogram passing
+            # ssl=True / ssl=None / omitting it entirely.
+            _cur = kwargs.get("ssl")
+            if not isinstance(_cur, ssl.SSLContext):
                 kwargs["ssl"] = make_ssl_context()
         except Exception:
             pass
@@ -116,8 +117,16 @@ try:
     _orig_cs_init = _aiohttp.ClientSession.__init__
     def _patched_cs_init(self, *args, **kwargs):
         try:
-            if kwargs.get("connector") is None:
+            _conn = kwargs.get("connector")
+            if _conn is None:
                 kwargs["connector"] = _aiohttp.TCPConnector(ssl=make_ssl_context())
+            else:
+                # Force the connector's ssl to our fallback if it is a bool
+                try:
+                    if not isinstance(getattr(_conn, "_ssl", None), ssl.SSLContext):
+                        _conn._ssl = make_ssl_context()
+                except Exception:
+                    pass
         except Exception:
             pass
         return _orig_cs_init(self, *args, **kwargs)

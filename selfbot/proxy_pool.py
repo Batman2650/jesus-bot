@@ -107,19 +107,41 @@ def load_proxies() -> list[str]:
     return uniq
 
 
+def _tcp_ok(proxy_link: str, timeout: float = 2.5) -> bool:
+    """Quick TCP reachability check for an MTProxy link's server:port."""
+    import socket as _sock
+    from urllib.parse import urlparse as _up, parse_qs as _pq
+    try:
+        qs = _pq(_up(proxy_link).query)
+        host = (qs.get("server") or [""])[0].strip()
+        port_s = (qs.get("port") or [""])[0].strip()
+        if not host or not port_s:
+            return False
+        port = int(port_s)
+        with _sock.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
 def get_next_proxy() -> str | None:
-    """Return the next proxy in round-robin order, or None if the pool is empty."""
+    """Return the next REACHABLE proxy in round-robin order, or None."""
     global _INDEX
     if not _POOL:
         load_proxies()
     if not _POOL:
         return None
-    for _ in range(len(_POOL)):
+    _tries = len(_POOL)
+    for _ in range(_tries):
         p = _POOL[_INDEX % len(_POOL)]
         _INDEX = (_INDEX + 1) % len(_POOL)
-        if p not in _BAD:
+        if p in _BAD:
+            continue
+        if _tcp_ok(p):
             return p
-    # All marked bad — reset bad set and try again
+        # Dead at TCP level — mark bad so we skip it
+        _BAD.add(p)
+    # All marked bad — reset and try again without TCP check
     _BAD.clear()
     if _POOL:
         p = _POOL[_INDEX % len(_POOL)]
