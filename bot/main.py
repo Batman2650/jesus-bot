@@ -4010,53 +4010,56 @@ async def cmd_add_mandatory(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
         return
-    parts = (message.text or "").split(maxsplit=3)
-    if len(parts) < 2:
+    txt = (message.text or "").strip()
+    # Extract the t.me link from anywhere in the text (multi-word command name
+    # means the link is not a fixed positional token).
+    import re as _re
+    m_link = _re.search(r"(https?://t\.me/[^\s]+|t\.me/[^\s]+)", txt)
+    if not m_link:
         await message.answer(
             "⚠️ فرمت صحیح:\n"
-            "<code>اضافه کردن جوین اجباری &lt;لینک&gt; [عنوان]</code>\n"
+            "<code>/اضافه کردن جوین اجباری &lt;لینک&gt; [عنوان]</code>\n"
             "یا اگه لینک خصوصی بود:\n"
-            "<code>اضافه کردن جوین اجباری &lt;لینک&gt; &lt;chat_id&gt; [عنوان]</code>",
+            "<code>/اضافه کردن جوین اجباری &lt;لینک&gt; &lt;chat_id&gt; [عنوان]</code>",
             parse_mode="HTML",
         )
         return
-    link = parts[1].strip()
-    if not (link.startswith("https://t.me/") or link.startswith("http://t.me/") or link.startswith("t.me/")):
-        await message.answer("⚠️ لینک باید از نوع <code>https://t.me/...</code> باشه.", parse_mode="HTML")
-        return
+    link = m_link.group(1).strip()
+    if link.startswith("t.me/"):
+        link = "https://" + link
+    # Everything after the link on the same line is optional chat_id + title
+    tail = txt[m_link.end():].strip()
+    tail_parts = tail.split(maxsplit=1) if tail else []
     chat_id = None
     title = ""
+    if tail_parts and tail_parts[0].lstrip("-").isdigit():
+        try:
+            chat_id = int(tail_parts[0])
+        except Exception:
+            pass
+        if len(tail_parts) > 1:
+            title = tail_parts[1].strip()
+    elif tail_parts:
+        title = tail.strip()
     # try to resolve chat from link username
     try:
-        if link.startswith("t.me/"):
-            link = "https://" + link
-        # extract username if public link
-        import re as _re
         m = _re.match(r"https?://t\.me/([A-Za-z0-9_]+)", link)
         if m:
             uname = m.group(1)
             try:
                 chat = await bot.get_chat(f"@{uname}")
-                chat_id = chat.id
-                title = getattr(chat, "title", None) or uname
-            except Exception:
-                pass
+                if chat_id is None:
+                    chat_id = chat.id
+                if not title:
+                    title = getattr(chat, "title", None) or uname
+            except Exception as _ge:
+                log.warning(f"[JOIN] get_chat(@{uname}) failed: {_ge}")
     except Exception:
         pass
-    # optional chat_id argument
-    if len(parts) >= 3 and parts[2].strip().lstrip("-").isdigit():
-        try:
-            chat_id = int(parts[2].strip())
-        except Exception:
-            pass
-        if len(parts) >= 4:
-            title = parts[3].strip()
-    elif len(parts) >= 3 and not title:
-        title = parts[2].strip()
     if not chat_id:
         await message.answer(
             "⚠️ نتونستم chat_id رو از لینک پیدا کنم. لطفاً این‌طور بفرست:\n"
-            "<code>اضافه کردن جوین اجباری &lt;لینک&gt; &lt;chat_id&gt; [عنوان]</code>",
+            "<code>/اضافه کردن جوین اجباری &lt;لینک&gt; &lt;chat_id&gt; [عنوان]</code>",
             parse_mode="HTML",
         )
         return
@@ -4096,12 +4099,14 @@ async def cmd_del_mandatory(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
         return
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) < 2:
-        await message.answer("⚠️ فرمت: <code>حذف جوین اجباری &lt;chat_id&gt;</code>", parse_mode="HTML")
+    txt = (message.text or "").strip()
+    import re as _re
+    m = _re.search(r"(-?\d{5,})", txt)
+    if not m:
+        await message.answer("⚠️ فرمت: <code>/حذف جوین اجباری &lt;chat_id&gt;</code>", parse_mode="HTML")
         return
     try:
-        cid = int(parts[1].strip())
+        cid = int(m.group(1))
     except Exception:
         await message.answer("⚠️ chat_id باید عدد باشه.")
         return
