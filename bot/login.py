@@ -22,6 +22,49 @@ def _get_proxy():
     except Exception:
         return None
 
+
+def _login_client_kwargs():
+    """Build Telethon client kwargs incl. MTProxy support from proxy_pool.
+
+    Mirrors selfbot/client.py so login (send_code) works on DPI-blocked hosts
+    where only MTProto proxies pass (the login client otherwise uses direct
+    MTProto and fails with IncompleteReadError: 0 bytes read).
+    """
+    kwargs = {"connection_retries": 5, "request_retries": 5, "timeout": 20}
+    # 1) MTProxy from TG_PROXY or pool
+    mtproxy = None
+    try:
+        from selfbot.client import _parse_mtproxy
+        _tp = (os.getenv("TG_PROXY", "") or "").strip()
+        mtproxy = _parse_mtproxy(_tp)
+        if mtproxy is None:
+            try:
+                from selfbot.proxy_pool import get_next_proxy
+                _pl = get_next_proxy()
+                if _pl:
+                    mtproxy = _parse_mtproxy(_pl)
+            except Exception:
+                pass
+        if mtproxy is not None:
+            try:
+                from telethon.network import ConnectionTcpMTProxyRandomizedIntermediate
+                kwargs["connection"] = ConnectionTcpMTProxyRandomizedIntermediate
+            except Exception:
+                pass
+            kwargs["proxy"] = mtproxy
+            logging.info("[LOGIN] Using MTProto proxy %s:%s", mtproxy[0], mtproxy[1])
+            return kwargs
+    except Exception as _me:
+        logging.debug("[LOGIN] mtproxy setup failed: %s", _me)
+    # 2) HTTP/SOCKS proxy from TG_PROXY
+    proxy = _get_proxy()
+    if proxy:
+        kwargs["proxy"] = proxy
+        logging.info(f"[LOGIN] Using proxy {proxy[0]}://{proxy[1]}:{proxy[2]}")
+    else:
+        logging.info("[LOGIN] No proxy configured (direct connection)")
+    return kwargs
+
 # Read API credentials from environment (never hardcode secrets)
 _api_id_raw = (os.getenv("API_ID") or "").strip()
 API_ID = int(_api_id_raw) if _api_id_raw.isdigit() else 0
@@ -69,13 +112,7 @@ async def send_code(phone, force_sms=None):
         return None, None, "خطای پیکربندی: API_ID یا API_HASH در تنظیمات سرور (Render) وجود ندارد."
     try:
         logging.info(f"[LOGIN] Attempting to send code to {phone} (force_sms={force_sms})")
-        proxy = _get_proxy()
-        kwargs = {"connection_retries": 5, "request_retries": 5, "timeout": 20}
-        if proxy:
-            kwargs["proxy"] = proxy
-            logging.info(f"[LOGIN] Using proxy {proxy[0]}://{proxy[1]}:{proxy[2]}")
-        else:
-            logging.info("[LOGIN] No proxy configured (direct connection)")
+        kwargs = _login_client_kwargs()
         client = TelegramClient(StringSession(), API_ID, API_HASH, **kwargs)
         await asyncio.wait_for(client.connect(), timeout=25.0)
         if not client.is_connected():
