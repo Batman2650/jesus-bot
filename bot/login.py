@@ -107,33 +107,75 @@ def _friendly_error(e):
 async def send_code(phone, force_sms=None):
     if force_sms is None:
         force_sms = _FORCE_SMS_DEFAULT
-    client = None
     if not API_ID or not API_HASH:
         return None, None, "خطای پیکربندی: API_ID یا API_HASH در تنظیمات سرور (Render) وجود ندارد."
+
+    logging.info(f"[LOGIN] Attempting to send code to {phone} (force_sms={force_sms})")
+
+    # Build a list of proxy candidates: TG_PROXY (if set) + pool links.
+    candidates = []
+    _tp = (os.getenv("TG_PROXY", "") or "").strip()
+    if _tp:
+        candidates.append(_tp)
     try:
-        logging.info(f"[LOGIN] Attempting to send code to {phone} (force_sms={force_sms})")
-        # Use the same client builder as the selfbot so MTProxy / SOCKS / pool
-        # handling (and connection class) is identical and known to work.
+        from selfbot.proxy_pool import load_proxies, mark_bad
+        _pool = load_proxies()
+        # Try up to 12 pool proxies to keep login fast.
+        candidates.extend(_pool[:12])
+    except Exception as _pe:
+        logging.debug(f"[LOGIN] pool load failed: {_pe}")
+
+    try:
+        from selfbot.client import build_client as _build_client
+    except Exception as _bce:
+        logging.warning(f"[LOGIN] build_client import failed ({_bce}); falling back to manual client")
+        _build_client = None
+
+    last_err = None
+    tried = 0
+    for _cand in candidates:
+        tried += 1
+        client = None
         try:
-            from selfbot.client import build_client as _build_client
-            client = _build_client(session_string="")
-        except Exception as _bce:
-            logging.warning(f"[LOGIN] build_client failed ({_bce}); falling back to manual client")
-            kwargs = _login_client_kwargs()
-            client = TelegramClient(StringSession(), API_ID, API_HASH, **kwargs)
-        await asyncio.wait_for(client.connect(), timeout=25.0)
-        if not client.is_connected():
-            raise RuntimeError("connect returned without an active connection")
-        logging.info(f"[LOGIN] Connected to Telegram.")
+            if _build_client is not None:
+                client = _build_client(session_string="", forced_proxy_link=_cand)
+            else:
+                kwargs = _login_client_kwargs()
+                client = TelegramClient(StringSession(), API_ID, API_HASH, **kwargs)
+            await asyncio.wait_for(client.connect(), timeout=20.0)
+            if not client.is_connected():
+                raise RuntimeError("connect returned without an active connection")
+            logging.info(f"[LOGIN] Connected to Telegram via candidate #{tried}.")
+            break
+        except Exception as _ce:
+            last_err = _ce
+            logging.warning(f"[LOGIN] candidate #{tried} failed: {type(_ce).__name__}: {str(_ce)[:120]}")
+            try:
+                from selfbot.proxy_pool import mark_bad as _mb
+                _mb(_cand)
+            except Exception:
+                pass
+            if client is not None:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+            client = None
+            continue
+    else:
+        # no candidate worked
+        logging.error(f"[LOGIN] all login proxy candidates failed ({tried} tried); last error: {last_err}")
+        if last_err is not None:
+            return None, None, _friendly_error(last_err)
+        return None, None, "اتصال به تلگرام برقرار نشد. هیچ پروکسی سالمی پیدا نشد."
+
+    try:
         try:
             sent_code = await asyncio.wait_for(
                 client.send_code_request(phone, force_sms=bool(force_sms)), timeout=25.0
             )
             logging.info(f"[LOGIN] Code requested successfully (force_sms={force_sms}).")
         except Exception as _fse:
-            # Retrying unconditionally here sent TWO codes: Telegram invalidates
-            # the first one, so the user's app code produced PhoneCodeInvalidError.
-            # Only fall back when Telegram explicitly says SMS is unavailable.
             _ename = type(_fse).__name__.lower()
             _emsg = str(_fse).lower()
             _sms_unavailable = (
@@ -153,20 +195,18 @@ async def send_code(phone, force_sms=None):
                 raise
         return client, sent_code.phone_code_hash, None
     except asyncio.TimeoutError:
-        logging.error("[LOGIN] send_code timeout (Telegram unreachable — set TG_PROXY on Render)")
-        if client is not None:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
-        return None, None, "Timeout: اتصال به تلگرام برقرار نشد. اگر سرور خارج از ایران نیست، مقدار TG_PROXY را تنظیم کنید."
+        logging.error("[LOGIN] send_code timeout (Telegram unreachable)")
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        return None, None, "Timeout: اتصال به تلگرام برقرار نشد."
     except Exception as e:
         logging.error(f"[LOGIN] send_code exception: {type(e).__name__}: {e}")
-        if client is not None:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
         return None, None, _friendly_error(e)
 
 

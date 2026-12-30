@@ -128,7 +128,7 @@ async def authorize_client(client: TelegramClient):
     return me
 
 
-def build_client(session_string=None) -> TelegramClient:
+def build_client(session_string=None, forced_proxy_link=None) -> TelegramClient:
     if not config.API_ID or not config.API_HASH:
         raise SystemExit(
             "API_ID / API_HASH missing. Fill them in .env (get them from https://my.telegram.org)."
@@ -138,9 +138,14 @@ def build_client(session_string=None) -> TelegramClient:
     # If TG_PROXY is not an MTProxy, fall back to the rotating proxy pool
     # (sources: TG_MPROXY_LIST env + proxies.txt file, auto-filled from
     # @iRoProxy / @iProxyem via selfbot/proxy_pool.py).
-    _tp_raw = (os.getenv("TG_PROXY", "") or "").strip()
-    mtproxy = _parse_mtproxy(_tp_raw)
-    if mtproxy is None and not proxy:
+    if forced_proxy_link:
+        mtproxy = _parse_mtproxy(forced_proxy_link)
+        if mtproxy is not None:
+            log.info("[proxy_pool] using forced MTProxy: %s:%s", mtproxy[0], mtproxy[1])
+    else:
+        _tp_raw = (os.getenv("TG_PROXY", "") or "").strip()
+        mtproxy = _parse_mtproxy(_tp_raw)
+    if mtproxy is None and not proxy and not forced_proxy_link:
         try:
             from selfbot.proxy_pool import get_next_proxy
             _pool_link = get_next_proxy()
