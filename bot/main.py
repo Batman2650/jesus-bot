@@ -60,6 +60,32 @@ def InlineKeyboardButton(*args, **kwargs):  # type: ignore[misc]
             "danger": "danger", "red": "danger",
         }
         kwargs["style"] = _color_map.get(str(_color).lower().strip(), "primary")
+
+    # Auto-color: if no explicit style was given, pick one from the label text
+    # or the callback_data, so EVERY button in the bot gets a color (blue/green/red).
+    if not kwargs.get("style"):
+        try:
+            _label = kwargs.get("text", "") or ""
+            _cb = kwargs.get("callback_data", "") or ""
+            _st = None
+            try:
+                _st = _pick_style_from_text(_label)
+            except Exception:
+                _st = None
+            if not _st and _cb:
+                try:
+                    _st = _pick_glass_style(_cb)
+                except Exception:
+                    _st = None
+            if not _st:
+                # URL buttons (channel links, etc.) default to blue
+                if kwargs.get("url"):
+                    _st = "primary"
+            if _st:
+                kwargs["style"] = _st
+        except Exception:
+            pass
+
     # Emergency kill-switch only (e.g. if a Bot API server rejects the field):
     # set BUTTON_STYLES=0 in the environment to send plain gray buttons.
     if kwargs.get("style") is not None:
