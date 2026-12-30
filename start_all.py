@@ -377,7 +377,8 @@ async def billing_loop():
                         last_ded = last_ded.replace(tzinfo=datetime.timezone.utc)
                 
                 elapsed = (now - last_ded).total_seconds()
-                if elapsed >= 3600:
+                _bg_env = (os.getenv("BALANCE_GATE_ENABLED", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
+                if _bg_env and elapsed >= 3600:
                     new_bal = bal - 2
                     if new_bal <= 0:
                         await deduct_yaqoot(uid, bal)

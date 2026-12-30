@@ -1348,8 +1348,10 @@ async def process_inline_panel_callback(callback: CallbackQuery):
         data_str = real_data
 
     # ── Balance gate: when the user has 0 yaqoot, NO panel button works. ──
-    # Skip for navigation-only callbacks so the panel opens instantly.
-    if data_str not in ("cat_home", "back_to_panel", "refresh_panel", "feat_close"):
+    # Disabled for now (BALANCE_GATE_ENABLED=0) so all members can use the bot.
+    import os as _os_bg
+    if (_os_bg.getenv("BALANCE_GATE_ENABLED", "0") or "0").strip().lower() in ("1", "true", "yes", "on") \
+            and data_str not in ("cat_home", "back_to_panel", "refresh_panel", "feat_close"):
         try:
             import asyncio as _aio
             _bal_now = int(await _aio.wait_for(get_yaqoot(callback.from_user.id), timeout=1.5) or 0)
