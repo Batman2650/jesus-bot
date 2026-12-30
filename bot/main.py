@@ -485,29 +485,40 @@ GUARDIAN = {
     "edited": True,
 }
 
+def _kb(text, style=None, **kwargs):
+    """Build a ReplyKeyboard button, attaching `style` when supported."""
+    if style:
+        kwargs["style"] = style
+    try:
+        return KeyboardButton(text=text, **kwargs)
+    except TypeError:
+        kwargs.pop("style", None)
+        return KeyboardButton(text=text, **kwargs)
+
+
 MAIN_KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="✨ ساخت سلف"), KeyboardButton(text="👤 حساب کاربری")],
-        [KeyboardButton(text="⚙️ مدیریت سلف")],
-        [KeyboardButton(text="📚 راهنما"), KeyboardButton(text="🆘 پشتیبانی")]
+        [_kb("✨ ساخت سلف", "success"), _kb("👤 حساب کاربری", "primary")],
+        [_kb("⚙️ مدیریت سلف", "primary")],
+        [_kb("📚 راهنما", "primary"), _kb("🆘 پشتیبانی", "primary")],
     ],
     resize_keyboard=True
 )
 
 CANCEL_KEYBOARD = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text="❌ انصراف")]],
+    keyboard=[[_kb("❌ انصراف", "danger")]],
     resize_keyboard=True
 )
 
 BACK_KEYBOARD = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text="🔙 بازگشت به منوی اصلی")]],
+    keyboard=[[_kb("🔙 بازگشت به منوی اصلی", "primary")]],
     resize_keyboard=True
 )
 
 PHONE_KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="📱 ارسال شماره من", request_contact=True)],
-        [KeyboardButton(text="❌ انصراف")],
+        [_kb("📱 ارسال شماره من", "success", request_contact=True)],
+        [_kb("❌ انصراف", "danger")],
     ],
     resize_keyboard=True,
     one_time_keyboard=True,
