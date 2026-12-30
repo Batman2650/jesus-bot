@@ -1278,6 +1278,21 @@ async def run_all():
                         except Exception:
                             pass
                 asyncio.create_task(_heartbeat_loop())
+                # Start the live USD/Toman rate updater (every minute).
+                try:
+                    from bot.rates import rates_loop as _rates_loop
+                    asyncio.create_task(_rates_loop())
+                    log.info("[RATES] loop task started")
+                except Exception as _re:
+                    log.warning(f"[RATES] loop start failed: {_re}")
+                # Start the SwapWallet top-up poller only on the active poller,
+                # so deposits are never credited twice by two replicas.
+                try:
+                    from bot.topup import poller_loop as _topup_poller
+                    asyncio.create_task(_topup_poller(bot))
+                    log.info("[TOPUP] poller task started (active poller)")
+                except Exception as _te:
+                    log.warning(f"[TOPUP] poller start failed: {_te}")
             try:
                 await bot.delete_webhook(drop_pending_updates=True)
             except Exception:

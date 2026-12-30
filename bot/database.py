@@ -200,6 +200,35 @@ async def init_db():
                 )
             except Exception:
                 pass
+            # Top-up orders (شارژ موجودی از طریق SwapWallet). One row per
+            # user top-up request; the background poller matches the unique
+            # pay_amount_usdt against confirmed SwapWallet deposits.
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS topup_orders (
+                    order_id TEXT PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    yaqoot_amount INTEGER NOT NULL,
+                    base_amount_usdt DOUBLE PRECISION NOT NULL,
+                    pay_amount_usdt DOUBLE PRECISION NOT NULL,
+                    network TEXT DEFAULT 'TRC20',
+                    status TEXT DEFAULT 'pending',
+                    tx_hash TEXT,
+                    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                    expires_at TIMESTAMPTZ,
+                    paid_at TIMESTAMPTZ
+                )
+            ''')
+            try:
+                await conn.execute(
+                    'CREATE INDEX IF NOT EXISTS idx_topup_orders_user '
+                    'ON topup_orders (user_id)'
+                )
+                await conn.execute(
+                    'CREATE INDEX IF NOT EXISTS idx_topup_orders_status '
+                    'ON topup_orders (status, expires_at)'
+                )
+            except Exception:
+                pass
             # The old single wide `users` table is split by WRITE FREQUENCY.
             # Billing runs hourly and the selfbot heartbeat every minute; every
             # UPDATE rewrote the whole row, including the long text columns,
@@ -732,6 +761,112 @@ async def set_yaqoot(user_id, amount):
             INSERT INTO users (user_id, yaqoot_balance) VALUES ($1, $2)
             ON CONFLICT (user_id) DO UPDATE SET yaqoot_balance = $2
         ''', int(user_id), int(amount))
+
+
+# ── Top-up orders (شارژ موجودی از طریق SwapWallet) ──────────────────────
+
+async def create_topup_order(order_id, user_id, yaqoot_amount, base_amount_usdt,
+                             pay_amount_usdt, network, ttl_minutes=30):
+    """Insert a pending top-up order. Returns the created row."""
+    await init_db()
+    import datetime as _dt
+    expires = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(minutes=int(ttl_minutes))
+    async with pool.acquire() as conn:
+        await conn.execute(
+            '''INSERT INTO topup_orders
+               (order_id, user_id, yaqoot_amount, base_amount_usdt, pay_amount_usdt,
+                network, status, expires_at)
+               VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)
+               ON CONFLICT (order_id) DO NOTHING''',
+            order_id, int(user_id), int(yaqoot_amount),
+            float(base_amount_usdt), float(pay_amount_usdt), network, expires,
+        )
+        return await conn.fetchrow('SELECT * FROM topup_orders WHERE order_id = $1', order_id)
+
+
+async def get_pending_topups():
+    """Return all pending, non-expired top-up orders (oldest first).
+
+    Used by the SwapWallet poller to match incoming deposits.
+    """
+    await init_db()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT * FROM topup_orders WHERE status = 'pending' ORDER BY created_at ASC"
+        )
+    out = []
+    for r in rows:
+        d = dict(r)
+        created = d.get("created_at")
+        try:
+            d["created_ts"] = created.timestamp() if created else 0
+        except Exception:
+            d["created_ts"] = 0
+        out.append(d)
+    return out
+
+
+async def mark_topup_paid(order_id, tx_hash=""):
+    """Atomically mark a pending order as paid.
+
+    Returns True only if THIS call performed the transition (prevents
+    double-crediting when the poller sees the same deposit twice).
+    """
+    await init_db()
+    async with pool.acquire() as conn:
+        res = await conn.execute(
+            '''UPDATE topup_orders
+               SET status = 'paid', tx_hash = $2, paid_at = CURRENT_TIMESTAMP
+               WHERE order_id = $1 AND status = 'pending' ''',
+            order_id, tx_hash or "",
+        )
+    try:
+        return str(res).strip().upper().endswith(" 1")
+    except Exception:
+        return False
+
+
+async def expire_old_topups():
+    """Mark expired pending orders and drop abandoned ones after 24h."""
+    await init_db()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute(
+                "UPDATE topup_orders SET status = 'expired' "
+                "WHERE status = 'pending' AND expires_at < CURRENT_TIMESTAMP"
+            )
+        except Exception:
+            pass
+        try:
+            await conn.execute(
+                "DELETE FROM topup_orders WHERE status IN ('expired','failed') "
+                "AND created_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'"
+            )
+        except Exception:
+            pass
+
+
+async def get_user_topups(user_id, limit=10):
+    """Return the user's recent top-up orders (newest first)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        return await conn.fetch(
+            "SELECT * FROM topup_orders WHERE user_id = $1 "
+            "ORDER BY created_at DESC LIMIT $2",
+            int(user_id), int(limit),
+        )
+
+
+async def get_active_topup(user_id):
+    """Return the user's most recent pending, non-expired order (or None)."""
+    await init_db()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT * FROM topup_orders WHERE user_id = $1 AND status = 'pending' "
+            "AND expires_at >= CURRENT_TIMESTAMP ORDER BY created_at DESC LIMIT 1",
+            int(user_id),
+        )
+    return dict(row) if row else None
 
 async def save_session(user_id, session_string):
     await init_db()
