@@ -171,34 +171,18 @@ async def _fetch_open_er_api(sess) -> float | None:
 
 
 async def refresh_rate() -> float | None:
-    """Fetch a fresh USD->Toman rate from available sources and cache it."""
+    """Fetch a fresh USD->Toman rate from the SwapWallet API only."""
     timeout = aiohttp.ClientTimeout(total=15)
     async with aiohttp.ClientSession(timeout=timeout) as sess:
-        # Run all sources in parallel; prefer SwapWallet > TGJU > open.er-api.
-        sw_task = asyncio.create_task(_fetch_swapwallet(sess))
-        tg_task = asyncio.create_task(_fetch_tgju(sess))
-        er_task = asyncio.create_task(_fetch_open_er_api(sess))
-        sw_rate = tg_rate = er_rate = None
+        sw_rate = None
         try:
-            sw_rate = await sw_task
+            sw_rate = await _fetch_swapwallet(sess)
         except Exception:
-            pass
-        try:
-            tg_rate = await tg_task
-        except Exception:
-            pass
-        try:
-            er_rate = await er_task
-        except Exception:
-            pass
+            sw_rate = None
     rate = None
     source = ""
     if sw_rate and sw_rate > 1000:
         rate, source = sw_rate, "swapwallet"
-    elif tg_rate and tg_rate > 1000:
-        rate, source = tg_rate, "tgju"
-    elif er_rate and er_rate > 1000:
-        rate, source = er_rate, "open.er-api"
     if rate:
         _CACHE["rate"] = float(rate)
         _CACHE["ts"] = time.time()

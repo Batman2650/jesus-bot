@@ -38,7 +38,7 @@ RECEIVER_USERNAME = "SelfJesusBot"
 # Bot username the user must pick as destination inside SwapWallet.
 DEST_BOT_USERNAME = "SelfJesusBot"
 # Mini-app / bot link to open SwapWallet.
-SWAPWALLET_BOT_URL = "https://t.me/SwapWalletBot"
+SWAPWALLET_BOT_URL = "https://t.me/swalletapp"
 
 NETWORKS = {
     "TRC20": {"label": "TRC20 (Tron)", "fee_hint": "~1 USDT"},
@@ -416,7 +416,7 @@ def payment_text(order: dict) -> str:
         f"یوزرنیم گیرنده: <b>@{receiver}</b>\n\n"
         f"💎 <b>یاقوت:</b> <code>{order['yaqoot_amount']}</code>\n"
         f"💵 <b>مبلغ دقیق:</b> <code>{pay:.4f}</code> USDT\n\n"
-        "1️⃣ ربات <b>@SwapWalletBot</b> را باز کن.\n"
+        "1️⃣ ربات <b>@swalletapp</b> را باز کن.\n"
         "2️⃣ حسابت رو ریالی شارژ کن.\n"
         "3️⃣ تبدیل رو بزن و ریال رو به تتر تبدیل کن.\n"
         "4️⃣ برداشت رو بزن.\n"
