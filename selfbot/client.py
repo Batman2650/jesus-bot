@@ -176,7 +176,7 @@ def build_client(session_string=None) -> TelegramClient:
     if conn_cls is not None:
         kwargs["connection"] = conn_cls
     log.info("Telegram transport: %s | use_ipv6=%s", conn_cls.__name__ if conn_cls else "default", use_ipv6)
-    if session_string:
+    if session_string is not None:
         client = TelegramClient(StringSession(session_string), config.API_ID, config.API_HASH, **kwargs)
     elif config.SESSION_STRING:
         client = TelegramClient(StringSession(config.SESSION_STRING), config.API_ID, config.API_HASH, **kwargs)

@@ -112,8 +112,15 @@ async def send_code(phone, force_sms=None):
         return None, None, "خطای پیکربندی: API_ID یا API_HASH در تنظیمات سرور (Render) وجود ندارد."
     try:
         logging.info(f"[LOGIN] Attempting to send code to {phone} (force_sms={force_sms})")
-        kwargs = _login_client_kwargs()
-        client = TelegramClient(StringSession(), API_ID, API_HASH, **kwargs)
+        # Use the same client builder as the selfbot so MTProxy / SOCKS / pool
+        # handling (and connection class) is identical and known to work.
+        try:
+            from selfbot.client import build_client as _build_client
+            client = _build_client(session_string="")
+        except Exception as _bce:
+            logging.warning(f"[LOGIN] build_client failed ({_bce}); falling back to manual client")
+            kwargs = _login_client_kwargs()
+            client = TelegramClient(StringSession(), API_ID, API_HASH, **kwargs)
         await asyncio.wait_for(client.connect(), timeout=25.0)
         if not client.is_connected():
             raise RuntimeError("connect returned without an active connection")
