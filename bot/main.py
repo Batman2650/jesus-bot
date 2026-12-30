@@ -3971,9 +3971,9 @@ async def cmd_commands_list(message: Message):
         ("/unban <user_id>", "رفع مسدودی کاربر تا دوباره بتواند وارد شود"),
         ("/db", "نمایش وضعیت حافظه و حجم جدول‌های دیتابیس فعال"),
         ("/apology", "ارسال پیام عذرخواهی به کاربران"),
-        ("اضافه کردن جوین اجباری <لینک> [عنوان]", "اضافه کردن کانال به لیست جوین اجباری (فقط مدیر اصلی)"),
-        ("لیست جوین اجباری", "نمایش لیست کانال‌های جوین اجباری"),
-        ("حذف جوین اجباری <chat_id>", "حذف کانال از لیست جوین اجباری (فقط مدیر اصلی)"),
+        ("/اضافه کردن جوین اجباری <لینک> [عنوان]", "اضافه کردن کانال به لیست جوین اجباری. لینک رو دستی وارد کن (مثل https://t.me/yourchannel). اگه لینک خصوصی بود، chat_id رو هم بده. (فقط مدیر اصلی)"),
+        ("/لیست جوین اجباری", "نمایش لیست کانال‌هایی که به‌عنوان جوین اجباری تنظیم شدن، همراه با دکمهٔ ورود به هر کانال"),
+        ("/حذف جوین اجباری <chat_id>", "حذف کانال از لیست جوین اجباری (فقط مدیر اصلی)"),
         ("/دستورات", "نمایش همین لیست دستورات"),
     ]
     lines = ["📋 <b>لیست دستورات ربات</b>\n"]
@@ -3998,7 +3998,7 @@ async def cmd_commands_list(message: Message):
         await message.answer(text)
 
 
-@dp.message(Command("اضافه کردن جوین اجباری", "add_join"))
+@dp.message(Command("اضافه کردن جوین اجباری", "add_join", "اضافه_جوین_اجباری"))
 async def cmd_add_mandatory(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
@@ -4062,7 +4062,7 @@ async def cmd_add_mandatory(message: Message):
     )
 
 
-@dp.message(Command("لیست جوین اجباری", "list_join"))
+@dp.message(Command("لیست جوین اجباری", "list_join", "لیست_جوین_اجباری"))
 async def cmd_list_mandatory(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
@@ -4084,7 +4084,7 @@ async def cmd_list_mandatory(message: Message):
     await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb)
 
 
-@dp.message(Command("حذف جوین اجباری", "del_join"))
+@dp.message(Command("حذف جوین اجباری", "del_join", "حذف_جوین_اجباری"))
 async def cmd_del_mandatory(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
