@@ -4111,9 +4111,18 @@ async def cmd_list_mandatory(message: Message):
     lines = ["📋 <b>لیست کانال‌های جوین اجباری</b>\n"]
     rows = []
     for ch in chans:
-        lines.append(f"• <b>{ch.get('title') or 'کانال'}</b> — <code>{ch.get('chat_id')}</code>")
+        cid = ch.get("chat_id")
+        lines.append(f"• <b>{ch.get('title') or 'کانال'}</b> — <code>{cid}</code>")
         if ch.get("link"):
             lines.append(f"  🔗 {ch['link']}")
+        # Diagnostic: can the bot actually check membership for this channel?
+        try:
+            _test = await bot.get_chat_member(int(cid), int(message.from_user.id))
+            _st = getattr(_test, "status", None)
+            _stv = getattr(_st, "value", _st)
+            lines.append(f"  🛠 چک عضویت: ✅ کار می‌کند (status={_stv})")
+        except Exception as _te:
+            lines.append(f"  🛠 چک عضویت: ❌ خطا — {type(_te).__name__}: {str(_te)[:80]}")
         if ch.get("link"):
             rows.append([InlineKeyboardButton(text=f"📢 {ch.get('title') or 'کانال'}", url=ch["link"], style="primary")])
     kb = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
@@ -5462,13 +5471,24 @@ async def _mandatory_not_joined(user_id: int):
             elif getattr(mem, "is_member", False):
                 _is_member = True
         except Exception as _e:
-            # Common cause: the bot is not a member/admin of the channel, so
-            # Telegram rejects get_chat_member. Log it so it's visible in journald.
+            _ename = type(_e).__name__
+            _estr = str(_e)
             try:
-                logging.warning(f"[JOIN] get_chat_member({cid}, {user_id}) failed: {type(_e).__name__}: {_e}")
+                logging.warning(f"[JOIN] get_chat_member({cid}, {user_id}) failed: {_ename}: {_estr}")
             except Exception:
                 pass
-            _is_member = False
+            # If the bot lacks permission to inspect members (not admin / not in
+            # the channel), Telegram raises ChatAdminRequired / ChatAdminRequiredError
+            # / "not enough rights" / "CHAT_ADMIN_REQUIRED". In that case we can't
+            # verify membership — fail OPEN so real users are not permanently
+            # locked out, and let the admin fix the bot's permissions.
+            _low = (_ename + " " + _estr).lower()
+            if ("adminrequired" in _low or "not enough rights" in _low
+                    or "chat_admin_required" in _low or "member list" in _low
+                    or "forbidden" in _low or "chat_write_forbidden" in _low):
+                _is_member = True
+            else:
+                _is_member = False
         if _is_member:
             continue
         not_joined.append(ch)
