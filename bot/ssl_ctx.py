@@ -83,6 +83,7 @@ def make_ssl_context():
     _verify = (os.getenv("TG_VERIFY_SSL", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
     if not _verify:
         return False
+    # (verification path below)
     # 1) Prefer certifi CA bundle if it actually exists on disk.
     try:
         if certifi is not None:
@@ -133,5 +134,11 @@ try:
             pass
         return _orig_cs_init(self, *args, **kwargs)
     _aiohttp.ClientSession.__init__ = _patched_cs_init
+except Exception:
+    pass
+
+# Diagnostic: print once at import so journald shows whether the SSL patch loaded.
+try:
+    print(f"[SSL] ssl_ctx loaded; make_ssl_context() -> {make_ssl_context()!r}", flush=True)
 except Exception:
     pass
