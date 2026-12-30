@@ -287,6 +287,15 @@ async def init_db():
                     tabchi_last_send DOUBLE PRECISION
                 )
             ''')
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS mandatory_channels (
+                    chat_id BIGINT PRIMARY KEY,
+                    title TEXT,
+                    link TEXT,
+                    added_by BIGINT,
+                    added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
             # ── One-time migration off the old wide `users` rows ──
             try:
                 _old_cols = {r['column_name'] for r in await conn.fetch(
@@ -1397,6 +1406,32 @@ async def deduct_yaqoot(user_id, amount):
     await init_db()
     async with pool.acquire() as conn:
         await conn.execute('UPDATE users SET yaqoot_balance = COALESCE(yaqoot_balance, 0) - $1, last_deduction = CURRENT_TIMESTAMP WHERE user_id = $2', amount, user_id)
+
+async def add_mandatory_channel(chat_id: int, title: str, link: str, added_by: int):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            '''INSERT INTO mandatory_channels (chat_id, title, link, added_by)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (chat_id) DO UPDATE SET title = $2, link = $3, added_by = $4''',
+            int(chat_id), title or '', link or '', int(added_by),
+        )
+
+
+async def remove_mandatory_channel(chat_id: int):
+    await init_db()
+    async with pool.acquire() as conn:
+        await conn.execute('DELETE FROM mandatory_channels WHERE chat_id = $1', int(chat_id))
+
+
+async def list_mandatory_channels():
+    await init_db()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            'SELECT chat_id, title, link, added_by, added_at FROM mandatory_channels ORDER BY added_at ASC'
+        )
+    return [dict(r) for r in rows]
+
 
 async def get_setting(user_id, col, default=None):
     await init_db()

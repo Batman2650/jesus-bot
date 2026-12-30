@@ -332,6 +332,20 @@ async def _start_user_client_impl(user_id, session_string, force_claim=False):
             log.warning(f"[SELF-HEAL] retrying flagged-invalid session for {user_id} to auto-clear a false flag")
     except Exception:
         pass
+    # Mandatory join gate: if the admin set mandatory channels, the user must
+    # be a member of all of them before their selfbot can start.
+    try:
+        from bot.main import _mandatory_not_joined as _mnj
+        _nj = await _mnj(int(user_id))
+        if _nj:
+            _names = "، ".join([c.get("title") or str(c.get("chat_id")) for c in _nj])
+            LAST_START_ERRORS[user_id] = (
+                f"برای استفاده از سلف‌بات اول باید عضو کانال(های) زیر بشی: {_names}"
+            )
+            log.info(f"Skip starting selfbot for {user_id}: not joined mandatory channels: {_names}")
+            return
+    except Exception as _jge:
+        log.debug(f"[mandatory] check failed for {user_id}: {_jge}")
     try:
         client = build_client(session_string)
     except Exception as build_err:

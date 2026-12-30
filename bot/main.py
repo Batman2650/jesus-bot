@@ -3971,11 +3971,15 @@ async def cmd_commands_list(message: Message):
         ("/unban <user_id>", "رفع مسدودی کاربر تا دوباره بتواند وارد شود"),
         ("/db", "نمایش وضعیت حافظه و حجم جدول‌های دیتابیس فعال"),
         ("/apology", "ارسال پیام عذرخواهی به کاربران"),
+        ("اضافه کردن جوین اجباری <لینک> [عنوان]", "اضافه کردن کانال به لیست جوین اجباری (فقط مدیر اصلی)"),
+        ("لیست جوین اجباری", "نمایش لیست کانال‌های جوین اجباری"),
+        ("حذف جوین اجباری <chat_id>", "حذف کانال از لیست جوین اجباری (فقط مدیر اصلی)"),
         ("/دستورات", "نمایش همین لیست دستورات"),
     ]
     lines = ["📋 <b>لیست دستورات ربات</b>\n"]
+    lines.append("<blockquote>👇 برای کپی، روی دکمهٔ هر دستور کلیک کن</blockquote>\n")
     for c, d in cmds:
-        lines.append(f"• <code>{c}</code> — {d}")
+        lines.append(f"• <code>{c}</code>\n   <i>{d}</i>")
     text = "\n".join(lines)
     kb_rows = []
     try:
@@ -3992,6 +3996,111 @@ async def cmd_commands_list(message: Message):
         await message.answer(text, parse_mode="HTML", reply_markup=_kb)
     except Exception:
         await message.answer(text)
+
+
+@dp.message(Command("اضافه کردن جوین اجباری", "add_join"))
+async def cmd_add_mandatory(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
+        return
+    parts = (message.text or "").split(maxsplit=3)
+    if len(parts) < 2:
+        await message.answer(
+            "⚠️ فرمت صحیح:\n"
+            "<code>اضافه کردن جوین اجباری &lt;لینک&gt; [عنوان]</code>\n"
+            "یا اگه لینک خصوصی بود:\n"
+            "<code>اضافه کردن جوین اجباری &lt;لینک&gt; &lt;chat_id&gt; [عنوان]</code>",
+            parse_mode="HTML",
+        )
+        return
+    link = parts[1].strip()
+    if not (link.startswith("https://t.me/") or link.startswith("http://t.me/") or link.startswith("t.me/")):
+        await message.answer("⚠️ لینک باید از نوع <code>https://t.me/...</code> باشه.", parse_mode="HTML")
+        return
+    chat_id = None
+    title = ""
+    # try to resolve chat from link username
+    try:
+        if link.startswith("t.me/"):
+            link = "https://" + link
+        # extract username if public link
+        import re as _re
+        m = _re.match(r"https?://t\.me/([A-Za-z0-9_]+)", link)
+        if m:
+            uname = m.group(1)
+            try:
+                chat = await bot.get_chat(f"@{uname}")
+                chat_id = chat.id
+                title = getattr(chat, "title", None) or uname
+            except Exception:
+                pass
+    except Exception:
+        pass
+    # optional chat_id argument
+    if len(parts) >= 3 and parts[2].strip().lstrip("-").isdigit():
+        try:
+            chat_id = int(parts[2].strip())
+        except Exception:
+            pass
+        if len(parts) >= 4:
+            title = parts[3].strip()
+    elif len(parts) >= 3 and not title:
+        title = parts[2].strip()
+    if not chat_id:
+        await message.answer(
+            "⚠️ نتونستم chat_id رو از لینک پیدا کنم. لطفاً این‌طور بفرست:\n"
+            "<code>اضافه کردن جوین اجباری &lt;لینک&gt; &lt;chat_id&gt; [عنوان]</code>",
+            parse_mode="HTML",
+        )
+        return
+    from bot.database import add_mandatory_channel
+    await add_mandatory_channel(int(chat_id), title or "کانال", link, message.from_user.id)
+    await message.answer(
+        f"✅ کانال <b>{title or 'کانال'}</b> به لیست جوین اجباری اضافه شد.\n"
+        f"🆔 <code>{chat_id}</code>\n🔗 {link}",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("لیست جوین اجباری", "list_join"))
+async def cmd_list_mandatory(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
+        return
+    from bot.database import list_mandatory_channels
+    chans = await list_mandatory_channels()
+    if not chans:
+        await message.answer("📭 هیچ کانال جوین اجباری‌ای تنظیم نشده.")
+        return
+    lines = ["📋 <b>لیست کانال‌های جوین اجباری</b>\n"]
+    rows = []
+    for ch in chans:
+        lines.append(f"• <b>{ch.get('title') or 'کانال'}</b> — <code>{ch.get('chat_id')}</code>")
+        if ch.get("link"):
+            lines.append(f"  🔗 {ch['link']}")
+        if ch.get("link"):
+            rows.append([InlineKeyboardButton(text=f"📢 {ch.get('title') or 'کانال'}", url=ch["link"], style="primary")])
+    kb = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb)
+
+
+@dp.message(Command("حذف جوین اجباری", "del_join"))
+async def cmd_del_mandatory(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("⚠️ فرمت: <code>حذف جوین اجباری &lt;chat_id&gt;</code>", parse_mode="HTML")
+        return
+    try:
+        cid = int(parts[1].strip())
+    except Exception:
+        await message.answer("⚠️ chat_id باید عدد باشه.")
+        return
+    from bot.database import remove_mandatory_channel
+    await remove_mandatory_channel(cid)
+    await message.answer(f"✅ کانال <code>{cid}</code> از لیست جوین اجباری حذف شد.", parse_mode="HTML")
 
 
 @dp.message(Command("ban"))
@@ -5286,6 +5395,92 @@ async def process_date_input(message: Message):
     except ValueError:
         await message.answer("❌ تاریخ نامعتبر است.", parse_mode="HTML")
         return
+
+
+# ── Mandatory join gate ───────────────────────────────────────────────
+async def _mandatory_not_joined(user_id: int):
+    try:
+        from bot.database import list_mandatory_channels as _lmc
+        chans = await _lmc()
+    except Exception:
+        return []
+    if not chans:
+        return []
+    not_joined = []
+    for ch in chans:
+        cid = ch.get("chat_id")
+        if not cid:
+            continue
+        try:
+            mem = await bot.get_chat_member(int(cid), int(user_id))
+            st = str(getattr(mem, "status", "")).lower()
+            if st in ("member", "administrator", "creator"):
+                continue
+        except Exception:
+            pass
+        not_joined.append(ch)
+    return not_joined
+
+
+def _mandatory_gate_markup(channels):
+    rows = []
+    for ch in channels:
+        link = ch.get("link") or ""
+        title = ch.get("title") or "کانال"
+        if link:
+            try:
+                rows.append([InlineKeyboardButton(text=f"📢 {title}", url=link, style="primary")])
+            except Exception:
+                rows.append([InlineKeyboardButton(text=f"📢 {title}", url=link)])
+    try:
+        return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    except Exception:
+        return None
+
+
+def _mandatory_gate_text(channels):
+    lines = [
+        "🔐 <b>یه قدم کوچولو مونده!</b>\n",
+        "<blockquote>عزیزم، برای استفاده از ربات و سلف‌بات اول باید عضو کانال‌های زیر بشی 🌹\n"
+        "بعد از عضویت، دوباره امتحان کن.</blockquote>\n",
+    ]
+    for ch in channels:
+        lines.append(f"• <b>{ch.get('title') or 'کانال'}</b>")
+    return "\n".join(lines)
+
+
+class _MandatoryJoinMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        try:
+            uid = event.from_user.id
+        except Exception:
+            return await handler(event, data)
+        if uid == ADMIN_ID:
+            return await handler(event, data)
+        try:
+            not_joined = await _mandatory_not_joined(uid)
+        except Exception:
+            not_joined = []
+        if not not_joined:
+            return await handler(event, data)
+        kb = _mandatory_gate_markup(not_joined)
+        txt = _mandatory_gate_text(not_joined)
+        try:
+            if isinstance(event, CallbackQuery):
+                try:
+                    await event.answer("🔐 اول عضو کانال‌های زیر شو", show_alert=True)
+                except Exception:
+                    pass
+            try:
+                await bot.send_message(uid, txt, parse_mode="HTML", reply_markup=kb)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        return None
+
+dp.message.middleware(_MandatoryJoinMiddleware())
+dp.callback_query.middleware(_MandatoryJoinMiddleware())
 
 
 async def main():
