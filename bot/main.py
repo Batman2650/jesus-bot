@@ -5444,6 +5444,18 @@ def _mandatory_gate_markup(channels):
                 rows.append([InlineKeyboardButton(text=f"📢 {title}", url=link, style="primary")])
             except Exception:
                 rows.append([InlineKeyboardButton(text=f"📢 {title}", url=link)])
+    # Green "confirm membership" button
+    try:
+        rows.append([InlineKeyboardButton(
+            text="✅ تایید عضویت",
+            callback_data="join_verify",
+            style="success",
+        )])
+    except Exception:
+        rows.append([InlineKeyboardButton(
+            text="✅ تایید عضویت",
+            callback_data="join_verify",
+        )])
     try:
         return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     except Exception:
@@ -5452,12 +5464,13 @@ def _mandatory_gate_markup(channels):
 
 def _mandatory_gate_text(channels):
     lines = [
-        "🔐 <b>یه قدم کوچولو مونده!</b>\n",
-        "<blockquote>عزیزم، برای استفاده از ربات و سلف‌بات اول باید عضو کانال‌های زیر بشی 🌹\n"
-        "بعد از عضویت، دوباره امتحان کن.</blockquote>\n",
+        "🚪 <b>یه لحظه صبر کن رفیق!</b>\n",
+        "<blockquote>برای اینکه بتونی از ربات و سلف‌بات استفاده کنی، لازمه اول عضو کانال‌های زیر بشی 🌹\n"
+        "عضویتت که کامل شد، روی دکمهٔ سبز «✅ تایید عضویت» بزن تا ادامه بدیم.</blockquote>\n",
+        "<b>📢 کانال‌های مورد نیاز:</b>",
     ]
     for ch in channels:
-        lines.append(f"• <b>{ch.get('title') or 'کانال'}</b>")
+        lines.append(f"   • <b>{ch.get('title') or 'کانال'}</b>")
     return "\n".join(lines)
 
 
@@ -5469,6 +5482,13 @@ class _MandatoryJoinMiddleware(BaseMiddleware):
             return await handler(event, data)
         if uid == ADMIN_ID:
             return await handler(event, data)
+        # Allow the "confirm membership" callback to pass through so its handler
+        # can re-check membership and respond.
+        try:
+            if isinstance(event, CallbackQuery) and getattr(event, "data", "") == "join_verify":
+                return await handler(event, data)
+        except Exception:
+            pass
         try:
             not_joined = await _mandatory_not_joined(uid)
         except Exception:
@@ -5493,6 +5513,53 @@ class _MandatoryJoinMiddleware(BaseMiddleware):
 
 dp.message.middleware(_MandatoryJoinMiddleware())
 dp.callback_query.middleware(_MandatoryJoinMiddleware())
+
+
+@dp.callback_query(F.data == "join_verify")
+async def _cb_join_verify(callback: CallbackQuery):
+    uid = callback.from_user.id
+    try:
+        not_joined = await _mandatory_not_joined(uid)
+    except Exception:
+        not_joined = []
+    if not_joined:
+        try:
+            await callback.answer(
+                "❌ هنوز عضو همهٔ کانال‌ها نشدی! اول عضو شو، بعد دوباره «تایید عضویت» رو بزن.",
+                show_alert=True,
+            )
+        except Exception:
+            pass
+        # Re-send the gate with buttons so the user can try again
+        try:
+            kb = _mandatory_gate_markup(not_joined)
+            txt = _mandatory_gate_text(not_joined)
+            await bot.send_message(uid, txt, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            pass
+        return
+    try:
+        await callback.answer("✅ عضویتت تایید شد! خوش اومدی 🌹", show_alert=True)
+    except Exception:
+        pass
+    # Try to clean up the gate message
+    try:
+        if getattr(callback, "message", None):
+            await callback.message.edit_text(
+                "✅ <b>عضویتت تایید شد!</b>\n\nحالا می‌تونی از ربات و سلف‌بات استفاده کنی 🌹",
+                parse_mode="HTML",
+            )
+    except Exception:
+        pass
+    # Send a fresh main menu / start message
+    try:
+        await bot.send_message(
+            uid,
+            "🎉 <b>خوش اومدی!</b>\n\nاز منوی زیر شروع کن:",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
 
 
 async def main():
