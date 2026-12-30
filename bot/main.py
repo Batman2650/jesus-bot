@@ -3998,7 +3998,14 @@ async def cmd_commands_list(message: Message):
         await message.answer(text)
 
 
-@dp.message(Command("اضافه کردن جوین اجباری", "add_join", "اضافه_جوین_اجباری"))
+def _text_prefix_filter(prefixes):
+    def _f(msg: Message) -> bool:
+        t = (msg.text or "").strip()
+        return any(t.startswith(p) for p in prefixes)
+    return _f
+
+
+@dp.message(_text_prefix_filter(["/اضافه کردن جوین اجباری", "اضافه کردن جوین اجباری"]))
 async def cmd_add_mandatory(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
@@ -4062,7 +4069,7 @@ async def cmd_add_mandatory(message: Message):
     )
 
 
-@dp.message(Command("لیست جوین اجباری", "list_join", "لیست_جوین_اجباری"))
+@dp.message(_text_prefix_filter(["/لیست جوین اجباری", "لیست جوین اجباری"]))
 async def cmd_list_mandatory(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
@@ -4084,7 +4091,7 @@ async def cmd_list_mandatory(message: Message):
     await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb)
 
 
-@dp.message(Command("حذف جوین اجباری", "del_join", "حذف_جوین_اجباری"))
+@dp.message(_text_prefix_filter(["/حذف جوین اجباری", "حذف جوین اجباری"]))
 async def cmd_del_mandatory(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ این دستور فقط برای مدیر اصلی است.")
