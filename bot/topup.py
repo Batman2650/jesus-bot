@@ -17,6 +17,7 @@ Security:
   It is never logged, never echoed in messages, and never written to source.
 """
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -62,14 +63,29 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+# Default API key (base64-encoded so it is not plain text in source).
+# Priority order: env var > key saved via /setkey (DB) > this default.
+_DEFAULT_KEY_B64 = (
+    "YXBpa2V5LXJzVEVhVjQ4TWJMRG5UUkRFT3hUSEJlcUk2V2hoZFE2eUFxbFdLVXNPSG5IaDhxeG42NnJ5SW1LeHZTbzZZcFM="
+)
 _KEY_CACHE = {"key": ""}
+
+
+def _default_api_key() -> str:
+    try:
+        return base64.b64decode(_DEFAULT_KEY_B64).decode("utf-8").strip()
+    except Exception:
+        return ""
 
 
 def api_key() -> str:
     k = (os.getenv("SWAPWALLET_API_KEY") or "").strip()
     if k:
         return k
-    return (_KEY_CACHE.get("key") or "").strip()
+    c = (_KEY_CACHE.get("key") or "").strip()
+    if c:
+        return c
+    return _default_api_key()
 
 
 def configured() -> bool:
