@@ -4430,7 +4430,8 @@ async def cmd_setkey(message: Message):
             pass
         await message.answer("✅ کلید API ذخیره و فعال شد. سرویس شارژ الان کار می‌کند.")
     except Exception as e:
-        await message.answer(f"⚠️ خطا در ذخیره کلید: {type(e).__name__}")
+        logging.exception(f"[SETKEY] failed: {e}")
+        await message.answer(f"⚠️ خطا در ذخیره کلید: {type(e).__name__}: {e}")
 
 
 @dp.message(Command("charge"))

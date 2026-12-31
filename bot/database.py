@@ -869,6 +869,18 @@ async def set_setting(key, value):
     """Upsert an app-level setting (e.g. SwapWallet API key)."""
     await init_db()
     async with pool.acquire() as conn:
+        # Ensure the table exists even if this process started before the
+        # table was introduced (init_db returns early once pool is ready).
+        try:
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+        except Exception:
+            pass
         await conn.execute(
             '''INSERT INTO app_settings (key, value) VALUES ($1, $2)
                ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = CURRENT_TIMESTAMP''',
@@ -879,6 +891,16 @@ async def set_setting(key, value):
 async def get_setting(key, default=None):
     await init_db()
     async with pool.acquire() as conn:
+        try:
+            await conn.execute('''
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+        except Exception:
+            pass
         row = await conn.fetchrow('SELECT value FROM app_settings WHERE key = $1', str(key))
     return row['value'] if row else default
 
