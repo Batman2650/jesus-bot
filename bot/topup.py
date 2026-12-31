@@ -34,10 +34,10 @@ log = logging.getLogger("[TOPUP]")
 
 API_BASE = "https://swapwallet.app/api/v2"
 
-# Receiver shown in the payment instructions (SwapWallet account).
-RECEIVER_USERNAME = "SelfJesusBot"
-# Bot username the user must pick as destination inside SwapWallet.
-DEST_BOT_USERNAME = "SelfJesusBot"
+# Receiver SwapWallet account (owner).
+RECEIVER_USERNAME = "Batmani26"
+# Destination username the user must pick inside SwapWallet.
+DEST_BOT_USERNAME = "Batmani26"
 # Mini-app / bot link to open SwapWallet.
 SWAPWALLET_BOT_URL = "https://t.me/swalletapp"
 
@@ -125,12 +125,12 @@ def owner_username() -> str:
 
 
 def poll_interval() -> int:
-    # Fast polling so a confirmed deposit is credited within seconds.
-    return max(10, _env_int("TOPUP_POLL_INTERVAL", 15))
+    # Very fast polling: check deposits every few seconds during order window.
+    return max(3, _env_int("TOPUP_POLL_INTERVAL", 4))
 
 
 def order_ttl_minutes() -> int:
-    return max(5, _env_int("TOPUP_ORDER_TTL_MIN", 30))
+    return max(1, _env_int("TOPUP_ORDER_TTL_MIN", 10))
 
 
 def price_per_yaqoot_usd():
@@ -390,13 +390,44 @@ async def match_and_credit(bot) -> int:
     return credited
 
 
+async def _notify_expired(bot, rows):
+    """For each newly expired order, edit the payment message: remove buttons
+    and show 'این تراکنش منقضی شد.'"""
+    for row in rows or []:
+        try:
+            chat_id = row.get("chat_id") or row.get("user_id")
+            msg_id = row.get("message_id")
+            if chat_id and msg_id:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=int(chat_id),
+                        message_id=int(msg_id),
+                        text="⌛️ این تراکنش منقضی شد.",
+                        reply_markup=None,
+                    )
+                except Exception:
+                    pass
+            else:
+                try:
+                    await bot.send_message(
+                        int(row.get("user_id")),
+                        "⌛️ این تراکنش منقضی شد.",
+                    )
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+
 async def poller_loop(bot):
-    """Background loop: expire old orders + match new deposits."""
-    from bot.database import expire_old_topups
-    await asyncio.sleep(10)
+    """Background loop: expire old orders + match new deposits very fast."""
+    from bot.database import expire_old_topups, get_pending_topups
+    await asyncio.sleep(2)
     while True:
         try:
-            await expire_old_topups()
+            expired = await expire_old_topups()
+            if expired:
+                await _notify_expired(bot, expired)
         except Exception:
             pass
         try:
@@ -406,7 +437,13 @@ async def poller_loop(bot):
                     log.info(f"credited {n} top-up order(s)")
         except Exception as e:
             log.warning(f"poller error: {e}")
-        await asyncio.sleep(poll_interval())
+        # Poll fast while there are pending orders; slower when idle.
+        try:
+            pending = await get_pending_topups()
+            sleep_s = poll_interval() if pending else max(30, poll_interval())
+        except Exception:
+            sleep_s = poll_interval()
+        await asyncio.sleep(sleep_s)
 
 
 # ── Numeric keyboard (ReplyKeyboard, blue with varied key colors) ───────
@@ -535,7 +572,8 @@ def payment_keyboard(user_id: int, btn_builder):
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def create_order(user_id: int, yaqoot: int, network: str):
+async def create_order(user_id: int, yaqoot: int, network: str,
+                       message_id=None, chat_id=None):
     """Create a pending top-up order and return it (None if rate unavailable)."""
     from bot.database import create_topup_order
     base = base_usdt_for(yaqoot)
@@ -552,6 +590,8 @@ async def create_order(user_id: int, yaqoot: int, network: str):
         pay_amount_usdt=pay,
         network=net,
         ttl_minutes=order_ttl_minutes(),
+        message_id=message_id,
+        chat_id=chat_id,
     )
     return {
         "order_id": order_id,

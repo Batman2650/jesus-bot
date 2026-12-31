@@ -774,20 +774,28 @@ async def set_yaqoot(user_id, amount):
 # ── Top-up orders (شارژ موجودی از طریق SwapWallet) ──────────────────────
 
 async def create_topup_order(order_id, user_id, yaqoot_amount, base_amount_usdt,
-                             pay_amount_usdt, network, ttl_minutes=30):
+                             pay_amount_usdt, network, ttl_minutes=10,
+                             message_id=None, chat_id=None):
     """Insert a pending top-up order. Returns the created row."""
     await init_db()
     import datetime as _dt
     expires = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(minutes=int(ttl_minutes))
     async with pool.acquire() as conn:
+        try:
+            await conn.execute('ALTER TABLE topup_orders ADD COLUMN IF NOT EXISTS message_id BIGINT')
+            await conn.execute('ALTER TABLE topup_orders ADD COLUMN IF NOT EXISTS chat_id BIGINT')
+        except Exception:
+            pass
         await conn.execute(
             '''INSERT INTO topup_orders
                (order_id, user_id, yaqoot_amount, base_amount_usdt, pay_amount_usdt,
-                network, status, expires_at)
-               VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)
+                network, status, expires_at, message_id, chat_id)
+               VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9)
                ON CONFLICT (order_id) DO NOTHING''',
             order_id, int(user_id), int(yaqoot_amount),
             float(base_amount_usdt), float(pay_amount_usdt), network, expires,
+            int(message_id) if message_id else None,
+            int(chat_id) if chat_id else None,
         )
         return await conn.fetchrow('SELECT * FROM topup_orders WHERE order_id = $1', order_id)
 
@@ -835,10 +843,17 @@ async def mark_topup_paid(order_id, tx_hash=""):
 
 
 async def expire_old_topups():
-    """Mark expired pending orders and drop abandoned ones after 24h."""
+    """Mark expired pending orders, return them (for UI notice), and drop
+    abandoned ones after 24h."""
     await init_db()
+    expired_rows = []
     async with pool.acquire() as conn:
         try:
+            rows = await conn.fetch(
+                "SELECT * FROM topup_orders WHERE status = 'pending' "
+                "AND expires_at < CURRENT_TIMESTAMP"
+            )
+            expired_rows = [dict(r) for r in rows]
             await conn.execute(
                 "UPDATE topup_orders SET status = 'expired' "
                 "WHERE status = 'pending' AND expires_at < CURRENT_TIMESTAMP"
@@ -852,6 +867,7 @@ async def expire_old_topups():
             )
         except Exception:
             pass
+    return expired_rows
 
 
 async def get_user_topups(user_id, limit=10):

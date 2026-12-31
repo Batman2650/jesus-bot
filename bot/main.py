@@ -4844,7 +4844,11 @@ async def cb_topup_confirm_inline(callback: CallbackQuery):
         await callback.answer("⚠️ حداکثر ۱۰۰۰۰۰ یاقوت در هر سفارش.", show_alert=True)
         return
     try:
-        order = await _tp.create_order(uid, yaqoot, _tp.default_network())
+        _mid = getattr(callback.message, "message_id", None) if callback.message else None
+        _cid = getattr(callback.message, "chat", None)
+        _cid = getattr(_cid, "id", None) if _cid else uid
+        order = await _tp.create_order(uid, yaqoot, _tp.default_network(),
+                                       message_id=_mid, chat_id=_cid)
     except Exception as e:
         logging.exception(f"[TOPUP] create_order failed: {e}")
         await callback.answer("⚠️ خطا در ساخت سفارش.", show_alert=True)
