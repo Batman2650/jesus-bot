@@ -417,12 +417,8 @@ def build_number_inline(user_id: int, btn_builder):
             return btn_builder(label, data, user_id, style="normal", color=style, plain=True)
         except Exception:
             return InlineKeyboardButton(text=label, callback_data=f"{data}:{user_id}", style=style)
-    num_colors = {
-        "1": "primary", "2": "success", "3": "danger",
-        "4": "success", "5": "primary", "6": "danger",
-        "7": "danger", "8": "primary", "9": "success",
-        "0": "primary",
-    }
+    # All number keys are blue (primary), as requested.
+    num_colors = {str(d): "primary" for d in range(10)}
     rows = [
         [_ib("1", "tp_d:1", num_colors["1"]), _ib("2", "tp_d:2", num_colors["2"]), _ib("3", "tp_d:3", num_colors["3"])],
         [_ib("4", "tp_d:4", num_colors["4"]), _ib("5", "tp_d:5", num_colors["5"]), _ib("6", "tp_d:6", num_colors["6"])],
@@ -444,16 +440,26 @@ def enter_yaqoot_text(balance: int, digits: str = "") -> str:
     toman = toman_for(n)
     usd = round(n * pu, 4) if n else 0.0
     shown = digits if digits else "—"
+    # Monthly subscription equivalents (live).
+    sub_toman = _rates.subscription_toman()
+    sub_yaqoot = _rates.YAQOOT_PER_MONTH
+    sub_usd = round(sub_toman / rate, 4) if rate > 0 else 0.0
     return (
         "💳 <b>افزایش موجودی</b>\n\n"
         f"💎 <b>موجودی فعلی:</b> <code>{int(balance)}</code> یاقوت\n"
         f"💵 <b>نرخ دلار (لحظه‌ای):</b> <code>{int(rate):,}</code> تومان <i>({src})</i>\n"
         f"🪙 <b>هر یاقوت:</b> <code>{pt:,.2f}</code> تومان ≈ <code>{pu:.4f}</code> دلار\n\n"
         "<blockquote>تعداد یاقوت موردنظر را با صفحه‌کلید زیر وارد کن.</blockquote>\n\n"
-        f"🔢 <b>تعداد واردشده:</b> <code>{shown}</code> یاقوت\n"
+        f"🔢 <b>تعداد واردشده:</b>\n"
+        f"<b><code>{shown}</code></b> <b>یاقوت</b>\n\n"
         f"⏳ <b>معادل ساعت:</b> <code>{hours:g}</code> ساعت\n"
         f"💴 <b>معادل تومان:</b> <code>{int(toman):,}</code> تومان\n"
-        f"💵 <b>معادل دلار:</b> <code>{usd:.4f}</code> USDT"
+        f"💵 <b>معادل دلار:</b> <code>{usd:.4f}</code> USDT\n\n"
+        "➖➖➖➖➖➖➖➖➖➖\n"
+        f"📅 <b>اشتراک ماهانه سلف:</b>\n"
+        f"💎 <code>{sub_yaqoot:,}</code> یاقوت\n"
+        f"💴 <code>{int(sub_toman):,}</code> تومان\n"
+        f"💵 <code>{sub_usd:.4f}</code> دلار"
     )
 
 
