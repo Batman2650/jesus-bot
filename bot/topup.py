@@ -407,10 +407,16 @@ async def poller_loop(bot):
 
 
 # ── Numeric keyboard (ReplyKeyboard, blue with varied key colors) ───────
-def build_number_keyboard(bot_btn_factory):
-    """Build the blue numeric ReplyKeyboard (varied key colors)."""
-    from aiogram.types import ReplyKeyboardMarkup
-    bf = bot_btn_factory
+def build_number_inline(user_id: int, btn_builder):
+    """Build the inline (glass) numeric keypad. Pressing a digit edits the
+    same message in place (no reply keyboard)."""
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    def _ib(label, data, style):
+        # btn_builder adds callback_data="data:user_id"
+        try:
+            return btn_builder(label, data, user_id, style="normal", color=style, plain=True)
+        except Exception:
+            return InlineKeyboardButton(text=label, callback_data=f"{data}:{user_id}", style=style)
     num_colors = {
         "1": "primary", "2": "success", "3": "danger",
         "4": "success", "5": "primary", "6": "danger",
@@ -418,13 +424,13 @@ def build_number_keyboard(bot_btn_factory):
         "0": "primary",
     }
     rows = [
-        [bf("1", num_colors["1"]), bf("2", num_colors["2"]), bf("3", num_colors["3"])],
-        [bf("4", num_colors["4"]), bf("5", num_colors["5"]), bf("6", num_colors["6"])],
-        [bf("7", num_colors["7"]), bf("8", num_colors["8"]), bf("9", num_colors["9"])],
-        [bf("⌫ پاک کردن", "danger"), bf("0", num_colors["0"]), bf("✅ تایید", "success")],
-        [bf("❌ انصراف", "danger")],
+        [_ib("1", "tp_d:1", num_colors["1"]), _ib("2", "tp_d:2", num_colors["2"]), _ib("3", "tp_d:3", num_colors["3"])],
+        [_ib("4", "tp_d:4", num_colors["4"]), _ib("5", "tp_d:5", num_colors["5"]), _ib("6", "tp_d:6", num_colors["6"])],
+        [_ib("7", "tp_d:7", num_colors["7"]), _ib("8", "tp_d:8", num_colors["8"]), _ib("9", "tp_d:9", num_colors["9"])],
+        [_ib("⌫ پاک کردن", "tp_clr", "danger"), _ib("0", "tp_d:0", num_colors["0"]), _ib("✅ تایید", "tp_ok", "success")],
+        [_ib("❌ انصراف", "tp_cancel", "danger")],
     ]
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 # ── Text helpers ────────────────────────────────────────────────────────

@@ -4698,18 +4698,28 @@ async def cb_account(message: Message):
     await message.answer(text, reply_markup=BACK_KEYBOARD, parse_mode="Markdown")
 
 
-# ── 💳 شارژ موجودی (Top-up via SwapWallet + live rates) ────────────────
+# ── 💳 شارژ موجودی (Top-up via SwapWallet + live rates, inline keypad) ──
 
 # Per-user top-up input state: {user_id: "digits"}
 TOPUP_INPUT = {}
 
 
-def _kbcol(text, color):
-    """Build a colored ReplyKeyboard button (style kwarg, safe fallback)."""
+async def _topup_show_inline(callback: CallbackQuery, digits: str):
+    """Edit the current inline message with the numeric keypad + live prices."""
+    from bot import topup as _tp
+    uid = callback.from_user.id
+    balance = await get_yaqoot(uid)
+    text = _tp.enter_yaqoot_text(balance, digits)
+    kb = _tp.build_number_inline(uid, _btn)
     try:
-        return KeyboardButton(text=text, style=color)
-    except TypeError:
-        return KeyboardButton(text=text)
+        if callback.message:
+            await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception as e:
+        if "message is not modified" not in str(e).lower():
+            try:
+                await callback.message.answer(text, reply_markup=kb, parse_mode="HTML")
+            except Exception:
+                pass
 
 
 @dp.message(F.text == "💳 شارژ موجودی")
@@ -4725,7 +4735,7 @@ async def cb_topup_menu(message: Message):
         return
     TOPUP_INPUT[user_id] = ""
     USER_STATES[user_id] = "TOPUP_ENTER"
-    # Refresh the live rate and check deposits immediately (works instantly).
+    # Refresh the live rate and check deposits immediately.
     try:
         from bot import rates as _rt
         await _rt.refresh_rate()
@@ -4737,87 +4747,121 @@ async def cb_topup_menu(message: Message):
         pass
     balance = await get_yaqoot(user_id)
     text = _tp.enter_yaqoot_text(balance, "")
-    kb = _tp.build_number_keyboard(_kbcol)
+    kb = _tp.build_number_inline(user_id, _btn)
     await message.answer(text, reply_markup=kb, parse_mode="HTML")
 
 
-@dp.message(F.text == "⌫ پاک کردن")
-async def cb_topup_clear(message: Message):
-    user_id = message.from_user.id
-    if USER_STATES.get(user_id) != "TOPUP_ENTER":
+@dp.callback_query(F.data.startswith("tp_d:"))
+async def cb_topup_digit_inline(callback: CallbackQuery):
+    uid = callback.from_user.id
+    # callback data: tp_d:<digit>:<uid>
+    parts = (callback.data or "").split(":")
+    if len(parts) >= 3:
+        try:
+            if int(parts[2]) != uid:
+                await callback.answer("این دکمه برای شما نیست.", show_alert=True)
+                return
+        except Exception:
+            pass
+    digit = parts[1] if len(parts) > 1 else ""
+    if digit not in "0123456789":
+        await callback.answer()
         return
-    from bot import topup as _tp
-    TOPUP_INPUT[user_id] = ""
-    balance = await get_yaqoot(user_id)
-    await message.answer(
-        _tp.enter_yaqoot_text(balance, ""),
-        reply_markup=_tp.build_number_keyboard(_kbcol),
-        parse_mode="HTML",
-    )
-
-
-@dp.message(F.text == "❌ انصراف")
-async def cb_topup_cancel(message: Message):
-    user_id = message.from_user.id
-    TOPUP_INPUT.pop(user_id, None)
-    if USER_STATES.get(user_id) == "TOPUP_ENTER":
-        USER_STATES.pop(user_id, None)
-    await message.answer("❌ شارژ لغو شد.", reply_markup=MAIN_KEYBOARD)
-
-
-@dp.message(F.text == "✅ تایید")
-async def cb_topup_confirm(message: Message):
-    user_id = message.from_user.id
-    if USER_STATES.get(user_id) != "TOPUP_ENTER":
+    cur = TOPUP_INPUT.get(uid) or ""
+    if len(cur) >= 6:
+        await callback.answer("حداکثر ۶ رقم", show_alert=True)
         return
+    if cur == "0":
+        cur = digit
+    else:
+        cur = cur + digit
+    TOPUP_INPUT[uid] = cur
+    USER_STATES[uid] = "TOPUP_ENTER"
+    await _topup_show_inline(callback, cur)
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("tp_clr"))
+async def cb_topup_clear_inline(callback: CallbackQuery):
+    uid = callback.from_user.id
+    parts = (callback.data or "").split(":")
+    if len(parts) >= 2:
+        try:
+            if int(parts[1]) != uid:
+                await callback.answer("این دکمه برای شما نیست.", show_alert=True)
+                return
+        except Exception:
+            pass
+    TOPUP_INPUT[uid] = ""
+    USER_STATES[uid] = "TOPUP_ENTER"
+    await _topup_show_inline(callback, "")
+    await callback.answer("پاک شد")
+
+
+@dp.callback_query(F.data.startswith("tp_cancel"))
+async def cb_topup_cancel_inline(callback: CallbackQuery):
+    uid = callback.from_user.id
+    parts = (callback.data or "").split(":")
+    if len(parts) >= 2:
+        try:
+            if int(parts[1]) != uid:
+                await callback.answer("این دکمه برای شما نیست.", show_alert=True)
+                return
+        except Exception:
+            pass
+    TOPUP_INPUT.pop(uid, None)
+    if USER_STATES.get(uid) == "TOPUP_ENTER":
+        USER_STATES.pop(uid, None)
+    try:
+        if callback.message:
+            await callback.message.edit_text("❌ شارژ لغو شد.", parse_mode="HTML")
+    except Exception:
+        pass
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("tp_ok"))
+async def cb_topup_confirm_inline(callback: CallbackQuery):
+    uid = callback.from_user.id
+    parts = (callback.data or "").split(":")
+    if len(parts) >= 2:
+        try:
+            if int(parts[1]) != uid:
+                await callback.answer("این دکمه برای شما نیست.", show_alert=True)
+                return
+        except Exception:
+            pass
     from bot import topup as _tp
-    digits = (TOPUP_INPUT.get(user_id) or "").strip()
+    digits = (TOPUP_INPUT.get(uid) or "").strip()
     if not digits or not digits.isdigit():
-        await message.answer("⚠️ اول تعداد یاقوت را وارد کن.", reply_markup=_tp.build_number_keyboard(_kbcol))
+        await callback.answer("⚠️ اول تعداد یاقوت را وارد کن.", show_alert=True)
         return
     yaqoot = int(digits)
     if yaqoot < 1:
-        await message.answer("⚠️ تعداد باید حداقل ۱ باشد.", reply_markup=_tp.build_number_keyboard(_kbcol))
+        await callback.answer("⚠️ تعداد باید حداقل ۱ باشد.", show_alert=True)
         return
     if yaqoot > 100000:
-        await message.answer("⚠️ حداکثر ۱۰۰۰۰۰ یاقوت در هر سفارش.", reply_markup=_tp.build_number_keyboard(_kbcol))
+        await callback.answer("⚠️ حداکثر ۱۰۰۰۰۰ یاقوت در هر سفارش.", show_alert=True)
         return
     try:
-        order = await _tp.create_order(user_id, yaqoot, _tp.default_network())
+        order = await _tp.create_order(uid, yaqoot, _tp.default_network())
     except Exception as e:
         logging.exception(f"[TOPUP] create_order failed: {e}")
-        await message.answer("⚠️ خطا در ساخت سفارش. دوباره تلاش کن.", reply_markup=MAIN_KEYBOARD)
-        TOPUP_INPUT.pop(user_id, None)
-        USER_STATES.pop(user_id, None)
+        await callback.answer("⚠️ خطا در ساخت سفارش.", show_alert=True)
         return
-    TOPUP_INPUT.pop(user_id, None)
-    USER_STATES.pop(user_id, None)
+    TOPUP_INPUT.pop(uid, None)
+    USER_STATES.pop(uid, None)
     text = _tp.payment_text(order)
-    kb = _tp.payment_keyboard(user_id, _btn)
-    await message.answer(text, reply_markup=kb, parse_mode="HTML")
-
-
-@dp.message(F.text.in_({"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}))
-async def cb_topup_digit(message: Message):
-    user_id = message.from_user.id
-    if USER_STATES.get(user_id) != "TOPUP_ENTER":
-        return
-    from bot import topup as _tp
-    cur = TOPUP_INPUT.get(user_id) or ""
-    d = (message.text or "").strip()
-    if len(cur) >= 6:
-        return
-    if cur == "0":
-        cur = d
-    else:
-        cur = cur + d
-    TOPUP_INPUT[user_id] = cur
-    balance = await get_yaqoot(user_id)
-    await message.answer(
-        _tp.enter_yaqoot_text(balance, cur),
-        reply_markup=_tp.build_number_keyboard(_kbcol),
-        parse_mode="HTML",
-    )
+    kb = _tp.payment_keyboard(uid, _btn)
+    try:
+        if callback.message:
+            await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        try:
+            await callback.message.answer(text, reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            pass
+    await callback.answer("✅ سفارش شارژ ساخته شد")
 
 
 @dp.callback_query(F.data.startswith("tp_check:"))
