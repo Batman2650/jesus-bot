@@ -65,21 +65,18 @@ def toman_per_yaqoot() -> float:
 
 
 def poll_interval() -> int:
-    return max(20, _env_int("USD_RATE_POLL_INTERVAL", 60))
+    # Very fast live updates (default every 5 seconds).
+    return max(5, _env_int("USD_RATE_POLL_INTERVAL", 5))
 
 
-def fallback_rate() -> float:
-    return _env_float("USD_TOMAN_FALLBACK", 100000.0)
-
-
-def get_usd_toman() -> float:
-    """Return the latest USD->Toman rate (cached; fallback if not fetched yet)."""
+def get_usd_toman():
+    """Return the latest USD->Toman rate from SwapWallet, or None if not yet fetched."""
     r = _CACHE.get("rate")
-    return float(r) if r else fallback_rate()
+    return float(r) if r else None
 
 
 def get_rate_source() -> str:
-    return _CACHE.get("source") or "fallback"
+    return _CACHE.get("source") or "—"
 
 
 def get_rate_age() -> float:
@@ -87,10 +84,14 @@ def get_rate_age() -> float:
     return max(0.0, time.time() - ts) if ts else 1e9
 
 
-def toman_to_usd(toman: float) -> float:
+def get_rate_ts() -> float:
+    return float(_CACHE.get("ts") or 0.0)
+
+
+def toman_to_usd(toman: float):
     rate = get_usd_toman()
-    if rate <= 0:
-        return 0.0
+    if not rate or rate <= 0:
+        return None
     return round(float(toman) / rate, 4)
 
 
@@ -98,7 +99,7 @@ def yaqoot_price_toman() -> float:
     return toman_per_yaqoot()
 
 
-def yaqoot_price_usd() -> float:
+def yaqoot_price_usd():
     return toman_to_usd(toman_per_yaqoot())
 
 
@@ -164,8 +165,8 @@ async def refresh_rate() -> float | None:
 
 
 async def rates_loop():
-    """Background loop: refresh the USD rate every minute from SwapWallet."""
-    await asyncio.sleep(3)
+    """Background loop: refresh the USD rate from SwapWallet very frequently."""
+    await asyncio.sleep(1)
     while True:
         try:
             await refresh_rate()

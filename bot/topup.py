@@ -133,7 +133,7 @@ def order_ttl_minutes() -> int:
     return max(5, _env_int("TOPUP_ORDER_TTL_MIN", 30))
 
 
-def price_per_yaqoot_usd() -> float:
+def price_per_yaqoot_usd():
     return _rates.yaqoot_price_usd()
 
 
@@ -141,8 +141,11 @@ def price_per_yaqoot_toman() -> float:
     return _rates.yaqoot_price_toman()
 
 
-def base_usdt_for(yaqoot: int) -> float:
-    return round(float(yaqoot) * price_per_yaqoot_usd(), 2)
+def base_usdt_for(yaqoot: int):
+    pu = price_per_yaqoot_usd()
+    if pu is None:
+        return None
+    return round(float(yaqoot) * pu, 2)
 
 
 def toman_for(yaqoot: int) -> float:
@@ -357,7 +360,7 @@ async def match_and_credit(bot) -> int:
             # Credit proportional to the actual paid amount.
             # 1 yaqoot = price_per_yaqoot_usd(); so paid_usdt / price.
             pu = price_per_yaqoot_usd()
-            if pu > 0:
+            if pu and pu > 0:
                 yaqoot = int(round(amt / pu))
             else:
                 yaqoot = int(order["yaqoot_amount"])
@@ -430,6 +433,17 @@ def build_number_inline(user_id: int, btn_builder):
 
 
 # ── Text helpers ────────────────────────────────────────────────────────
+def _age_str() -> str:
+    age = _rates.get_rate_age()
+    if age >= 1e8:
+        return "—"
+    if age < 60:
+        return f"{int(age)} ثانیه پیش"
+    if age < 3600:
+        return f"{int(age // 60)} دقیقه پیش"
+    return f"{int(age // 3600)} ساعت پیش"
+
+
 def enter_yaqoot_text(balance: int, digits: str = "") -> str:
     rate = _rates.get_usd_toman()
     src = _rates.get_rate_source()
@@ -438,28 +452,43 @@ def enter_yaqoot_text(balance: int, digits: str = "") -> str:
     n = int(digits) if (digits or "").isdigit() else 0
     hours = _rates.yaqoot_to_hours(n)
     toman = toman_for(n)
-    usd = round(n * pu, 4) if n else 0.0
+    usd = round(n * pu, 4) if (pu is not None and n) else None
     shown = digits if digits else "—"
-    # Monthly subscription equivalents (live).
     sub_toman = _rates.subscription_toman()
     sub_yaqoot = _rates.YAQOOT_PER_MONTH
-    sub_usd = round(sub_toman / rate, 4) if rate > 0 else 0.0
+    sub_usd = round(sub_toman / rate, 4) if rate else None
+
+    if rate:
+        rate_line = (
+            f"💵 <b>نرخ دلار (زنده):</b> <code>{int(rate):,}</code> تومان "
+            f"<i>({src} • {_age_str()})</i>"
+        )
+        pu_str = f"{pu:.4f}" if pu is not None else "—"
+        per_line = f"🪙 <b>هر یاقوت:</b> <code>{pt:,.2f}</code> تومان ≈ <code>{pu_str}</code> دلار"
+        usd_str = f"{usd:.4f}" if usd is not None else "—"
+        sub_usd_str = f"{sub_usd:.4f}" if sub_usd is not None else "—"
+    else:
+        rate_line = "💵 <b>نرخ دلار (زنده):</b> <i>در حال دریافت از SwapWallet…</i>"
+        per_line = f"🪙 <b>هر یاقوت:</b> <code>{pt:,.2f}</code> تومان ≈ <i>—</i> دلار"
+        usd_str = "—"
+        sub_usd_str = "—"
+
     return (
         "💳 <b>افزایش موجودی</b>\n\n"
         f"💎 <b>موجودی فعلی:</b> <code>{int(balance)}</code> یاقوت\n"
-        f"💵 <b>نرخ دلار (لحظه‌ای):</b> <code>{int(rate):,}</code> تومان <i>({src})</i>\n"
-        f"🪙 <b>هر یاقوت:</b> <code>{pt:,.2f}</code> تومان ≈ <code>{pu:.4f}</code> دلار\n\n"
+        f"{rate_line}\n"
+        f"{per_line}\n\n"
         "<blockquote>تعداد یاقوت موردنظر را با صفحه‌کلید زیر وارد کن.</blockquote>\n\n"
         f"🔢 <b>تعداد واردشده:</b>\n"
         f"<b><code>{shown}</code></b> <b>یاقوت</b>\n\n"
         f"⏳ <b>معادل ساعت:</b> <code>{hours:g}</code> ساعت\n"
         f"💴 <b>معادل تومان:</b> <code>{int(toman):,}</code> تومان\n"
-        f"💵 <b>معادل دلار:</b> <code>{usd:.4f}</code> USDT\n\n"
+        f"💵 <b>معادل دلار:</b> <code>{usd_str}</code> USDT\n\n"
         "➖➖➖➖➖➖➖➖➖➖\n"
         f"📅 <b>اشتراک ماهانه سلف:</b>\n"
         f"💎 <code>{sub_yaqoot:,}</code> یاقوت\n"
         f"💴 <code>{int(sub_toman):,}</code> تومان\n"
-        f"💵 <code>{sub_usd:.4f}</code> دلار"
+        f"💵 <code>{sub_usd_str}</code> دلار"
     )
 
 
@@ -506,10 +535,12 @@ def payment_keyboard(user_id: int, btn_builder):
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def create_order(user_id: int, yaqoot: int, network: str) -> dict:
-    """Create a pending top-up order and return it."""
+async def create_order(user_id: int, yaqoot: int, network: str):
+    """Create a pending top-up order and return it (None if rate unavailable)."""
     from bot.database import create_topup_order
     base = base_usdt_for(yaqoot)
+    if base is None:
+        return None
     pay = _unique_pay_amount(base)
     order_id = uuid.uuid4().hex[:16]
     net = network if network in NETWORKS else default_network()

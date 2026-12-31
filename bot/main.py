@@ -4849,6 +4849,9 @@ async def cb_topup_confirm_inline(callback: CallbackQuery):
         logging.exception(f"[TOPUP] create_order failed: {e}")
         await callback.answer("⚠️ خطا در ساخت سفارش.", show_alert=True)
         return
+    if order is None:
+        await callback.answer("⚠️ نرخ دلار هنوز از SwapWallet دریافت نشده. چند لحظه صبر کن و دوباره تلاش کن.", show_alert=True)
+        return
     TOPUP_INPUT.pop(uid, None)
     USER_STATES.pop(uid, None)
     text = _tp.payment_text(order)
